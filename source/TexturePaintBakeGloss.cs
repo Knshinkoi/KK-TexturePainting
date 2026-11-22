@@ -1,0 +1,127 @@
+using System;
+using GUILayout = ClothingFitPreview.ExplainedGUILayout;
+using UnityEngine;
+
+namespace ClothingFitPreview
+{
+    internal static class BakeGlossHighlight
+    {
+        internal static Vector3 AimLight(Vector3 normal, Vector3 towardViewer)
+        {
+            return 2f * Vector3.Dot(normal, towardViewer) * normal - towardViewer;
+        }
+
+        internal static float Coverage(Vector3 normal, Vector3 view, Vector3 light, Vector3 halfway,
+            float cutoff, float core)
+        {
+            if (Vector3.Dot(normal, view) <= 0 || Vector3.Dot(normal, light) <= 0) return 0;
+            float alignment = Vector3.Dot(normal, halfway);
+            return Mathf.SmoothStep(0, 1, Mathf.InverseLerp(cutoff, core, alignment));
+        }
+    }
+
+    internal sealed partial class TexturePaintingPanel
+    {
+        private TexturePaintDocument glossPickTarget, glossPlacementTarget;
+        private Vector3 glossViewLocal, glossLightLocal;
+        private int glossPlacementRevision;
+        private float glossWidth = 10, glossSoften = 1, glossStrength = 100;
+
+        private bool GlossPlaced { get { return glossPlacementTarget == document && glossPlacementTarget != null; } }
+
+        private void DrawGlossSettings(UiTheme theme)
+        {
+            bool armed = glossPickTarget == document;
+            bool before = GUI.enabled;
+            GUI.enabled = before && enabled && !Busy && !gesture && !document.IsNormalMap && !UvEditing && placement == null;
+            if (GUILayout.Button(new GUIContent(armed ? "Cancel highlight placement" : "Place highlight",
+                "Click the visible spot where you want the shine. Uses that view to aim the light, so orbiting the camera afterward leaves the mark in place."), armed ? theme.BakeSettingOn : theme.BakeSettingAction)) // By Claude (0.50.64): Bake effects setting style
+                glossPickTarget = armed ? null : document;
+            GUI.enabled = before;
+            if (armed) GUILayout.Label("Click the model where the highlight should be brightest. Backspace cancels.", theme.MeshDetail);
+            else if (!enabled && !GlossPlaced) GUILayout.Label("Turn on editing to place the highlight on the model.", theme.MeshDetail);
+            glossWidth = Mathf.Round(PaintSlider("Width", glossWidth, 1, 35, "°",
+                "How wide the highlight spreads around the spot that catches the light. Use a small value for a thin shine.", theme, false));
+            glossStrength = Mathf.Round(PaintSlider("Strength", glossStrength, 10, 200, "%",
+                "How strongly the highlight shows over the texture.", theme, false));
+            glossSoften = Mathf.Round(PaintSlider("Soften", glossSoften, 0, 16, " px",
+                "Soften the edge of the highlight in the texture. Use 0 for a crisp cartoon edge.", theme, false));
+        }
+
+        private bool HandleGlossPick(Event e, bool overUi, bool text)
+        {
+            if (glossPickTarget == null) return false;
+            if (!bakeOpen || bakeEffect != BakeGloss || glossPickTarget != document || !enabled || UvEditing)
+            {
+                glossPickTarget = null;
+                return false;
+            }
+            if (CancelKey.Pressed(e)) // By Claude (0.50.64): Backspace, never Escape (user rule)
+            {
+                glossPickTarget = null;
+                e.Use();
+                return true;
+            }
+            if (overUi || text || e.type != EventType.MouseDown || e.button != 0) return false;
+            if (!Busy && !gesture && !multiHistory.IsOpen && character)
+                Attempt(delegate { PickGlossHighlight(e.mousePosition); });
+            e.Use();
+            return true;
+        }
+
+        private void PickGlossHighlight(Vector2 pointer)
+        {
+            Camera camera = Camera.main;
+            TexturePaintSurface.Hit hit;
+            if (!camera || !PaintRaycast(camera, pointer, out hit))
+            {
+                Message("Click a visible part of the painting target to place the highlight.");
+                return;
+            }
+            TexturePaintSurface owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
+            var targetPart = PaintAcrossCheckedMeshes ? multiTargets.Find(t => t.Surface == owner) : null;
+            if (owner == null || (PaintAcrossCheckedMeshes && targetPart == null)) return;
+            var piece = targetPart != null
+                ? MakeBakePiece(targetPart.Document, targetPart.Renderer, targetPart.Slot, owner, targetPart.Original, true)
+                : MakeBakePiece(document, target, slot, owner, SourceMaterial(), true);
+            int index = hit.Face * 3;
+            int a = piece.Triangles[index], b = piece.Triangles[index + 1], c = piece.Triangles[index + 2];
+            if (piece.Faces != null && !piece.Faces.Contains(hit.Face))
+            {
+                Message("Click a selected face to place the highlight inside the selection.");
+                return;
+            }
+            Vector3 weights = PaintPathCurve.Barycentric(hit.Point, piece.Positions[a], piece.Positions[b], piece.Positions[c]);
+            var normals = BakeMore.PointNormals(piece.Positions, piece.Normals, piece.Triangles, piece.Faces);
+            Vector3 normal = (normals[a] * weights.x + normals[b] * weights.y + normals[c] * weights.z).normalized;
+            Vector3 view = camera.orthographic ? -camera.transform.forward : (camera.transform.position - hit.Point).normalized;
+            if (Vector3.Dot(normal, view) <= 0) normal = hit.Normal;
+            if (Vector3.Dot(normal, view) <= 0)
+            {
+                Message("Choose a spot that faces the camera to place the highlight.");
+                return;
+            }
+            Transform frame = character.transform;
+            glossViewLocal = frame.InverseTransformDirection(view);
+            glossLightLocal = frame.InverseTransformDirection(BakeGlossHighlight.AimLight(normal, view));
+            glossPlacementTarget = document;
+            glossPlacementRevision++;
+            glossPickTarget = null;
+            Message("Highlight placed. Preview it in Bake effects.");
+        }
+
+        private static float[] RasterizeGloss(BakePiece piece, BakeFrame frame, int width, int height, Func<bool> cancel)
+        {
+            var normals = BakeMore.PointNormals(piece.Positions, piece.Normals, piece.Triangles, piece.Faces);
+            Vector3 halfway = (frame.GlossView + frame.GlossLight).normalized;
+            float cutoff = Mathf.Cos(frame.GlossAngle), core = Mathf.Cos(frame.GlossAngle * .93f);
+            return AmbientOcclusionBake.RasterizeSamples(piece.UV, piece.Triangles, piece.Faces, null, width, height,
+                piece.Scale, piece.Offset, piece.Repeat, delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    if (piece.Cutout != null && !piece.Cutout.IsVisible(a, b, c, weights.y, weights.z)) return -1;
+                    Vector3 normal = (normals[a] * weights.x + normals[b] * weights.y + normals[c] * weights.z).normalized;
+                    return BakeGlossHighlight.Coverage(normal, frame.GlossView, frame.GlossLight, halfway, cutoff, core);
+                }, cancel);
+        }
+    }
+}

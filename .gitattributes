@@ -1,0 +1,5 @@
+# Preserve release-source bytes, including the HLSL checksum used by the build.
+* -text
+*.md text eol=lf
+.gitignore text eol=lf
+.gitattributes text eol=lf

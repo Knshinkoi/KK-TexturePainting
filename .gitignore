@@ -1,0 +1,13 @@
+/build/
+/release-build/
+.vs/
+*.user
+*.suo
+*.rsp
+*.dll
+*.exe
+*.pdb
+*.obj
+*.lib
+*.exp
+*.zip

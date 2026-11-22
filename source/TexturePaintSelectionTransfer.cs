@@ -1,0 +1,217 @@
+using System;
+using UnityEngine;
+
+namespace ClothingFitPreview
+{
+    internal sealed partial class TexturePaintingPanel
+    {
+        private const int SelectionTransferMaxTextureSide = 4096;
+        private const int SelectionTransferMaxRasterPixels = 64 * 1024 * 1024;
+
+        private sealed class SelectionTransferMapping
+        {
+            private readonly int vertexCount;
+            private readonly int[] triangles;
+            private readonly int[] sourceFaces;
+            private readonly Vector2[] mappedUv;
+            internal readonly bool Repeat;
+
+            internal SelectionTransferMapping(TexturePaintSurface surface)
+            {
+                vertexCount = surface.Positions.Length;
+                triangles = (int[])surface.Triangles.Clone();
+                sourceFaces = surface.SourceFaces == null ? null : (int[])surface.SourceFaces.Clone();
+                mappedUv = CaptureMappedSelectionUvs(surface);
+                Repeat = surface.Repeat;
+            }
+
+            internal long RetainedBytes
+            {
+                get
+                {
+                    return sizeof(int) * ((long)triangles.Length + (sourceFaces == null ? 0 : sourceFaces.Length))
+                        + (mappedUv == null ? 0 : 2L * sizeof(float) * mappedUv.Length);
+                }
+            }
+
+            internal bool HasUvs { get { return mappedUv != null; } }
+
+            internal bool MatchesTopology(TexturePaintSurface destination)
+            {
+                if (destination == null || destination.Positions == null || destination.Positions.Length != vertexCount ||
+                    !SameSelectionIndices(triangles, destination.Triangles))
+                    return false;
+                return SameSelectionIndices(sourceFaces, destination.SourceFaces);
+            }
+
+            internal bool MatchesUvs(Vector2[] destinationUv, bool destinationRepeat)
+            {
+                if (Repeat != destinationRepeat) return false;
+                foreach (int vertex in triangles)
+                    if (!mappedUv[vertex].Equals(destinationUv[vertex])) return false;
+                return true;
+            }
+
+            internal Vector2 UvAt(int vertex) { return mappedUv[vertex]; }
+        }
+
+        private static bool SameSelectionIndices(int[] source, int[] destination)
+        {
+            if (source == destination) return true;
+            if (source == null || destination == null || source.Length != destination.Length) return false;
+            for (int i = 0; i < source.Length; i++)
+                if (source[i] != destination[i]) return false;
+            return true;
+        }
+
+        private static SelectionTransferMapping CaptureSelectionTransferMapping(TexturePaintSurface surface)
+        {
+            if (surface == null || surface.Positions == null || surface.Triangles == null ||
+                surface.Triangles.Length == 0 || surface.Triangles.Length % 3 != 0)
+                return null;
+            foreach (int vertex in surface.Triangles)
+                if (vertex < 0 || vertex >= surface.Positions.Length) return null;
+            return new SelectionTransferMapping(surface);
+        }
+
+        private static bool HasSelectionTransferUvs(TexturePaintSurface surface)
+        {
+            // Hair Gloss uses a shader-specific UV transform. Its UV0 fallback is only for 2D editing.
+            return !surface.MissingHairGlossUvs && surface.UV != null && surface.UV.Length == surface.Positions.Length;
+        }
+
+        private static Vector2[] CaptureMappedSelectionUvs(TexturePaintSurface surface)
+        {
+            if (!HasSelectionTransferUvs(surface)) return null;
+            var mapped = new Vector2[surface.UV.Length];
+            for (int i = 0; i < mapped.Length; i++)
+                mapped[i] = Vector2.Scale(surface.UV[i], surface.Scale) + surface.Offset;
+            foreach (int vertex in surface.Triangles)
+            {
+                Vector2 coord = mapped[vertex];
+                // This also rejects NaN and infinity and keeps integer raster coordinates in range.
+                if (!(Mathf.Abs(coord.x) <= 10000.0f && Mathf.Abs(coord.y) <= 10000.0f)) return null;
+            }
+            return mapped;
+        }
+
+        private static bool CanTransferSelectionPixels(SelectionTransferMapping source, TexturePaintSurface destination)
+        {
+            return source != null && source.HasUvs && source.MatchesTopology(destination) &&
+                HasSelectionTransferUvs(destination);
+        }
+
+        private static byte[] TransferSelectionPixels(byte[] sourceMask, int sourceWidth, int sourceHeight,
+            SelectionTransferMapping source, TexturePaintSurface destination, int destinationWidth, int destinationHeight)
+        {
+            if (sourceMask == null || !ValidSelectionTransferSize(sourceWidth, sourceHeight) ||
+                sourceMask.Length != sourceWidth * sourceHeight || !ValidSelectionTransferSize(destinationWidth, destinationHeight) ||
+                !CanTransferSelectionPixels(source, destination))
+                return null;
+
+            Vector2[] destinationUv = CaptureMappedSelectionUvs(destination);
+            if (destinationUv == null) return null;
+            if (source.MatchesUvs(destinationUv, destination.Repeat))
+            {
+                if (sourceWidth == destinationWidth && sourceHeight == destinationHeight)
+                    return (byte[])sourceMask.Clone();
+                byte[] resized = ResizeSelectionTransferMask(sourceMask, sourceWidth, sourceHeight, destinationWidth, destinationHeight);
+                return Array.Exists(resized, value => value != 0) || !Array.Exists(sourceMask, value => value != 0)
+                    ? resized : null;
+            }
+
+            var result = new byte[destinationWidth * destinationHeight];
+            if (!Array.Exists(sourceMask, value => value != 0)) return result;
+            if (!RasterSelectionTransfer(sourceMask, sourceWidth, sourceHeight, source, destinationUv,
+                destination.Triangles, destination.Repeat, result, destinationWidth, destinationHeight))
+                return null;
+            return Array.Exists(result, value => value != 0) ? result : null;
+        }
+
+        private static bool ValidSelectionTransferSize(int width, int height)
+        {
+            return width > 0 && height > 0 && width <= SelectionTransferMaxTextureSide && height <= SelectionTransferMaxTextureSide;
+        }
+
+        private static byte[] ResizeSelectionTransferMask(byte[] source, int width, int height, int newWidth, int newHeight)
+        {
+            var result = new byte[newWidth * newHeight];
+            var column = new int[newWidth];
+            for (int x = 0; x < newWidth; x++)
+                column[x] = ((2 * x + 1) * width) / (2 * newWidth);
+            for (int y = 0; y < newHeight; y++)
+            {
+                int sourceRow = (((2 * y + 1) * height) / (2 * newHeight)) * width;
+                int targetRow = y * newWidth;
+                for (int x = 0; x < newWidth; x++) result[targetRow + x] = source[sourceRow + column[x]];
+            }
+            return result;
+        }
+
+        private static int SelectionTransferAddress(int pixel, int size, bool repeat)
+        {
+            if (!repeat) return Math.Max(0, Math.Min(size - 1, pixel));
+            int wrapped = pixel % size;
+            return wrapped < 0 ? wrapped + size : wrapped;
+        }
+
+        private static bool RasterSelectionTransfer(byte[] sourceMask, int sourceWidth, int sourceHeight,
+            SelectionTransferMapping source, Vector2[] destinationUv, int[] triangles, bool repeat, byte[] result, int width, int height)
+        {
+            var covered = new uint[(result.Length + 31) / 32];
+            long examined = 0;
+            for (int t = 0; t < triangles.Length; t += 3)
+            {
+                int ia = triangles[t], ib = triangles[t + 1], ic = triangles[t + 2];
+                Vector2 a = destinationUv[ia], b = destinationUv[ib], c = destinationUv[ic];
+                double ax = (double)a.x * width, ay = (double)a.y * height;
+                double bx = (double)b.x * width - ax, by = (double)b.y * height - ay;
+                double cx = (double)c.x * width - ax, cy = (double)c.y * height - ay;
+                double det = bx * cy - by * cx;
+                if (Math.Abs(det) < 1e-12) continue;
+
+                int minX = (int)Math.Ceiling(ax + Math.Min(0, Math.Min(bx, cx)) - 0.5);
+                int maxX = (int)Math.Floor(ax + Math.Max(0, Math.Max(bx, cx)) - 0.5);
+                int minY = (int)Math.Ceiling(ay + Math.Min(0, Math.Min(by, cy)) - 0.5);
+                int maxY = (int)Math.Floor(ay + Math.Max(0, Math.Max(by, cy)) - 0.5);
+                // Out-of-range samples still use the texture. Repeat folds them back into the
+                // image and Clamp collapses them onto edge texels, which can also conflict.
+                if (minX > maxX || minY > maxY) continue;
+                examined += (long)(maxX - minX + 1) * (maxY - minY + 1);
+                if (examined > SelectionTransferMaxRasterPixels) return false;
+
+                Vector2 sourceA = source.UvAt(ia), sourceB = source.UvAt(ib), sourceC = source.UvAt(ic);
+                double sx = (double)sourceA.x * sourceWidth, sy = (double)sourceA.y * sourceHeight;
+                double sbx = (double)sourceB.x * sourceWidth - sx, sby = (double)sourceB.y * sourceHeight - sy;
+                double scx = (double)sourceC.x * sourceWidth - sx, scy = (double)sourceC.y * sourceHeight - sy;
+                double inverse = 1.0 / det;
+                for (int y = minY; y <= maxY; y++)
+                {
+                    double dy = y + 0.5 - ay;
+                    int row = SelectionTransferAddress(y, height, repeat) * width;
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        double dx = x + 0.5 - ax;
+                        double v = (dx * cy - dy * cx) * inverse;
+                        double w = (bx * dy - by * dx) * inverse;
+                        if (v < -1e-9 || w < -1e-9 || v + w > 1 + 1e-9) continue;
+
+                        int at = row + SelectionTransferAddress(x, width, repeat);
+                        uint bit = 1u << (at & 31);
+                        int word = at >> 5;
+                        bool wasCovered = (covered[word] & bit) != 0;
+                        if (wasCovered && result[at] == 0) continue;
+
+                        int xFrom = SelectionTransferAddress((int)Math.Floor(sx + v * sbx + w * scx), sourceWidth, source.Repeat);
+                        int yFrom = SelectionTransferAddress((int)Math.Floor(sy + v * sby + w * scy), sourceHeight, source.Repeat);
+                        byte value = sourceMask[yFrom * sourceWidth + xFrom];
+                        // UV overlaps can only store one value. Keep the part selected on every face using this texel.
+                        if (!wasCovered || value < result[at]) result[at] = value;
+                        covered[word] |= bit;
+                    }
+                }
+            }
+            return true;
+        }
+    }
+}

@@ -1,0 +1,247 @@
+using System;
+using System.Collections.Generic;
+using BodyNormalBaker;
+using UnityEngine;
+
+namespace ClothingFitPreview
+{
+    internal sealed partial class TexturePaintingPanel
+    {
+        private static readonly string[] FormMainMapSlots = { "_NormalMap", "_BumpMap", "_NormalTex" };
+        private static readonly string[] FormDetailMapSlots = { "_NormalMapDetail", "_DetailNormalMap", "_DetailNormalTex", "_BumpMap2" };
+        private static readonly string[] FormMainMapStrengths = { "_NormalMapStrength", "_NormalMapScale" };
+        private static readonly string[] FormDetailMapStrengths = { "_NormalMapDetailStrength", "_NormalMapDetailScale" };
+
+        // The capture belongs to one bake. Materials can use the same pixels
+        // with different mappings and strengths, so share the image alone.
+        private sealed class FormNormalCapture
+        {
+            internal readonly Dictionary<Texture, NormalMapInput> Assigned = new Dictionary<Texture, NormalMapInput>();
+            internal readonly Dictionary<TexturePaintDocument, ImageData> Working = new Dictionary<TexturePaintDocument, ImageData>();
+            internal long Bytes;
+        }
+
+        private FormNormalSources CaptureFormNormalSources(BakePiece piece, MeshData mesh, Material material, bool main, bool detail,
+            FormNormalCapture capture)
+        {
+            if (!material || mesh == null || mesh.Positions.Length != piece.Positions.Length ||
+                mesh.Triangles.Length != piece.Triangles.Length) return null;
+            string shader = material.shader ? material.shader.name : "";
+            bool standard = shader == "Standard" || shader == "Standard (Specular setup)";
+            var primary = main ? CaptureFormNormalMap(piece, mesh, material, FormMainMapSlots, false, standard, capture) : null;
+            var fine = detail ? CaptureFormNormalMap(piece, mesh, material, FormDetailMapSlots, true, standard, capture) : null;
+            return primary == null && fine == null ? null : new FormNormalSources(mesh, primary, fine);
+        }
+
+        private NormalMapInput CaptureFormNormalMap(BakePiece piece, MeshData mesh, Material material, string[] slots,
+            bool detail, bool standard, FormNormalCapture capture)
+        {
+            foreach (string property in slots)
+            {
+                if (!material.HasProperty(property)) continue;
+                float strength = FormMapStrength(material, property, detail);
+                if (strength <= 0f) continue;
+                Texture assigned = AssignedPaintTexture(material, property);
+                var entry = ExistingMultiEntry(MultiDocumentKey(piece.Renderer, piece.Slot, property), assigned);
+                if (entry == null && assigned) entry = SharedMaterialEntry(piece.Renderer, piece.Slot, material, property, assigned);
+                TexturePaintDocument working = entry != null ? entry.Document : null;
+                if (working == null && !assigned) continue;
+
+                string mapping = property;
+                int uvChannel = 0;
+                if (standard && property == "_BumpMap" && material.HasProperty("_MainTex")) mapping = "_MainTex";
+                if (standard && property == "_DetailNormalMap")
+                {
+                    if (material.HasProperty("_DetailAlbedoMap")) mapping = "_DetailAlbedoMap";
+                    if (material.HasProperty("_UVSec") && material.GetFloat("_UVSec") > .5f &&
+                        mesh.UV1 != null && mesh.UV1.Length == mesh.Positions.Length) uvChannel = 1;
+                }
+                Vector2 scale = material.GetTextureScale(mapping), offset = material.GetTextureOffset(mapping);
+                if (!NormalMath.Finite(scale.x) || !NormalMath.Finite(scale.y) ||
+                    !NormalMath.Finite(offset.x) || !NormalMath.Finite(offset.y))
+                    throw new InvalidOperationException("The " + (detail ? "detail normal map" : "normal map") + " has invalid tiling or offset.");
+
+                NormalMapInput input;
+                if (working != null)
+                {
+                    input = new NormalMapInput { Image = CaptureWorkingFormMap(working, capture), Encoding = NormalEncoding.UnityRG };
+                }
+                else
+                {
+                    NormalMapInput cached;
+                    if (!capture.Assigned.TryGetValue(assigned, out cached))
+                    {
+                        long imageBytes = (long)assigned.width * assigned.height * 4;
+                        EnsureWorkspaceGrowth(capture.Bytes + imageBytes * 3);
+                        cached = RuntimeCapture.ReadMap(material, property, NormalEncoding.Rgb, 0, 1f, false);
+                        cached.Encoding = GuessFormNormalEncoding(assigned, cached.Image);
+                        capture.Assigned.Add(assigned, cached);
+                        capture.Bytes += imageBytes;
+                    }
+                    input = new NormalMapInput { Image = cached.Image, Encoding = cached.Encoding };
+                }
+                input.Scale = new V2(scale.x, scale.y);
+                input.Offset = new V2(offset.x, offset.y);
+                input.UvChannel = uvChannel;
+                input.Repeat = !assigned || assigned.wrapMode == TextureWrapMode.Repeat;
+                input.Strength = strength;
+                return input;
+            }
+            return null;
+        }
+
+        private static float FormMapStrength(Material material, string property, bool detail)
+        {
+            string unity = property == "_BumpMap" ? "_BumpScale" : property == "_DetailNormalMap" ? "_DetailNormalMapScale" : null;
+            if (unity != null && material.HasProperty(unity))
+                return BoundedFormMapStrength(material.GetFloat(unity));
+            foreach (string name in detail ? FormDetailMapStrengths : FormMainMapStrengths)
+                if (material.HasProperty(name)) return BoundedFormMapStrength(material.GetFloat(name));
+            return 1f;
+        }
+
+        private static float BoundedFormMapStrength(float value)
+        {
+            return NormalMath.Finite(value) ? Mathf.Clamp(value, 0f, 4f) : 1f;
+        }
+
+        private static NormalEncoding GuessFormNormalEncoding(Texture texture, ImageData image)
+        {
+            Texture2D packed = texture as Texture2D;
+            if (packed && (packed.format == TextureFormat.BC5 || packed.format == TextureFormat.RG16 ||
+                packed.format == TextureFormat.RGHalf || packed.format == TextureFormat.RGFloat))
+                return NormalEncoding.UnityRG;
+
+            byte[] pixels = image.RgbaBytes;
+            int count = image.Width * image.Height, stride = Math.Max(1, count / 4096);
+            int alphaPacked = 0, sampled = 0;
+            for (int i = 0; i < count; i += stride)
+            {
+                int at = i * 4, red = pixels[at];
+                if (pixels[at + 3] < 248 && (red >= 248 || red <= 8)) alphaPacked++;
+                sampled++;
+            }
+            return alphaPacked * 4 >= sampled ? NormalEncoding.UnityAG : NormalEncoding.Rgb;
+        }
+
+        private ImageData CaptureWorkingFormMap(TexturePaintDocument working, FormNormalCapture capture)
+        {
+            ImageData image;
+            if (capture.Working.TryGetValue(working, out image)) return image;
+
+            long bytes = (long)working.Width * working.Height * 4;
+            EnsureWorkspaceGrowth(capture.Bytes + bytes);
+            working.EndStroke();
+            working.RecomposeDirty();
+            byte[] pixels = (byte[])working.Composite.Clone();
+            bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
+            var decode = new byte[256];
+            for (int i = 0; i < decode.Length; i++)
+            {
+                float value = i / 255f;
+                decode[i] = (byte)Mathf.RoundToInt(255f * (linear ?
+                    (value <= .04045f ? value / 12.92f : Mathf.Pow((value + .055f) / 1.055f, 2.4f)) : value));
+            }
+            // The editor writes X into alpha with white red. A working texture
+            // can also contain untouched RGB source pixels with opaque alpha.
+            // Unity's RG-or-AG unpacking reads red multiplied by alpha.
+            for (int at = 0; at < pixels.Length; at += 4)
+            {
+                pixels[at] = (byte)((decode[pixels[at]] * pixels[at + 3] + 127) / 255);
+                pixels[at + 1] = decode[pixels[at + 1]];
+            }
+            image = new ImageData { Width = working.Width, Height = working.Height, RgbaBytes = pixels };
+            capture.Working.Add(working, image);
+            capture.Bytes += bytes;
+            return image;
+        }
+
+        // Managed snapshots only. Both maps use the posed UV0 tangent frame,
+        // even when the material samples detail colors in a secondary UV set.
+        private sealed class FormNormalSources
+        {
+            private readonly MeshData mesh;
+            private readonly NormalMapInput main, detail;
+
+            internal FormNormalSources(MeshData mesh, NormalMapInput main, NormalMapInput detail)
+            {
+                this.mesh = mesh;
+                this.main = main;
+                this.detail = detail;
+            }
+
+            private struct FaceFrame
+            {
+                internal V3 Normal, Du, Dv;
+                internal bool HasVertexTangents;
+            }
+
+            internal AmbientOcclusionBake.TexelSample Sampler(Vector3 light, Func<bool> cancel)
+            {
+                V3 aim = new V3(light.x, light.y, light.z).Normalized;
+                FaceFrame[] faces = CaptureFrames(cancel);
+                V2[] mainUv = main == null || main.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
+                V2[] detailUv = detail == null || detail.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
+                return delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    FaceFrame frame = faces[face];
+                    V3 n = Interpolate(mesh.Normals, a, b, c, weights).Normalized;
+                    if (n.LengthSquared < 1e-8f) n = frame.Normal;
+                    float hand = frame.HasVertexTangents ?
+                        mesh.Handedness[a] * weights.x + mesh.Handedness[b] * weights.y + mesh.Handedness[c] * weights.z : 0f;
+                    V3 t = Math.Abs(hand) > 1e-5f ? Interpolate(mesh.Tangents, a, b, c, weights) : frame.Du;
+                    t = (t - n * V3.Dot(t, n)).Normalized;
+                    if (t.LengthSquared < 1e-8f)
+                    {
+                        t = (frame.Du - n * V3.Dot(frame.Du, n)).Normalized;
+                        if (t.LengthSquared < 1e-8f) return 0f;
+                        hand = 0f;
+                    }
+                    V3 bitangent = V3.Cross(n, t);
+                    if (Math.Abs(hand) <= 1e-5f) hand = V3.Dot(bitangent, frame.Dv);
+
+                    V3 mapped = main == null ? NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)) :
+                        NormalMath.Sample(main, Interpolate(mainUv, a, b, c, weights));
+                    if (main != null && detail != null)
+                        mapped = NormalMath.Blend(mapped, NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)));
+
+                    // Local darkening from normal tilt, with the unperturbed
+                    // surface as the reference so a flat map adds no shade.
+                    float delta = V3.Dot(n, aim) * (1f - mapped.Z) - V3.Dot(t, aim) * mapped.X -
+                        V3.Dot(bitangent, aim) * mapped.Y * (hand < 0f ? -1f : 1f);
+                    return Mathf.Clamp01((delta - .006f) * 3.5f);
+                };
+            }
+
+            private FaceFrame[] CaptureFrames(Func<bool> cancel)
+            {
+                var frames = new FaceFrame[mesh.Triangles.Length / 3];
+                bool tangentArray = mesh.Tangents != null && mesh.Handedness != null &&
+                    mesh.Tangents.Length == mesh.Positions.Length && mesh.Handedness.Length == mesh.Positions.Length;
+                for (int face = 0; face < frames.Length; face++)
+                {
+                    if ((face & 1023) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
+                    int at = face * 3, a = mesh.Triangles[at], b = mesh.Triangles[at + 1], c = mesh.Triangles[at + 2];
+                    V3 ab = mesh.Positions[b] - mesh.Positions[a], ac = mesh.Positions[c] - mesh.Positions[a];
+                    V2 buv = mesh.UV0[b] - mesh.UV0[a], cuv = mesh.UV0[c] - mesh.UV0[a];
+                    float determinant = buv.X * cuv.Y - buv.Y * cuv.X;
+                    frames[face].Normal = V3.Cross(ab, ac).Normalized;
+                    frames[face].HasVertexTangents = tangentArray && mesh.Handedness[a] != 0f &&
+                        mesh.Handedness[b] != 0f && mesh.Handedness[c] != 0f;
+                    if (Math.Abs(determinant) > 1e-12f)
+                    {
+                        frames[face].Du = ((ab * cuv.Y - ac * buv.Y) / determinant).Normalized;
+                        frames[face].Dv = ((ac * buv.X - ab * cuv.X) / determinant).Normalized;
+                    }
+                }
+                return frames;
+            }
+
+            private static V3 Interpolate(V3[] values, int a, int b, int c, Vector3 weights)
+            { return values[a] * weights.x + values[b] * weights.y + values[c] * weights.z; }
+
+            private static V2 Interpolate(V2[] values, int a, int b, int c, Vector3 weights)
+            { return values[a] * weights.x + values[b] * weights.y + values[c] * weights.z; }
+        }
+    }
+}
