@@ -58,7 +58,9 @@ From the repository root, run these two commands in PowerShell. Replace the exam
 .\native\build.ps1
 ```
 
-[The managed build](source/build.ps1) compiles against both Studio and Maker. [The native build](native/build.ps1) finds the installed MSVC toolset and Windows SDK, compiles the shaders and links the GPU helper. Both scripts write to `build/`.
+[The managed build](source/build.ps1) compiles against both Studio and Maker. [The native build](native/build.ps1) finds the installed MSVC toolset and Windows SDK, compiles the shaders and links the GPU helper. Some shader variants take several minutes to compile before the next progress message appears. Both scripts write to `build/`.
+
+If you already have the generated shader headers from a matching build, you can reuse them with `.\native\build.ps1 -VerifiedShaderCache 'C:\path\to\headers'`. The script checks the shader sources and cached headers against the repository's hash manifest before using them.
 
 To try your build, close the game and Studio, then copy these two files into `BepInEx/plugins/TexturePainting/`.
 
