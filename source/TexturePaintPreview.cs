@@ -1,4 +1,4 @@
-﻿#if !TEXTURE_PAINT_PREVIEW_TEST
+#if !TEXTURE_PAINT_PREVIEW_TEST
 using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 #endif
 using System;
@@ -266,26 +266,63 @@ namespace ClothingFitPreview
             foreach (Material used in renderer.sharedMaterials) if (used == material) return true;
             return false;
         }
-        private bool IsPaintPreviewTexture(Texture texture)
+        // By Claude (0.50.144): the images that belong to the preview being restored. Before, any shared
+        // padded preview counted ("Pad every mesh using this texture"), including the one another checked
+        // garment was showing. Unchecking the garment shown in 2D then wrote its texture onto the other
+        // garment (the swimsuit's texture on the coat), and that garment could not be checked again.
+        private List<object> OwnPreviewImages()
         {
-            if (!texture) return false;
-            return texture == paintedTexture || texture == companionTexture || texture == clothingMaskPreviewRt ||
-                (gpuMain != null && texture == gpuMain.Preview) ||
-                (gpuLinked != null && texture == gpuLinked.Preview);
+            var own = new List<object>();
+            foreach (Texture image in new Texture[] { paintedTexture, companionTexture, clothingMaskPreviewRt,
+                gpuMain != null ? gpuMain.Preview : null, gpuLinked != null ? gpuLinked.Preview : null })
+                if (image) own.Add(image);
+            return own;
         }
-        private void RestoreCopiedPreview(Material material, Material original, Material owned)
+
+        // The shared padded images the preview material itself shows (taken before it is released).
+        private List<object> ShownPaddedImages(Material preview)
+        {
+            var shown = new List<object>();
+#if !TEXTURE_PAINT_INSPECTION_TEST
+            if (!preview) return shown;
+            foreach (string property in RestoredPreviewProperties())
+                if (preview.HasProperty(property))
+                {
+                    Texture image = preview.GetTexture(property);
+                    if (image && IsSharedPaddedPreview(image) && !shown.Contains(image)) shown.Add(image);
+                }
+#endif
+            return shown;
+        }
+
+        private string[] RestoredPreviewProperties()
+        { return new[] { document == null ? "_MainTex" : document.Property, "_MainTex", "_overtex1" }; }
+
+        internal static bool IsRestoredPreviewImage(object image, IList<object> own, IList<object> shownPadded)
+        {
+            return image != null && (own.Contains(image) || shownPadded.Contains(image));
+        }
+
+        private void RestoreCopiedPreview(Material material, Material original, Material owned, List<object> own, List<object> shownPadded)
         {
             if (!material || !original || material == original) return;
-            string[] properties = { document == null ? "_MainTex" : document.Property, "_MainTex", "_overtex1" };
-            foreach (string property in properties)
-                if (material.HasProperty(property) && IsPaintPreviewTexture(material.GetTexture(property)))
-                {
+            foreach (string property in RestoredPreviewProperties())
+            {
+                if (!material.HasProperty(property)) continue;
+                Texture current = material.GetTexture(property);
+                if (current && IsRestoredPreviewImage(current, own, shownPadded))
                     material.SetTexture(property, original.HasProperty(property) ? original.GetTexture(property) : null);
-                }
+            }
         }
 #endif
         private void RestorePreview()
         {
+#if !TEXTURE_PAINT_PREVIEW_TEST
+            List<object> shownPadded = ShownPaddedImages(previewMaterial); // By Claude (0.50.144): before anything is released
+#endif
+#if !TEXTURE_PAINT_PREVIEW_TEST && !TEXTURE_PAINT_INSPECTION_TEST
+            ReleaseModelTexturePreviews();
+#endif
             Material owned = previewMaterial; Renderer renderer = previewRenderer; Material original = originalMaterial;
 #if !TEXTURE_PAINT_PREVIEW_TEST && !TEXTURE_PAINT_INSPECTION_TEST
             if(owned){RepairReplacedMaterial(renderer,previewSlot,owned);EndPreviewSource(owned);ReleaseReferenceSlot(renderer,previewSlot);}
@@ -302,8 +339,9 @@ namespace ClothingFitPreview
             {
                 // Other editors can retain the material or clone it when their window opens.
                 // Remove our transient textures from those copies before releasing GPU/CPU images.
+                List<object> own = OwnPreviewImages(); // By Claude (0.50.144): only this preview's own images
                 foreach (Material material in Resources.FindObjectsOfTypeAll<Material>())
-                    RestoreCopiedPreview(material, original, owned);
+                    RestoreCopiedPreview(material, original, owned, own, shownPadded);
                 owned.shader = original.shader;
                 owned.CopyPropertiesFromMaterial(original);
                 owned.name = original.name;
@@ -331,6 +369,8 @@ namespace ClothingFitPreview
 #if !TEXTURE_PAINT_INSPECTION_TEST
             if(inspectionChecker)UnityEngine.Object.Destroy(inspectionChecker);
             inspectionChecker=null;inspectionVisibleFrame=-10;
+            if (cloneCanvasCross) UnityEngine.Object.Destroy(cloneCanvasCross);
+            cloneCanvasCross = null;
             DisposeCanvasOutline();
 #endif
 #endif
@@ -387,11 +427,18 @@ namespace ClothingFitPreview
         }
         private void PickInspectionColor(Vector2 uv)
         {
-            if(Busy||gesture||composing||document.HasDirty)
+            PickTextureColor(document, uv, false);
+        }
+
+        private void PickTextureColor(TexturePaintDocument source, Vector2 uv, bool repeat)
+        {
+            SupersedeScreenPick();
+            if(source == null || Busy || gesture || composing || source.HasDirty)
             {Message("Let the texture update finish before sampling its preview.");return;}
-            int x=Mathf.Clamp((int)(uv.x*document.Width),0,document.Width-1);
-            int y=Mathf.Clamp((int)(uv.y*document.Height),0,document.Height-1);
-            int at=(y*document.Width+x)*4;byte[] pixels=document.Composite;
+            int x = ColorUvPixel(uv.x, source.Width, repeat);
+            int y = ColorUvPixel(uv.y, source.Height, repeat);
+            int at = (y * source.Width + x) * 4;
+            byte[] pixels = source.Composite;
             Color selected=new Color32(pixels[at],pixels[at+1],pixels[at+2],pixels[at+3]);
             if(inspect>=1&&inspect<=4){float value=pixels[at+inspect-1]/255f;selected=new Color(value,value,value,1f);}
             // Transparency inspection samples the underlying texture, never the
@@ -410,6 +457,44 @@ namespace ClothingFitPreview
             new GUIContent("With transparency","See color and opacity together. A sheer red flower looks red with the checkerboard showing through. The checkerboard is only a background.")
         };
         private static readonly int[] inspectionDisplayTints={4,5,6,7,8,1};
+        private string CanvasInstruction(bool placing, bool edit, bool canvasBrush)
+        {
+            const string navigation = "Left Alt + wheel: zoom · Middle-drag: pan";
+            if (MirrorPositioning) return "Drag a mirror line to position it · " + navigation;
+            if (UvEditing) return (uvPickIsland ? "Edit UV islands · " : "Edit UV vertices · ") + navigation;
+            if (placing) return "Drag to move the image · corners resize · round handle rotates · Enter applies · Backspace cancels · " + navigation;
+            if (makerFraming) return "Drag a box · Backspace to cancel · " + navigation;
+            if (!edit) return navigation;
+
+            string action;
+            if (PickingSelectionColor) action = "Click to select a color";
+            else if (tool == 3) action = "Click to sample";
+            else if (tool == PathTool) action = "Place path points on the model";
+            else if (tool == NormalsTool) action = "Edit mesh normals on the model";
+            else if (DragPainting) action = "Drag a box and release to paint · Esc cancels";
+            else if (SelectingBrushBox) action = "Drag a box to select texture pixels · Ctrl adds · Shift removes";
+            else if (tool == 2 && SelectingFacesOrIslands) action = SelectingUvIslands ? "Click or drag a box to select UV islands" : "Click or drag a box to select faces";
+            else if (tool == CloneTool)
+            {
+                if (pickingCloneSource) action = "Click to choose the clone source";
+                else if (clonePinInTexture && clonePinDocument == document) action = "Drag to clone · Ctrl + click to choose a new source";
+                else action = "Ctrl + click to choose the clone source";
+            }
+            else action = "Left-drag with the selected tool";
+
+            string hint = action + " · " + navigation;
+            if (canvasBrush) hint += " · Shift + wheel: brush size";
+            if (BrushAdjustTool)
+            {
+                string horizontal = tool == 5 ? "Blur strength" : tool == 4 ? "Smear strength" : "stroke opacity";
+                hint += " · Hold right button: drag sideways for " + horizontal + ", up/down for softness";
+                if (tool != 4 && tool != 5 && !DragPainting) hint += ", wheel for flow";
+            }
+            string setting = ContextualBrushSettingName;
+            if (setting != null) hint += " · Left Shift + middle-drag up/down: " + setting;
+            return hint;
+        }
+
         private void DrawInspection(UiTheme theme,string empty)
         {
             if(inspectionDocument!=document && empty==null){ClearInspectionUvCaches();inspectionDocument=document;ResetInspectionView();lastInspect=-1;inspectionDetailLimited=false;}
@@ -428,7 +513,11 @@ namespace ClothingFitPreview
             if(GUILayout.Button(new GUIContent("Reset view","Reset zoom and position to show the entire texture again. Your image and painted layers stay unchanged."),GUILayout.Width(95)))ResetInspectionView();
             GUILayout.EndHorizontal();
             DrawInspectionUvOption();
-            if(empty==null)DrawInspectionGuideOption(); // By Claude (0.43.51)
+            if(empty==null)
+            {
+                DrawInspectionGuideOption();
+                DrawRawTextureOption();
+            }
             float previewHeight=inspectionTall ? 512f : 256f;
             if(empty!=null || document==null)
             {
@@ -438,7 +527,7 @@ namespace ClothingFitPreview
                 GUI.Box(blank,GUIContent.none,theme.OptionPanel);
                 bool panelEnabled=GUI.enabled;
                 GUI.enabled=true;
-                GUI.Label(blank,empty??"No mesh material selected.",theme.EmptyInspectionMessage);
+                ScaledWindowControls.Label(blank,empty??"No mesh material selected.",theme.EmptyInspectionMessage);
                 GUI.enabled=panelEnabled;
                 return;
             }
@@ -457,6 +546,9 @@ namespace ClothingFitPreview
             DrawImageMirrorOptions(theme);
             DrawImagePlacement(theme);
             bool placing=Placing && !UvEditing;
+            bool normalChannel = placing && placement.NormalImage && inspect >= 1 && inspect <= 4;
+            bool normalChannelReady = normalChannel && (normalDraftVisible || (normalPreviewRows == null && normalPreviewTiles != null));
+            if (normalChannel) reducedLive = false;
             if(placing && placementRt && placementRt.IsCreated() && (inspect==0||inspect==5)) image=placementRt;
             Rect viewport=GUILayoutUtility.GetRect(256,previewHeight,GUILayout.ExpandWidth(true));
             Event e=Event.current;
@@ -465,7 +557,8 @@ namespace ClothingFitPreview
                 PresentDeferredCpuImage();
             if(drawPixels && inspect>=1&&inspect<=4&&!reducedLive)
             {
-                if((lastInspect!=inspect||!inspectionTexture||(!inspectionDetailLimited&&(inspectionTexture.width!=document.Width||inspectionTexture.height!=document.Height)))&&!Busy&&!gesture&&!composing&&!document.HasDirty)
+                bool sourceReady = normalChannel ? normalChannelReady : !Busy && !gesture && !composing && !document.HasDirty;
+                if((lastInspect!=inspect||!inspectionTexture||(!inspectionDetailLimited&&(inspectionTexture.width!=document.Width||inspectionTexture.height!=document.Height))) && sourceReady)
                 {
                     if(inspectionTexture)UnityEngine.Object.Destroy(inspectionTexture);
                     if(!inspectionDetailLimited)
@@ -475,7 +568,8 @@ namespace ClothingFitPreview
                     }
                     int width=inspectionDetailLimited?Math.Min(256,document.Width):document.Width;
                     int height=inspectionDetailLimited?Math.Min(256,document.Height):document.Height;
-                    byte[] data=document.Composite;var pixels=new Color32[width*height];
+                    byte[] data = normalChannel && !normalDraftVisible ? normalPreviewPixels : document.Composite;
+                    var pixels=new Color32[width*height];
                     for(int y=0;y<height;y++)for(int x=0;x<width;x++)
                     {int at=((y*document.Height/height)*document.Width+x*document.Width/width)*4+inspect-1;byte value=data[at];pixels[y*width+x]=new Color32(value,value,value,255);}
                     inspectionTexture=new Texture2D(width,height,TextureFormat.RGBA32,false,true);
@@ -492,6 +586,11 @@ namespace ClothingFitPreview
             int control=GUIUtility.GetControlID(0x43464950,FocusType.Passive,viewport);
             bool overUvTools = UvEditing && UvCornerContains(viewport,e.mousePosition);
             bool canNavigate=GUI.enabled && image && !overUvTools && !picker.IsOpen && !HasPendingConfirmation;
+            if(canNavigate && PickingReliefColor && !Busy && !UvEditing && !placing && !InspectionAltHeld && GUIUtility.hotControl==0 &&
+                e.type==EventType.MouseDown && e.button==0 && viewport.Contains(e.mousePosition) && imageRect.Contains(e.mousePosition))
+            {
+                PickReliefColor(InspectionUv(e.mousePosition,imageRect),false); e.Use();
+            }
             if (QuickPointerEvent(e))
                 ObserveQuickClick(e, true, GUI.enabled && !placing && viewport.Contains(e.mousePosition) && imageRect.Contains(e.mousePosition));
             HandleImageMirrorLines(viewport,imageRect,e);
@@ -512,8 +611,8 @@ namespace ClothingFitPreview
             }
             if (!MirrorPositioning && !UvEditing && !makerFraming && !placing) HandleCanvasInput(viewport,imageRect,e,control);
             if (UpdateInspectionZoomFocus(viewport, e, canNavigate && !UvEditing && !makerFraming)) e.Use();
-            bool canvasBrush = !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
-                (tool==0 || tool==1 || tool==4 || tool==5 || (tool==2 && selectionMethod==0));
+            bool canvasBrush = !DragPainting && !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
+                (tool==0 || tool==1 || tool==4 || tool==5 || tool==CloneTool || (tool==2 && selectionMethod==0 && !SelectingBrushBox));
             if(canNavigate && canvasBrush && e.type==EventType.ScrollWheel && e.shift && !e.alt && !e.control &&
                 GUIUtility.hotControl==0 && viewport.Contains(e.mousePosition) && imageRect.Contains(e.mousePosition))
             {
@@ -547,10 +646,15 @@ namespace ClothingFitPreview
                 if(imageRect.Contains(e.mousePosition))PickInspectionColor(InspectionUv(e.mousePosition,imageRect));
                 e.Use();
             }
-            GUI.Label(viewport,new GUIContent("","Hold Left Alt and use the wheel to zoom, or middle-drag to pan. Hold Shift and scroll over the image to change the active brush size. Hold Left Shift and middle-drag up or down to adjust Relief strength or target opacity when that texture control is available, or Blur amount with Blur. Without Alt the wheel scrolls the window. The icon beside the pointer shows which tool is active. With Eyedropper selected, left-click an image pixel to sample it. Channel views sample the shown channel; Transparency samples the underlying texture."),GUIStyle.none);
-            bool waitingForChannel=inspect>=1 && inspect<=4 && !reducedLive && (!inspectionTexture || lastInspect!=inspect);
+            string navigation = CanvasInstruction(placing, enabled && CanEditTarget && GUI.enabled, canvasBrush);
+            string canvasTip = navigation;
+            if (!placing && !UvEditing && !makerFraming && !MirrorPositioning && enabled && CanEditTarget && GUI.enabled && tool == 3)
+                canvasTip += ". Channel views sample the shown channel. Transparency samples the underlying texture.";
+            GUI.Label(viewport,new GUIContent("",canvasTip),GUIStyle.none);
+            bool waitingForChannel=inspect>=1 && inspect<=4 && !reducedLive &&
+                (!inspectionTexture || lastInspect!=inspect || (normalChannel && !normalChannelReady));
             if(drawPixels && waitingForChannel)
-                GUI.Label(viewport,"Updating channel preview…",theme.MeshDetail);
+                ScaledWindowControls.Label(viewport,"Updating channel preview…",theme.MeshDetail);
             if(drawPixels && image && !waitingForChannel)
             {
                 GUI.BeginGroup(viewport);
@@ -561,7 +665,7 @@ namespace ClothingFitPreview
                     DrawInspectionChecker(local,viewport);
                 }
                 // By Claude (0.43.51): optional guide texture, under or over the edited image.
-                bool guide=!UvEditing && PrepareInspectionGuide();
+                bool guide=!UvEditing && guideStrength>0f && PrepareInspectionGuide();
                 // By Claude (0.43.66): Under layers: the guide over the original only, drawn after the texture.
                 Texture underLayers=guide && guideUnderLayers?UnderLayersGuide2D():null;
                 bool guideBelow=guide && !guideUnderLayers && !guideOnTop, guideAbove=guide && !guideUnderLayers && guideOnTop;
@@ -571,6 +675,7 @@ namespace ClothingFitPreview
                     GUI.color=new Color(1f,1f,1f,1f-guideStrength);
                 }
                 GUI.DrawTextureWithTexCoords(local,image,new Rect(0,0,1,1),inspect==5 || guideBelow);
+                if (normalChannel && normalDraftVisible) DrawNormalDraftChannel(local, inspect, guideBelow);
                 // By Claude (0.50.67): See-through: the texture without the moving image, faded in over it (2D view only).
                 if(placing && image==placementRt && placementSeeThrough>0)
                 {
@@ -618,19 +723,11 @@ namespace ClothingFitPreview
                 DrawBrushAdjustLabel(true);
             }
             DrawImageMirrorLines(viewport,imageRect);
+            if (drawPixels && image && !waitingForChannel && !UvEditing && !placing)
+                DrawCloneCanvasMarker(viewport,imageRect);
             if(UvEditing)DrawUvSymmetryMatches(viewport,imageRect);
             if (UvEditing) DrawUvCornerToolbar(viewport,theme);
             if(inspectionShowUvs&&!string.IsNullOrEmpty(inspectionUvProblem))GUILayout.Label(inspectionUvProblem,theme.MeshDetail);
-            string navigation = "Hold Left Alt: wheel to zoom, middle-drag to pan";
-            if(MirrorPositioning)navigation="Drag a mirror line to position it · "+navigation;
-            else if (UvEditing) navigation = "Edit UV vertices · " + navigation;
-            else if (placing) navigation = "Drag to move the image · corners resize · round handle rotates · Enter places · Backspace cancels · " + navigation;
-            else if (makerFraming) navigation = "Drag a box · Backspace to cancel · " + navigation;
-            else if (PickingSelectionColor) navigation = "Click to select a color · " + navigation;
-            else if (tool==3) navigation = "Click to sample · " + navigation;
-            else if (enabled && CanEditTarget) navigation = "Left-drag with the selected tool · " + navigation;
-            if(canvasBrush) navigation += " · Shift + wheel for brush size";
-            if(canvasBrush && BrushAdjustTool) navigation += " · Hold right button: drag sideways for opacity, up/down for softness, wheel for flow · Left Shift + middle-drag up/down: texture setting or Blur amount";
             GUILayout.Label(navigation, theme.MeshDetail);
             if(reducedLive)GUILayout.Label("Live channel preview uses reduced detail while paint is processing; full detail returns when it finishes.",theme.MeshDetail);
             else if(inspect>=1&&inspect<=4&&(Busy||gesture||composing||document.HasDirty))GUILayout.Label("The channel preview refreshes as paint becomes available.",theme.MeshDetail);

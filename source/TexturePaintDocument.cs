@@ -1,7 +1,9 @@
-﻿using System;
+using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -13,17 +15,31 @@ namespace ClothingFitPreview
     {
         internal string Name;
         internal bool Visible = true, Locked;
-        // Session provenance: loading saved edits marks their layers imported;
-        // saving does not relabel the layers created in the current session.
+        // Set at the operation that created the layer; restoring a project is not an import.
         internal bool Imported;
         internal float Opacity = 1, Saturation = 1;
         // By Claude (0.43.71): Brightness -1..1 (0 unchanged), Contrast 0..2 (1 unchanged).
         internal float Brightness = 0, Contrast = 1;
         internal bool HasAdjustments { get { return Brightness != 0 || Contrast != 1; } }
+        // By Claude (0.50.77): Hue shift in degrees (-180..180, 0 unchanged; kept to 0.01 degree so the
+        // GPU helper gets the same value), and Lock transparency (painting changes only the color of
+        // pixels that already have paint; their coverage stays as it is).
+        internal float Hue;
+        internal bool LockTransparency;
+        // By Claude (0.50.109): IsMask = this layer is the mask of the layer directly under it
+        // (TexturePaintLayerMasks.cs); MaskInverted flips it; ClipToBelow = show only where the
+        // nearest unclipped layer below shows.
+        internal bool IsMask, MaskInverted, ClipToBelow;
+        internal bool ShowTint; // Session only: Show mask on model (never saved)
         // By Claude (0.43.95): how the layer mixes with what is under it (TexturePaintDocument.BlendNames).
         internal int Blend;
-        // By Claude (0.43.80): made by Bake effects (shows a "baked" tag; not saved to files).
+        // Set when Bake effects creates this layer.
         internal bool Baked;
+        internal object PathRepeatOwner; // Session-only identity, including structural Undo/Redo copies.
+        internal object CloneIdentity = new object(); // The same logical layer across undo, redo and reordering.
+        // Project membership. Standalone layer files can be imported into unrelated projects.
+        internal string LinkGroupId;
+        internal int LinkGroupNumber;
         internal int ContentPixels = -1;
         internal readonly Dictionary<int, byte[]> Tiles = new Dictionary<int, byte[]>();
         // By Claude (0.37.0): the "Original texture" layer is a full copy of the base
@@ -32,10 +48,23 @@ namespace ClothingFitPreview
         internal bool IsOriginal;
         internal HashSet<int> Differs;
         internal TexturePaintLayer(string name) { Name = name; }
+        internal TexturePaintLayer EmptyCompanion()
+        {
+            return new TexturePaintLayer(Name) {
+                Visible = Visible, Locked = Locked, Opacity = Opacity, Saturation = Saturation, Hue = Hue,
+                LockTransparency = LockTransparency, Brightness = Brightness, Contrast = Contrast,
+                IsMask = IsMask, MaskInverted = MaskInverted, ClipToBelow = ClipToBelow,
+                Blend = Blend, IsOriginal = IsOriginal, Imported = Imported, Baked = Baked, ContentPixels = 0
+            };
+        }
         internal TexturePaintLayer Copy()
         {
-            var copy = new TexturePaintLayer(Name) { Visible = Visible, Locked = Locked, Imported = Imported, Opacity = Opacity, Saturation = Saturation, Baked = Baked, Blend = Blend, Brightness = Brightness, Contrast = Contrast, ContentPixels = ContentPixels, IsOriginal = IsOriginal };
+            var copy = new TexturePaintLayer(Name) { Visible = Visible, Locked = Locked, Imported = Imported, Opacity = Opacity, Saturation = Saturation, Hue = Hue, LockTransparency = LockTransparency, Baked = Baked, Blend = Blend, Brightness = Brightness, Contrast = Contrast, ContentPixels = ContentPixels, IsOriginal = IsOriginal, IsMask = IsMask, MaskInverted = MaskInverted, ClipToBelow = ClipToBelow, ShowTint = ShowTint };
             if (Differs != null) copy.Differs = new HashSet<int>(Differs);
+            copy.PathRepeatOwner = PathRepeatOwner;
+            copy.CloneIdentity = CloneIdentity;
+            copy.LinkGroupId = LinkGroupId;
+            copy.LinkGroupNumber = LinkGroupNumber;
             foreach (var pair in Tiles) copy.Tiles.Add(pair.Key, pair.Value);
             return copy;
         }
@@ -49,6 +78,7 @@ namespace ClothingFitPreview
         internal int Width { get; private set; }
         internal int Height { get; private set; }
         internal byte[] Original { get; private set; }
+        internal bool LoadedFromFile { get; private set; }
         internal TexturePaintDocument Companion;
         private bool linkedChild;
         private Change linkedChange;
@@ -119,6 +149,7 @@ namespace ClothingFitPreview
         private readonly byte[][] composeTiles = new byte[MaxLayers][];
         private readonly float[] composeOpacity = new float[MaxLayers], composeSaturation = new float[MaxLayers];
         private readonly float[] composeBrightness = new float[MaxLayers], composeContrast = new float[MaxLayers]; // By Claude (0.43.71)
+        private readonly float[] composeHue = new float[MaxLayers]; // By Claude (0.50.77)
         private readonly int[] composeBlend = new int[MaxLayers]; // By Claude (0.43.95)
         // By Claude (0.50.12): per layer slot in a compose: 0 = neutral (bytes as they are), 1 = brightness and
         // contrast only (lookup table, the same formula), 2 = with saturation (the full Adjust).
@@ -193,6 +224,8 @@ namespace ClothingFitPreview
         }
         internal GpuSnapshot CreateGpuSnapshot()
         {
+            if (HasMasksOrClips && !TexturePaintGpuNative.SupportsLayerMasks) // By Claude (0.50.109)
+                throw new InvalidOperationException("Layer masks and Clip to layer below need the TexturePaintingGpu.dll that came with this version. Install both files together, or switch the painting engine to CPU.");
             int tileCount = columns * ((Height + TileSize - 1) / TileSize);
             int count = 0;
             foreach (TexturePaintLayer layer in Layers) count = checked(count + layer.Tiles.Count);
@@ -212,7 +245,7 @@ namespace ClothingFitPreview
             for (int index = 0; index < Layers.Count; index++)
             {
                 TexturePaintLayer layer = Layers[index];
-                snapshot.Layers[index] = new GpuLayerInfo { Opacity = layer.Opacity, Saturation = layer.Saturation, Reserved1 = PackAdjustments(layer.Brightness, layer.Contrast), Visible = layer.Visible && layer != TransformHidden ? 1u | ((uint)Math.Max(0, Math.Min(255, layer.Blend)) << 8) : 0u }; // By Claude (0.43.15): hidden while transformed
+                snapshot.Layers[index] = new GpuLayerInfo { Opacity = layer.Opacity, Saturation = layer.Saturation, Reserved1 = PackAdjustments(layer.Brightness, layer.Contrast), Visible = GpuVisibleBits(layer) }; // By Claude (0.43.15): hidden while transformed; 0.50.109: masks and clipping (GpuVisibleBits)
                 foreach (var tile in layer.Tiles)
                 {
                     if (tile.Key < 0 || tile.Key >= tileCount || tile.Value == null || tile.Value.Length != TileBytes)
@@ -353,7 +386,7 @@ namespace ClothingFitPreview
         {
             if (step.ActionName != null) return step.ActionName;
             if (step.Selection != null) return "Change selection";
-            if (step.NewResolution != null) return "Resize texture to " + step.NewResolution.Width + " × " + step.NewResolution.Height;
+            if (step.NewResolution != null) return "Resize texture to " + step.NewResolution.Width + " Ã— " + step.NewResolution.Height;
             if (step.AddedCompanion != null) return "Link companion texture";
             if (step.OldLayers == null) return "Edit pixels on layer " + (step.Layer + 1);
             var before = step.OldLayers;
@@ -364,7 +397,7 @@ namespace ClothingFitPreview
                 if (added > 1) return "Add " + added + " layers";
                 if (step.NewActive < 0 || step.NewActive >= after.Count) return "Add layer";
                 var layer = after[step.NewActive];
-                return (layer.Baked ? "Bake " : "Add layer · ") + layer.Name;
+                return (layer.Baked ? "Bake " : "Add layer Â· ") + layer.Name;
             }
             if (after.Count < before.Count) return "Remove or combine layers";
             for (int i = 0; i < after.Count; i++)
@@ -372,9 +405,10 @@ namespace ClothingFitPreview
                 if (before[i].Name != after[i].Name) return "Rename or reorder layers";
                 if (before[i].Visible != after[i].Visible) return (after[i].Visible ? "Show " : "Hide ") + after[i].Name;
                 if (before[i].Locked != after[i].Locked) return (after[i].Locked ? "Lock " : "Unlock ") + after[i].Name;
+                if (before[i].LockTransparency != after[i].LockTransparency) return (after[i].LockTransparency ? "Lock transparency Â· " : "Unlock transparency Â· ") + after[i].Name;
                 if (before[i].Opacity != after[i].Opacity || before[i].Blend != after[i].Blend ||
-                    before[i].Saturation != after[i].Saturation || before[i].Brightness != after[i].Brightness ||
-                    before[i].Contrast != after[i].Contrast) return "Adjust layer · " + after[i].Name;
+                    before[i].Saturation != after[i].Saturation || before[i].Hue != after[i].Hue || before[i].Brightness != after[i].Brightness ||
+                    before[i].Contrast != after[i].Contrast) return "Adjust layer Â· " + after[i].Name;
             }
             return "Edit layer";
         }
@@ -427,7 +461,7 @@ namespace ClothingFitPreview
             {
                 TexturePaintLayer main = Layers[index], linked = companion.Layers[index];
                 if (main == null || linked == null || main.Name != linked.Name || main.Visible != linked.Visible ||
-                    main.Locked != linked.Locked || main.Opacity != linked.Opacity || main.Saturation != linked.Saturation || main.Brightness != linked.Brightness || main.Contrast != linked.Contrast)
+                    main.Locked != linked.Locked || main.Opacity != linked.Opacity || main.Saturation != linked.Saturation || main.Hue != linked.Hue || main.LockTransparency != linked.LockTransparency || main.Brightness != linked.Brightness || main.Contrast != linked.Contrast)
                     throw new InvalidOperationException("The linked overtex1 layer settings do not match. Your current edits were kept.");
             }
 
@@ -481,7 +515,7 @@ namespace ClothingFitPreview
         // An untouched Original texture layer reproduces the base exactly: it is not paint.
         private bool OwnLayerContent(TexturePaintLayer layer)
         {
-            if (layer.IsOriginal) return layer.Saturation!=1 || layer.HasAdjustments || OriginalDiffs(layer).Count != 0;
+            if (layer.IsOriginal) return layer.Saturation!=1 || layer.Hue!=0 || layer.HasAdjustments || OriginalDiffs(layer).Count != 0;
             EnsureContentCount(layer); return layer.ContentPixels != 0;
         }
         private static bool HasCoverage(byte[] tile, int at)
@@ -579,6 +613,10 @@ namespace ClothingFitPreview
             byte[] tile;
             bool exists = ReadStrokeTile(layer, key, out tile);
             if (!exists && erase) return;
+            // By Claude (0.50.77): Lock transparency never adds or removes coverage, so the eraser does nothing
+            // and empty tiles stay empty.
+            bool keepShape = layer.LockTransparency;
+            if (keepShape && (erase || !exists)) return;
             if (!exists && LayerBytes(Layers) + TileBytes > MaxEditableBytes) throw new InvalidOperationException("The editable layer limit is reached. Export or remove a layer before adding more paint.");
             PrepareStrokeTileState(key);
             if(!strokeTileRecorded&&MemoryAllowance!=null&&!MemoryAllowance(TileBytes+TileSize*TileSize*4))
@@ -616,10 +654,27 @@ namespace ClothingFitPreview
                 if(!estimateDirty)estimatedBytes+=TileBytes;
             }
             EnsureContentCount(layer); bool hadCoverage = HasCoverage(tile, local);
+            ApplyPaintInk(before,tile,local,r,g,b,a,channels,strength,keepShape,erase);
+            bool hasCoverage = HasCoverage(tile, local);
+            if (hadCoverage != hasCoverage) layer.ContentPixels += hasCoverage ? 1 : -1;
+            Dirty(x, y); AdvanceGpuRevision(true);
+        }
+
+        private static void ApplyPaintInk(byte[] before, byte[] tile, int local, byte r, byte g, byte b, byte a,
+            int channels, float strength, bool keepShape, bool erase)
+        {
             for (int channel = 0; channel < 4; channel++)
             {
                 if ((channels & (1 << channel)) == 0) continue;
                 float oldCoverage = before == null ? 0 : before[local + channel + 4] / 255f;
+                if (keepShape)
+                {
+                    if (oldCoverage <= 0) continue;
+                    byte ink = channel == 0 ? r : channel == 1 ? g : channel == 2 ? b : a;
+                    float was = before[local + channel] / 255f;
+                    tile[local + channel] = Byte(was * (1 - strength) + ink / 255f * strength);
+                    continue;
+                }
                 if (erase) tile[local + channel + 4] = Byte(oldCoverage * (1 - strength));
                 else
                 {
@@ -630,9 +685,6 @@ namespace ClothingFitPreview
                     tile[local + channel + 4] = Byte(coverage);
                 }
             }
-            bool hasCoverage = HasCoverage(tile, local);
-            if (hadCoverage != hasCoverage) layer.ContentPixels += hasCoverage ? 1 : -1;
-            Dirty(x, y); AdvanceGpuRevision(true);
         }
 
         // Each smudge dab reads a stable snapshot of the active layer. Copy a
@@ -649,14 +701,21 @@ namespace ClothingFitPreview
         internal SmearSnapshot CaptureSmear() { return new SmearSnapshot(Active); }
         internal void SmearPixel(int x, int y, float sourceX, float sourceY, int channels, float strength, bool repeat, SmearSnapshot snapshot)
         {
-            if (stroke == null || snapshot == null || (channels & 15) == 0 || strength <= 0 || float.IsNaN(strength) || float.IsNaN(sourceX) || float.IsNaN(sourceY) || x < 0 || y < 0 || x >= Width || y >= Height) return;
-            if (!ColorAllowsPixel(x,y)) return;
-            TexturePaintLayer layer = Layers[stroke.Layer]; if (layer.Locked || !layer.Visible) return;
+            SmearPixelFrom(x, y, sourceX, sourceY, channels, strength, repeat, snapshot, this, snapshot, null);
+        }
+
+        internal bool SmearPixelFrom(int x, int y, float sourceX, float sourceY, int channels, float strength, bool repeat,
+            SmearSnapshot snapshot, TexturePaintDocument sourceDocument, SmearSnapshot sourceSnapshot, BitArray sourceCenters)
+        {
+            if (snapshot == null || sourceSnapshot == null || !AllowsSmearPixel(x,y,sourceX,sourceY,channels,strength)) return false;
+            TexturePaintLayer layer = Layers[stroke.Layer];
             int key = y / TileSize * columns + x / TileSize, local = (y % TileSize * TileSize + x % TileSize) * 8;
             byte[] old; snapshot.Tiles.TryGetValue(key, out old);
             float mix = Clamp(strength);
             byte[] values = smearValues; bool changed = false;
-            PrepareSmearTaps(snapshot, sourceX, sourceY, repeat);
+            int tapMask;
+            float weight = PrepareSmearTaps(sourceDocument, sourceSnapshot, sourceX, sourceY, repeat, sourceCenters, out tapMask);
+            if (weight <= 1e-6f) return false;
             for (int c = 0; c < 4; c++)
             {
                 if ((channels & (1 << c)) == 0)
@@ -665,18 +724,28 @@ namespace ClothingFitPreview
                     values[c+4] = old == null ? (byte)0 : old[local+c+4];
                     continue;
                 }
-                float value, coverage; SampleSmearChannel(c, out value, out coverage);
+                float value, coverage; SampleSmearChannel(c, weight, out value, out coverage);
                 float oldCoverage = old == null ? 0 : old[local+c+4] / 255f;
                 float oldValue = old == null ? 0 : old[local+c] / 255f;
                 float nextCoverage = oldCoverage + (coverage-oldCoverage)*mix;
                 float nextValue = nextCoverage > .000001f ? (oldValue*oldCoverage*(1-mix)+value*coverage*mix)/nextCoverage : 0;
                 values[c] = Byte(nextValue);
                 values[c+4] = Byte(nextCoverage);
+                if (layer.LockTransparency) KeepShape(values, c, old, local); // By Claude (0.50.77)
                 if ((old == null ? 0 : old[local+c]) != values[c] || (old == null ? 0 : old[local+c+4]) != values[c+4]) changed = true;
             }
             for (int i=0;i<4;i++) smearTaps[i].Tile=null;
-            if (!changed) return;
-            CommitLayerValues(layer,key,local,old,values,x,y,"smearing");
+            if (changed) CommitLayerValues(layer,key,local,old,values,x,y,"smearing");
+            return true;
+        }
+        // By Claude (0.50.77): Lock transparency for Smear and Blur: the pixel keeps its coverage; only a
+        // pixel that already has paint in this channel takes the new color.
+        private static void KeepShape(byte[] values, int c, byte[] old, int local)
+        {
+            byte coverage = old == null ? (byte)0 : old[local + c + 4];
+            if (coverage == 0) { values[c] = old == null ? (byte)0 : old[local + c]; values[c + 4] = 0; return; }
+            if (values[c + 4] == 0) values[c] = old[local + c];
+            values[c + 4] = coverage;
         }
         // By Claude (0.43.55): the layer tile write shared by Smear and Blur (moved unchanged from SmearPixel).
         private void CommitLayerValues(TexturePaintLayer layer,int key,int local,byte[] old,byte[] values,int x,int y,string action)
@@ -691,24 +760,51 @@ namespace ClothingFitPreview
             EnsureContentCount(layer); bool hadCoverage=HasCoverage(tile,local), hasCoverage=HasCoverage(values,0);
             Buffer.BlockCopy(values,0,tile,local,8); if(hadCoverage!=hasCoverage)layer.ContentPixels+=hasCoverage?1:-1; Dirty(x,y); AdvanceGpuRevision(true);
         }
+        private bool AllowsSmearPixel(int x, int y, float sourceX, float sourceY, int channels, float strength)
+        {
+            return stroke != null && (channels & 15) != 0 && strength > 0 && !float.IsNaN(sourceX) && !float.IsNaN(sourceY) &&
+                !float.IsInfinity(sourceX) && !float.IsInfinity(sourceY) && x >= 0 && y >= 0 && x < Width && y < Height &&
+                !Layers[stroke.Layer].Locked && Layers[stroke.Layer].Visible && ColorAllowsPixel(x,y);
+        }
+
+        // The GPU owns the stroke pixels. Only the island coverage is needed
+        // here to decide whether this face may claim the destination texel.
+        internal bool CanMapSmearPixel(int x, int y, float sourceX, float sourceY, int channels, float strength,
+            TexturePaintDocument source, bool repeat, BitArray centers, out int tapMask)
+        {
+            tapMask = 0;
+            return AllowsSmearPixel(x,y,sourceX,sourceY,channels,strength) &&
+                PrepareSmearTaps(source, null, sourceX, sourceY, repeat, centers, out tapMask) > 1e-6f;
+        }
+
         // Resolve the same four bilinear taps once per pixel, not separately
         // for each channel. Keep per-channel arithmetic and tap order intact.
-        private void PrepareSmearTaps(SmearSnapshot sample,float x,float y,bool repeat)
+        private float PrepareSmearTaps(TexturePaintDocument source, SmearSnapshot sample, float x, float y, bool repeat, BitArray centers, out int tapMask)
         {
             int x0=(int)Math.Floor(x),y0=(int)Math.Floor(y); float fx=x-x0,fy=y-y0;
+            int w=source.Width,h=source.Height;
+            float total = 0;
+            tapMask = 0;
             for(int iy=0;iy<2;iy++)for(int ix=0;ix<2;ix++)
             {
                 int tap=iy*2+ix;smearTaps[tap].Tile=null;
                 int px=x0+ix,py=y0+iy;
-                if(repeat){px=(px%Width+Width)%Width;py=(py%Height+Height)%Height;}
-                else if(px<0||py<0||px>=Width||py>=Height)continue;
-                byte[] tile; if(!sample.Tiles.TryGetValue(py/TileSize*columns+px/TileSize,out tile))continue;
+                if(repeat){px=(px%w+w)%w;py=(py%h+h)%h;}
+                else if(px<0||py<0||px>=w||py>=h)continue;
+                if (centers != null && !centers[py*w+px]) continue;
+                float weight = (ix==0?1-fx:fx)*(iy==0?1-fy:fy);
+                // Empty paint is still a source value when the texel lies on the island.
+                total += weight;
+                tapMask |= 1 << tap;
+                if (sample == null) continue;
+                byte[] tile; if(!sample.Tiles.TryGetValue(py/TileSize*source.columns+px/TileSize,out tile))continue;
                 smearTaps[tap].Tile=tile;
                 smearTaps[tap].Local=(py%TileSize*TileSize+px%TileSize)*8;
-                smearTaps[tap].Weight=(ix==0?1-fx:fx)*(iy==0?1-fy:fy);
+                smearTaps[tap].Weight=weight;
             }
+            return centers == null ? 1f : total;
         }
-        private void SampleSmearChannel(int channel,out float value,out float coverage)
+        private void SampleSmearChannel(int channel,float supportedWeight,out float value,out float coverage)
         {
             float premultiplied=0;coverage=0;
             for(int i=0;i<4;i++)
@@ -717,37 +813,48 @@ namespace ClothingFitPreview
                 int local=smearTaps[i].Local;float w=smearTaps[i].Weight,a=tile[local+channel+4]/255f;
                 coverage+=a*w;premultiplied+=tile[local+channel]/255f*a*w;
             }
-            value=coverage>.000001f?premultiplied/coverage:0;
+            value=coverage>.000001f*supportedWeight?premultiplied/coverage:0;
+            coverage/=supportedWeight;
         }
 
         internal void AddLayer() { if (Layers.Count >= MaxLayers) throw new InvalidOperationException("Each texture supports up to 16 painting layers."); Structural(delegate { Layers.Add(new TexturePaintLayer("Layer " + (Layers.Count + 1))); ActiveLayer = Layers.Count - 1; if (Companion != null) Companion.AddLayer(); }, false); }
         internal void DeleteLayer()
         {
             if (Active.Locked) throw new InvalidOperationException("Unlock the layer before deleting it.");
-            Structural(delegate { Layers.RemoveAt(ActiveLayer); if (Layers.Count == 0) Layers.Add(new TexturePaintLayer("Layer 1")); ActiveLayer = Math.Min(ActiveLayer, Layers.Count - 1); if (Companion != null) Companion.DeleteLayer(); });
+            Structural(delegate { DeleteActiveUnit(); if (Companion != null) Companion.DeleteLayer(); }); // By Claude (0.50.109): with its mask
         }
         internal void MoveLayer(int offset)
         {
+            if (HasMasksOrClips) // By Claude (0.50.109): a layer moves with its mask, past whole layer units
+            {
+                if (Layers[OwnerIndex(ActiveLayer)].IsOriginal) throw new InvalidOperationException("The Base texture layer always stays at the bottom.");
+                int start = OwnerIndex(ActiveLayer), end = UnitEnd(start);
+                if (offset > 0 ? end + 1 >= Layers.Count : start - 1 < 0) return;
+                if (offset < 0 && Layers[OwnerIndex(start - 1)].IsOriginal) throw new InvalidOperationException("The Base texture layer always stays at the bottom.");
+                Structural(delegate { MoveActiveUnit(offset); if (Companion != null) Companion.MoveLayer(offset); });
+                return;
+            }
             int next = ActiveLayer + offset; if (next < 0 || next >= Layers.Count) return;
-            if (Active.IsOriginal || Layers[next].IsOriginal) throw new InvalidOperationException("The Original texture layer always stays at the bottom.");
+            if (Active.IsOriginal || Layers[next].IsOriginal) throw new InvalidOperationException("The Base texture layer always stays at the bottom.");
             Structural(delegate { var layer = Active; Layers.RemoveAt(ActiveLayer); Layers.Insert(next, layer); ActiveLayer = next; if (Companion != null) Companion.MoveLayer(offset); });
         }
         internal void SetLayerVisible(int index, bool value) { if (Layers[index].Visible != value) Structural(delegate { Layers[index].Visible = value; if (Companion != null) Companion.SetLayerVisible(index, value); }); }
         internal void SetLayerOpacity(float value)
         {
+            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
             if (float.IsNaN(value)) return; value = Clamp(value); if (Math.Abs(value - Active.Opacity) < .0001) return;
             if (opacityChange == null) { EndStroke(); opacityChange = new Change { OldLayers = CopyLayers(), OldActive = ActiveLayer }; }
             SyncCompanion(); if (Companion != null) Companion.SetLayerOpacity(value);
             Active.Opacity = value; Modified = true; AdvanceGpuRevision(true); foreach (int key in Active.Tiles.Keys) DirtyTile(key);
         }
-        internal void RenameLayer(string name) { if (Active.IsOriginal) throw new InvalidOperationException("The Original texture layer keeps its name."); name = (name ?? "").Trim(); if (name.Length > 80) name = name.Substring(0,80); if (name.Length != 0 && name != Active.Name) Structural(delegate { Active.Name = name; if (Companion != null) Companion.RenameLayer(name); }, false); }
+        internal void RenameLayer(string name) { if (Active.IsOriginal) throw new InvalidOperationException("The Base texture layer keeps its name."); name = (name ?? "").Trim(); if (name.Length > 80) name = name.Substring(0,80); if (name.Length != 0 && name != Active.Name) Structural(delegate { Active.Name = name; if (Companion != null) Companion.RenameLayer(name); }, false); }
         // By Claude (0.43.80): lock or unlock any layer from its row in the list.
         internal void SetLayerLockedAt(int index, bool value) { if (index < 0 || index >= Layers.Count || Layers[index].Locked == value) return; Structural(delegate { Layers[index].Locked = value; if (Companion != null && index < Companion.Layers.Count) Companion.SetLayerLockedAt(index, value); }, false); }
         // By Claude (0.43.95): one Undo step; the linked overtex1 layer follows.
         internal void SetLayerBlend(int mode)
         {
             if (mode < 0 || mode >= BlendNames.Length || Active.Blend == mode) return;
-            if (Active.IsOriginal) throw new InvalidOperationException("The Original texture layer always mixes normally.");
+            if (Active.IsOriginal) throw new InvalidOperationException("The Base texture layer always mixes normally.");
             Structural(delegate { Active.Blend = mode; if (Companion != null && ActiveLayer < Companion.Layers.Count) Companion.Layers[ActiveLayer].Blend = mode; });
         }
         internal static readonly string[] BlendNames = { "Normal", "Multiply", "Screen", "Overlay", "Soft light", "Darken", "Lighten", "Add" };
@@ -778,8 +885,27 @@ namespace ClothingFitPreview
         // By Claude (0.43.71): saturation, then brightness and contrast, on a layer pixel's color.
         // value' = (value - 127.5) * contrast + 127.5 + brightness * 255, kept in 0..255.
         internal static void Adjust(byte[] tile,int at,float saturation,float brightness,float contrast,out float r,out float g,out float b)
+        { Adjust(tile,at,0f,saturation,brightness,contrast,out r,out g,out b); }
+        // By Claude (0.50.77): hue first (a turn around the gray axis), then saturation, brightness and contrast.
+        // The GPU helper (stroke quality 14) uses the same steps and the same 0.01-degree value.
+        internal static void Adjust(byte[] tile,int at,float hue,float saturation,float brightness,float contrast,out float r,out float g,out float b)
         {
-            Saturate(tile,at,saturation,out r,out g,out b);
+            if(hue==0) Saturate(tile,at,saturation,out r,out g,out b);
+            else
+            {
+                r=tile[at];g=tile[at+1];b=tile[at+2];
+                float radians=QuantizedHue(hue)*.017453292f, c=(float)Math.Cos(radians), sn=(float)Math.Sin(radians);
+                float k=(1f-c)/3f, q=sn*.57735026f, d=c+k;
+                float hr=r*d+g*(k-q)+b*(k+q), hg=r*(k+q)+g*d+b*(k-q), hb=r*(k-q)+g*(k+q)+b*d;
+                r=Math.Max(0,Math.Min(255,hr));g=Math.Max(0,Math.Min(255,hg));b=Math.Max(0,Math.Min(255,hb));
+                if(saturation!=1)
+                {
+                    float gray=r*.2126f+g*.7152f+b*.0722f;
+                    r=Math.Max(0,Math.Min(255,gray+(r-gray)*saturation));
+                    g=Math.Max(0,Math.Min(255,gray+(g-gray)*saturation));
+                    b=Math.Max(0,Math.Min(255,gray+(b-gray)*saturation));
+                }
+            }
             if(brightness==0&&contrast==1)return;
             float shift=127.5f+brightness*255f;
             r=Math.Max(0,Math.Min(255,(r-127.5f)*contrast+shift));
@@ -789,6 +915,32 @@ namespace ClothingFitPreview
         // Both settings in one number for the GPU helper: low 16 bits brightness, high 16 bits
         // contrast - 1, each as a signed 16-bit fraction. 0 means unchanged, so older plugins
         // (which send 0) and older helpers (which ignore it) stay correct for neutral layers.
+        // By Claude (0.50.77): hue in hundredths of a degree, as a signed 16-bit number in bits 16-31
+        // of the GPU layer's Visible field (0 = unchanged; older helpers ignore those bits).
+        internal static float QuantizedHue(float hue)
+        {
+            if(float.IsNaN(hue))return 0;
+            return (short)Math.Round(Math.Max(-180,Math.Min(180,hue))*100)/100f;
+        }
+        internal static uint PackHue(float hue)
+        {
+            return (uint)(ushort)(short)Math.Round(Math.Max(-180,Math.Min(180,hue))*100) << 16;
+        }
+        internal void SetLayerHue(float value)
+        {
+            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
+            if(float.IsNaN(value)||float.IsInfinity(value))return; value=QuantizedHue(value);
+            if(Math.Abs(value-Active.Hue)<.001)return;
+            if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
+            SyncCompanion();if(Companion!=null)Companion.SetLayerHue(value);
+            Active.Hue=value;Modified=true;AdvanceGpuRevision(true);foreach(int key in Active.Tiles.Keys)DirtyTile(key);
+        }
+        // By Claude (0.50.77): one Undo step; the linked overtex1 layer follows.
+        internal void SetLayerLockTransparencyAt(int index, bool value)
+        {
+            if (index < 0 || index >= Layers.Count || Layers[index].LockTransparency == value) return;
+            Structural(delegate { Layers[index].LockTransparency = value; if (Companion != null && index < Companion.Layers.Count) Companion.SetLayerLockTransparencyAt(index, value); }, false);
+        }
         internal static uint PackAdjustments(float brightness,float contrast)
         {
             int b=(int)Math.Round(Math.Max(-1,Math.Min(1,brightness))*32767), c=(int)Math.Round(Math.Max(-1,Math.Min(1,contrast-1))*32767);
@@ -796,6 +948,7 @@ namespace ClothingFitPreview
         }
         internal void SetLayerBrightness(float value)
         {
+            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
             if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(-1,Math.Min(1,value));
             if(Math.Abs(value-Active.Brightness)<.0001)return;
             if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
@@ -804,6 +957,7 @@ namespace ClothingFitPreview
         }
         internal void SetLayerContrast(float value)
         {
+            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
             if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(0,Math.Min(2,value));
             if(Math.Abs(value-Active.Contrast)<.0001)return;
             if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
@@ -812,6 +966,7 @@ namespace ClothingFitPreview
         }
         internal void SetLayerSaturation(float value)
         {
+            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
             if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(0,Math.Min(2,value));
             if(Math.Abs(value-Active.Saturation)<.0001)return;
             if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
@@ -886,6 +1041,7 @@ namespace ClothingFitPreview
         {
             x0=Math.Max(0,x0);y0=Math.Max(0,y0);x1=Math.Min(Width,x1);y1=Math.Min(Height,y1);
             if (x0 >= x1 || y0 >= y1) return;
+            if (HasMasksOrClips) { RecomposeRegionMasked(x0, y0, x1, y1); return; } // By Claude (0.50.109)
             for (int ty = y0 / TileSize; ty <= (y1 - 1) / TileSize; ty++)
             for (int tx = x0 / TileSize; tx <= (x1 - 1) / TileSize; tx++)
             {
@@ -894,8 +1050,8 @@ namespace ClothingFitPreview
                 {
                     var layer = Layers[li];
                     byte[] tile; if (!layer.Visible || layer == TransformHidden || layer.Opacity <= 0 || !layer.Tiles.TryGetValue(key, out tile)) continue;
-                    composeTiles[count] = tile; composeBlend[count] = layer.Blend; composeSaturation[count] = layer.Saturation; composeBrightness[count] = layer.Brightness; composeContrast[count] = layer.Contrast;
-                    composeKind[count] = layer.Saturation != 1 ? 2 : layer.Brightness == 0 && layer.Contrast == 1 ? 0 : 1; // By Claude (0.50.12)
+                    composeTiles[count] = tile; composeBlend[count] = layer.Blend; composeSaturation[count] = layer.Saturation; composeHue[count] = layer.Hue; composeBrightness[count] = layer.Brightness; composeContrast[count] = layer.Contrast;
+                    composeKind[count] = layer.Saturation != 1 || layer.Hue != 0 ? 2 : layer.Brightness == 0 && layer.Contrast == 1 ? 0 : 1; // By Claude (0.50.12)
                     composeTable[count] = composeKind[count] == 1 && li < MaxLayers ? LayerTable(li, layer.Brightness, layer.Contrast) : null;
                     if (composeKind[count] == 1 && composeTable[count] == null) composeKind[count] = 2;
                     composeOpacity[count++] = layer.Opacity / 255f;
@@ -914,7 +1070,7 @@ namespace ClothingFitPreview
                         float sr,sg,sb; int kind=composeKind[layer];
                         if(kind==0){sr=tile[local];sg=tile[local+1];sb=tile[local+2];}
                         else if(kind==1){float[] table=composeTable[layer];sr=table[tile[local]];sg=table[tile[local+1]];sb=table[tile[local+2]];}
-                        else Adjust(tile,local,composeSaturation[layer],composeBrightness[layer],composeContrast[layer],out sr,out sg,out sb);
+                        else Adjust(tile,local,composeHue[layer],composeSaturation[layer],composeBrightness[layer],composeContrast[layer],out sr,out sg,out sb);
                         int mode=composeBlend[layer]; // By Claude (0.43.95): blend with what is under the layer
                         if(mode!=0){sr=BlendChannel(mode,r,sr);sg=BlendChannel(mode,g,sg);sb=BlendChannel(mode,b,sb);}
                         r += (sr - r) * tile[local + 4] * opacity;
@@ -962,7 +1118,7 @@ namespace ClothingFitPreview
         private void Dirty(int x, int y) { DirtyTile((y / TileSize) * columns + x / TileSize); }
         internal static float Clamp(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
         private static byte Byte(float v) { return RoundByte(Clamp(v) * 255); }
-        private static byte RoundByte(float v) { return (byte)Math.Max(0, Math.Min(255, (int)(v + .5f))); }
+        internal static byte RoundByte(float v) { return (byte)Math.Max(0, Math.Min(255, (int)(v + .5f))); }
 
         internal void RefreshBase(byte[] pixels)
         {
@@ -991,15 +1147,56 @@ namespace ClothingFitPreview
                 bool blended = false;
                 foreach (var layer in Layers) blended |= layer.Blend != 0;
                 if (Companion != null) foreach (var layer in Companion.Layers) blended |= layer.Blend != 0;
-                int version = blended ? 6 : adjusted ? 5 : 4;
+                // By Claude (0.50.77): version 7 adds layer hue and Lock transparency, written only when used.
+                bool shifted = false;
+                foreach (var layer in Layers) shifted |= layer.Hue != 0 || layer.LockTransparency;
+                if (Companion != null) foreach (var layer in Companion.Layers) shifted |= layer.Hue != 0 || layer.LockTransparency;
+                // By Claude (0.50.109): version 8 adds masks and Clip to layer below, written only when used.
+                bool masked = HasMasksOrClips || (Companion != null && Companion.HasMasksOrClips);
+                bool exactAtlas = AtlasColumns==0 || AtlasRows==0 || (Companion!=null && (Companion.AtlasColumns==0 || Companion.AtlasRows==0));
+                int version = exactAtlas ? 10 : AtlasExpanded || (Companion != null && Companion.AtlasExpanded) ? 9 : masked ? 8 : shifted ? 7 : blended ? 6 : adjusted ? 5 : 4;
                 writer.Write("ClothingFitPaint"); writer.Write(version); WriteDocument(writer, version);
                 writer.Write(Companion != null); if (Companion != null) Companion.WriteDocument(writer, version);
+                if (HasLayerOrigins || (Companion != null && Companion.HasLayerOrigins))
+                {
+                    writer.Write(LayerOriginTag);
+                    WriteLayerOrigins(writer);
+                    if (Companion != null) Companion.WriteLayerOrigins(writer);
+                }
             }
             Modified = false; if (Companion != null) Companion.Modified = false;
         }
+        // Previous readers finish after the companion document. Keep the origin metadata
+        // after both stacks so they can still open the artwork, including the overtex1 paint.
+        private static readonly byte[] LayerOriginTag = { (byte)'C', (byte)'F', (byte)'O', (byte)'1' };
+        private bool HasLayerOrigins { get { return Layers.Exists(layer => layer.Imported || layer.Baked); } }
+
+        private void WriteLayerOrigins(BinaryWriter writer)
+        {
+            writer.Write((byte)Layers.Count);
+            foreach (var layer in Layers)
+                writer.Write((byte)((layer.Imported ? 1 : 0) | (layer.Baked ? 2 : 0)));
+        }
+
+        private void ReadLayerOrigins(BinaryReader reader)
+        {
+            if (reader.ReadByte() != Layers.Count) throw new IOException("The saved layer origins do not match the layer stack.");
+            foreach (var layer in Layers)
+            {
+                byte flags = reader.ReadByte();
+                layer.Imported = (flags & 1) != 0;
+                layer.Baked = (flags & 2) != 0;
+            }
+        }
+
         private void WriteDocument(BinaryWriter writer, int version)
         {
             writer.Write(Width); writer.Write(Height);
+            if (version >= 10)
+            {
+                writer.Write(atlasX.Source); writer.Write(atlasX.Canvas); writer.Write(atlasY.Source); writer.Write(atlasY.Canvas); writer.Write(atlasRepeats);
+            }
+            else if (version == 9) { writer.Write(AtlasColumns); writer.Write(AtlasRows); writer.Write(atlasRepeats); }
             writer.Write(Identity ?? ""); writer.Write(Property ?? ""); writer.Write(Original.Length); writer.Write(Original);
             writer.Write(MirrorX);writer.Write(MirrorY);writer.Write(TrueMirror);writer.Write(MirrorU);writer.Write(MirrorV);
             writer.Write(UvMirrorX);writer.Write(UvMirrorY);writer.Write(UvMirrorU);writer.Write(UvMirrorV);
@@ -1011,6 +1208,8 @@ namespace ClothingFitPreview
                 if (version >= 4) writer.Write(layer.Saturation);
                 if (version >= 5) { writer.Write(layer.Brightness); writer.Write(layer.Contrast); }
                 if (version >= 6) writer.Write(layer.Blend);
+                if (version >= 7) { writer.Write(layer.Hue); writer.Write(layer.LockTransparency); }
+                if (version >= 8) { writer.Write(layer.IsMask); writer.Write(layer.MaskInverted); writer.Write(layer.ClipToBelow); }
                 if (layer.IsOriginal)
                 {
                     // Unchanged tiles are rebuilt from the saved base when loading.
@@ -1031,7 +1230,7 @@ namespace ClothingFitPreview
             using (var reader = new BinaryReader(compressed))
             {
                 if (ReadBoundedString(reader,64) != "ClothingFitPaint") throw new IOException("This is not a supported Clothing Fit texture-edits file.");
-                int version = reader.ReadInt32(); if (version < 1 || version > 6) throw new IOException("This texture-edits file uses a newer format.");
+                int version = reader.ReadInt32(); if (version < 1 || version > 10) throw new IOException("This texture-edits file uses a newer format.");
                 long reservedPaint = 0;
                 TexturePaintDocument doc = ReadDocument(reader, expectedIdentity, expectedProperty, reservePixels, reservePaint, ref reservedPaint, version);
                 if (version >= 2 && reader.ReadBoolean())
@@ -1041,19 +1240,45 @@ namespace ClothingFitPreview
                     if (doc.Companion.Layers.Count != doc.Layers.Count) throw new IOException("Linked texture layers do not match.");
                     doc.SyncCompanion();
                 }
+                // Legacy payloads have no origin record. Their names and pixels do not
+                // distinguish an import or a bake from an ordinary painted layer.
+                byte[] tag = reader.ReadBytes(LayerOriginTag.Length);
+                if (tag.SequenceEqual(LayerOriginTag))
+                {
+                    doc.ReadLayerOrigins(reader);
+                    if (doc.Companion != null) doc.Companion.ReadLayerOrigins(reader);
+                }
                 return doc;
             }
+        }
+        private static AtlasAxis ReadAtlasAxis(BinaryReader reader)
+        {
+            int source=reader.ReadInt32(),canvas=reader.ReadInt32();
+            if(source<1 || canvas<source || canvas>4096)throw new IOException("The saved texture has an invalid UV atlas layout.");
+            return new AtlasAxis(source,canvas);
         }
         private static TexturePaintDocument ReadDocument(BinaryReader reader, string expectedIdentity, string expectedProperty, Action<int,int> reservePixels, Action<long> reservePaint, ref long reservedPaint, int version)
         {
                 int width = reader.ReadInt32(), height = reader.ReadInt32();
                 if (width < 1 || height < 1 || width > 4096 || height > 4096) throw new IOException("The saved texture has invalid dimensions.");
+                var axisX=new AtlasAxis(1,1);var axisY=new AtlasAxis(1,1);bool repeats=false;
+                if(version==10)
+                {
+                    axisX=ReadAtlasAxis(reader);axisY=ReadAtlasAxis(reader);repeats=reader.ReadBoolean();
+                }
+                else if(version==9)
+                {
+                    int columns=reader.ReadInt32(),rows=reader.ReadInt32();repeats=reader.ReadBoolean();
+                    if(!ValidAtlasFactor(columns) || !ValidAtlasFactor(rows))
+                        throw new IOException("The saved texture has an invalid UV atlas layout.");
+                    axisX=new AtlasAxis(1,columns);axisY=new AtlasAxis(1,rows);
+                }
                 string identity = ReadBoundedString(reader,4096), property = ReadBoundedString(reader,256);
                 if (identity != expectedIdentity || property != expectedProperty) throw new IOException("Choose the mesh, material slot and texture these edits were saved for before loading them.");
                 int length = reader.ReadInt32(); if (length != width * height * 4) throw new IOException("The saved texture pixels are invalid.");
                 if(reservePixels!=null)reservePixels(width,height);
                 byte[] bytes = ReadExact(reader, length);
-                var doc = new TexturePaintDocument(width, height, bytes, identity, property, true);
+                var doc = new TexturePaintDocument(width, height, bytes, identity, property, true) { LoadedFromFile = true, atlasX=axisX,atlasY=axisY, atlasRepeats = repeats };
                 if(version>=4){doc.MirrorX=reader.ReadBoolean();doc.MirrorY=reader.ReadBoolean();doc.TrueMirror=reader.ReadBoolean();doc.MirrorU=reader.ReadSingle();doc.MirrorV=reader.ReadSingle();
                 doc.UvMirrorX=reader.ReadBoolean();doc.UvMirrorY=reader.ReadBoolean();doc.UvMirrorU=reader.ReadSingle();doc.UvMirrorV=reader.ReadSingle();
                 if(float.IsNaN(doc.UvMirrorU)||float.IsNaN(doc.UvMirrorV)||doc.UvMirrorU<0||doc.UvMirrorU>1||doc.UvMirrorV<0||doc.UvMirrorV>1)throw new IOException("Invalid UV mirror position.");
@@ -1064,13 +1289,27 @@ namespace ClothingFitPreview
                 int maxTiles = ((width + TileSize - 1) / TileSize) * ((height + TileSize - 1) / TileSize);
                 for (int i = 0; i < count; i++)
                 {
-                    var layer = new TexturePaintLayer(ReadBoundedString(reader,512)) { Visible = reader.ReadBoolean(), Locked = reader.ReadBoolean(), Opacity = reader.ReadSingle(), Imported = true };
+                    var layer = new TexturePaintLayer(ReadBoundedString(reader,512)) { Visible = reader.ReadBoolean(), Locked = reader.ReadBoolean(), Opacity = reader.ReadSingle() };
                     if (version >= 3) layer.IsOriginal = reader.ReadBoolean();
+                    if (layer.IsOriginal) layer.Name = OriginalLayerName; // By Claude: older saves named it "Original texture"
                     if (version >= 4) layer.Saturation = reader.ReadSingle();
                     if(float.IsNaN(layer.Saturation)||layer.Saturation<0||layer.Saturation>2)throw new IOException("Invalid layer saturation.");
                     if (version >= 5) { layer.Brightness = reader.ReadSingle(); layer.Contrast = reader.ReadSingle(); }
                     if(float.IsNaN(layer.Brightness)||layer.Brightness<-1||layer.Brightness>1||float.IsNaN(layer.Contrast)||layer.Contrast<0||layer.Contrast>2)throw new IOException("Invalid layer brightness or contrast.");
                     if (version >= 6) { layer.Blend = reader.ReadInt32(); if (layer.Blend < 0 || layer.Blend >= BlendNames.Length) throw new IOException("Invalid layer blend mode."); }
+                    if (version >= 7)
+                    {
+                        layer.Hue = reader.ReadSingle(); layer.LockTransparency = reader.ReadBoolean();
+                        if (float.IsNaN(layer.Hue) || layer.Hue < -180 || layer.Hue > 180) throw new IOException("Invalid layer hue.");
+                        layer.Hue = QuantizedHue(layer.Hue);
+                    }
+                    if (version >= 8)
+                    {
+                        layer.IsMask = reader.ReadBoolean(); layer.MaskInverted = reader.ReadBoolean(); layer.ClipToBelow = reader.ReadBoolean();
+                        bool belowUsable = doc.Layers.Count > 0 && !doc.Layers[doc.Layers.Count - 1].IsMask && !doc.Layers[doc.Layers.Count - 1].IsOriginal;
+                        if ((layer.IsMask && (layer.IsOriginal || !belowUsable || layer.ClipToBelow)) || (layer.MaskInverted && !layer.IsMask) || (layer.ClipToBelow && layer.IsOriginal))
+                            throw new IOException("Invalid layer mask or clipping.");
+                    }
                     if (layer.Name.Length > 512 || float.IsNaN(layer.Opacity) || layer.Opacity < 0 || layer.Opacity > 1) throw new IOException("Invalid layer settings.");
                     int tileCount = reader.ReadInt32(); if (tileCount < 0 || tileCount > maxTiles) throw new IOException("Invalid tile count.");
                     totalBytes += (long)tileCount * TileBytes; if (totalBytes > MaxEditableBytes) throw new IOException("These saved edits exceed the 256 MB editable-paint limit.");
@@ -1082,7 +1321,7 @@ namespace ClothingFitPreview
                     }
                     if (layer.IsOriginal)
                     {
-                        if (doc.Layers.Count != 0 || doc.UsesOriginalLayer) throw new IOException("The saved Original texture layer is not at the bottom of the stack.");
+                        if (doc.Layers.Count != 0 || doc.UsesOriginalLayer) throw new IOException("The saved Base texture layer is not at the bottom of the stack.");
                         totalBytes += (long)(maxTiles - layer.Tiles.Count) * TileBytes;
                         if (totalBytes > MaxEditableBytes) throw new IOException("These saved edits exceed the 256 MB editable-paint limit.");
                         if(reservePaint!=null)reservePaint(reservedPaint + totalBytes);

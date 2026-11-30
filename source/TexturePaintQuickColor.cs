@@ -14,7 +14,7 @@ namespace ClothingFitPreview
         private int quickTool;
 
         private string MaskPickerContext
-        { get { return IsMaterialMaskTarget ? "Material ColorMask" : RedMaskUsesFourthColor ? "Clothing color mask 4" : "Clothing color mask"; } }
+        { get { return IsMaterialMaskTarget || MixedMaskSwatches ? "Material ColorMask" : RedMaskUsesFourthColor ? "Clothing color mask 4" : "Clothing color mask"; } }
         private bool QuickLockedMask { get { return mode == 1 && !unlockAlphaColors; } }
         private string QuickPickerContext { get { return QuickLockedMask ? "Alpha" : mode == 4 ? MaskPickerContext : PlainColorContext; } }
 
@@ -88,7 +88,7 @@ namespace ClothingFitPreview
         private Rect CursorColorRect()
         {
             bool alpha = quickContext == "Alpha" || quickContext == "Mask alpha";
-            float w = Mathf.Min(294f, Screen.width), h = Mathf.Min(alpha ? 163f : 448f, Screen.height);
+            float w = Mathf.Min(294f, Screen.width), h = Mathf.Min(alpha ? 195f : 480f, Screen.height);
             return new Rect(Mathf.Clamp(quickAnchor.x, 0f, Screen.width - w),
                 Mathf.Clamp(quickAnchor.y + 3f, 0f, Screen.height - h), w, h);
         }
@@ -149,7 +149,7 @@ namespace ClothingFitPreview
                 GUI.Box(bounds, title, GUI.skin.window);
                 GUILayout.BeginArea(new Rect(bounds.x + 6f, bounds.y + 22f, bounds.width - 12f, bounds.height - 28f));
                 quickScroll = GUILayout.BeginScrollView(quickScroll);
-                Color value = picker.DrawCursorPopup(bounds, quickContext, theme);
+                Color value = picker.DrawCursorPopup(bounds, quickContext, theme, paintColor); // By Claude (0.50.154): follows the rainbow
                 paintColor = QuickLockedMask ? new Color(value.a, value.a, value.a, value.a) : value;
                 GUILayout.EndScrollView();
                 GUILayout.EndArea();

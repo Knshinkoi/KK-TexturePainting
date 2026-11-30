@@ -128,6 +128,13 @@ namespace ClothingFitPreview
             return lastMultiGpuGeometry;
         }
 
+        private bool IsMultiViewTarget(MultiPaintTarget t, int layers, bool forNormals)
+        {
+            return t.Visible && (layers & (1 << t.Renderer.gameObject.layer)) != 0 &&
+                PaintSurfaceVisibility.DrawsPaintSurface(t.Renderer, t.Original) && t.Surface != null &&
+                !t.Surface.MissingHairGlossUvs && (forNormals || !MultiTargetTiled(t));
+        }
+
         private void CollectMultiBlockers(Camera camera, bool forNormals = false)
         {
             if (multiBlockersReady && multiViewLayers==camera.cullingMask && multiBlockersForNormals==forNormals) return;
@@ -136,8 +143,7 @@ namespace ClothingFitPreview
             multiViewTargets.Clear();
             // Vertex normals use the mesh, so too much texture tiling doesn't block the tool.
             foreach (var t in multiTargets)
-                if (t.Visible && (multiViewLayers & (1<<t.Renderer.gameObject.layer))!=0 &&
-                    PaintSurfaceVisibility.DrawsPaintSurface(t.Renderer, t.Original) && t.Surface != null && !t.Surface.MissingHairGlossUvs && (forNormals || !MultiTargetTiled(t))) // By Claude (0.43.14)
+                if (IsMultiViewTarget(t, multiViewLayers, forNormals)) // By Claude (0.43.14)
                     multiViewTargets.Add(t);
             multiBlockers.Clear();
             // By Claude (0.41.10): a single checked slot used to skip blockers, so
@@ -214,7 +220,7 @@ namespace ClothingFitPreview
                     { paintRayTiledBlocked=true;break; }
             // Joined wrapping needs a real seed on a checked face. A projected
             // centre borrowed across empty space is only valid for flat stamps.
-            if(wrapSurface)return false;
+            if(wrapSurface || !forNormals && tool == 4)return false;
             // The cursor can be centered in the zipper/gap between two panels.
             // Borrow depth from a visible panel under the footprint; placing its
             // tangent plane on the ORIGINAL ray keeps the artwork centered.
@@ -350,24 +356,92 @@ namespace ClothingFitPreview
             }
         }
 
+        private static bool HasMultiSmearDelta(TexturePaintSurface previous, TexturePaintSurface current)
+        {
+            return previous != null && ReferenceEquals(previous, current);
+        }
+
+        private GroupedSmearDab groupedSmearDab;
+
+        private GroupedSmearDab GetGroupedSmearDab()
+        {
+            if (groupedSmearDab != null) return groupedSmearDab;
+            var documents = new Dictionary<TexturePaintSurface,TexturePaintDocument>();
+            foreach (var target in multiViewTargets)
+                if (target.Visible && target.Surface != null && target.Document != null)
+                    documents[target.Surface] = target.Document;
+            return groupedSmearDab = new GroupedSmearDab(documents);
+        }
+
+        private MultiWrapGeometry SmearGeometry(List<PaintSample> samples, bool wrap, bool joined)
+        {
+            return wrap || (joined && samples.Exists(s => s.PreviousSmearSurface != null && s.Delta.sqrMagnitude >= 1e-14f))
+                ? PrepareMultiWrapGeometry() : null;
+        }
+
+        private MultiWrapGeometry.PreparedPatch SmearDonorPatch(MultiWrapGeometry geometry, PaintSample sample,
+            bool joined, bool wrap, TextureBrushShape shape, float maximumBend)
+        {
+            if (!joined || geometry == null || sample.PreviousSmearSurface == null) return null;
+            float radius = sample.Radius + sample.Delta.magnitude;
+            if (!wrap && !geometry.NearSmearJoin(sample.OwnerSurface, sample.Hit.Point,
+                radius + (shape == null ? 0f : .42f * sample.Radius))) return null;
+            try
+            {
+                return geometry.CreatePatch(sample.OwnerSurface, sample.Hit, radius, sample.Right, sample.Up,
+                    maximumBend, TexturePaintWrapMode.Legacy, WrapReceiverVisible);
+            }
+            catch (TexturePaintWrapException)
+            {
+                if (wrap) throw;
+                return null;
+            }
+        }
+
         private IEnumerable<int> RunMultiCpuSamples(List<PaintSample> samples,Color color,int bits,float strokeFlow,float strokeOpacity,float feather,bool erase,TextureBrushShape shape,bool useOriginalColors,bool wrap,float maximumBend,int blur=0,
-            bool fitStamp=false,float stampAspect=1f)
+            bool fitStamp=false,float stampAspect=1f,bool smear=false)
+        {
+            return RasterMultiSamples(samples,color,bits,strokeFlow,strokeOpacity,feather,erase,shape,useOriginalColors,wrap,
+                maximumBend,blur,fitStamp,stampAspect,smear,null);
+        }
+
+        private IEnumerable<int> RasterMultiSamples(List<PaintSample> samples,Color color,int bits,float strokeFlow,float strokeOpacity,float feather,
+            bool erase,TextureBrushShape shape,bool useOriginalColors,bool wrap,float maximumBend,int blur,bool fitStamp,float stampAspect,
+            bool smear,GpuSmearPackets packets)
         {
             // Different renderers may share a working image. A single accepted
             // contribution per texel per dab keeps shared UVs at normal opacity.
             var marks = new Dictionary<TexturePaintDocument,TexturePaintSurface>();
-            MultiWrapGeometry wrapping=wrap ? PrepareMultiWrapGeometry() : null;
+            var smearDab = smear ? GetGroupedSmearDab() : null;
+            bool joinedSmear = smear && !multiViewTargets.Exists(t => t.Document != null && t.Document.IsNormalMap);
+            MultiWrapGeometry wrapping=SmearGeometry(samples,wrap,joinedSmear);
             foreach (var sample in samples)
             {
+                if (smear && sample.Delta.sqrMagnitude < 1e-14f) continue;
                 marks.Clear();
+                if (packets != null) packets.BeginDab();
+                var lining=smear ? null : PairLining(sample,true);
                 MultiWrapGeometry.PreparedPatch patch = null;
-                if (wrapping != null)
+                var donorPatch = SmearDonorPatch(wrapping,sample,joinedSmear,wrap,shape,maximumBend);
+                bool changesOwner = sample.PreviousSmearSurface != null && !HasMultiSmearDelta(sample.PreviousSmearSurface, sample.OwnerSurface);
+                if (wrap && joinedSmear)
+                {
+                    if (donorPatch == null) continue;
+                    patch = donorPatch;
+                }
+                else if (wrap)
                 {
                     var prepared = new MultiStampPatch();
                     foreach (int work in PrepareMultiStampPatch(wrapping, sample, shape, maximumBend, fitStamp, stampAspect, prepared))
                         yield return work;
                     if (prepared.Cancelled) yield break;
                     patch = prepared.Patch;
+                }
+                if (smear)
+                {
+                    bool wantsDonorChart = changesOwner || (wrap && joinedSmear);
+                    bool mapped = smearDab.Begin(donorPatch, sample.PreviousSmearSurface, sample.PreviousSmearHit, !wantsDonorChart);
+                    if (wantsDonorChart && !mapped) continue;
                 }
                 float reach=sample.Radius*(shape==null?1f:1.414214f);
                 // Include the actual mapped geometry in the blocker broad phase,
@@ -389,9 +463,32 @@ namespace ClothingFitPreview
                     // By Claude (0.43.50): a wrapped impression follows its connected surface;
                     // other meshes and other wrap groups no longer block it (user decision).
                     TexturePaintSurface.TexelBlocked blocks=null;
-                    if(patch==null) blocks=new DabOcclusion(this,s,sample,reach,wrapping,0).Blocks;
+                    if(patch==null) blocks=new DabOcclusion(this,s,sample,reach,wrap ? wrapping : null,0).Blocks;
                     foreach (int work in s.StampWithCoverage(doc,sample.Hit,sample.View,sample.Radius,color,bits,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,feather),
-                        erase,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,maximumBend,useOriginalColors,owner,blocks,map,blur,sample.StableRound)) yield return work;
+                        erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,maximumBend,useOriginalColors,owner,blocks,map,blur,sample.StableRound,
+                        smearDab)) yield return work;
+                }
+                if(lining!=null)
+                {
+                    var doc=lining.Document; var inner=lining.Inner;
+                    TexturePaintSurface owner;
+                    if(!marks.TryGetValue(doc,out owner)) { owner=inner; owner.ClearStamp(doc.Width*doc.Height); }
+                    ITexturePaintWrapMap map=null;
+                    if(wrap)
+                    {
+                        var prepared=new MultiStampPatch();
+                        foreach(int work in PrepareMultiStampPatch(wrapping,LiningSample(sample,lining),shape,maximumBend,fitStamp,stampAspect,prepared)) yield return work;
+                        if(prepared.Cancelled) yield break;
+                        if(prepared.Patch!=null) map=prepared.Patch.ForSurface(inner);
+                    }
+                    foreach(int work in inner.StampLiningCoverage(doc,lining.Hit,sample.View,sample.Radius,color,bits,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,feather),
+                        false,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,maximumBend,useOriginalColors,owner,null,map,0,sample.StableRound,lining)) yield return work;
+                }
+                if (packets != null && packets.Any)
+                {
+                    foreach (int wait in packets.Submit()) yield return wait;
+                    gpuSubmitted = true;
+                    yield return 1;
                 }
             }
         }

@@ -61,6 +61,18 @@ namespace ClothingFitPreview
         private readonly List<NormalStep> normalUndo = new List<NormalStep>(), normalRedo = new List<NormalStep>();
         private const int NormalUndoSteps = 30;
 
+        private void ClearProjectNormalState()
+        {
+            if ((normalsStroke || normalsGizmoDrag) && Event.current != null && GUIUtility.hotControl == normalsHotControl)
+                GUIUtility.hotControl = 0;
+            normalsHotControl = 0;
+            normalsStroke = normalsGizmoDrag = normalsDirty = normalsHolding = normalsPickArmed = false;
+            spherizeMoving = false; spherizeRotateRing = -1; spherePending = null;
+            normalStroke.Clear(); normalsHeld.Clear(); normalDisplay.Clear();
+            normalUndo.Clear(); normalRedo.Clear(); normalPaintProblems.Clear();
+            normalsNote = null; normalsVersion++;
+        }
+
         // Neighbours for Smooth, kept per original mesh.
         private readonly Dictionary<Mesh, NormalAdjacency> normalAdjacency = new Dictionary<Mesh, NormalAdjacency>();
 
@@ -377,7 +389,7 @@ namespace ClothingFitPreview
             PushNormalStep(step);
         }
 
-        // By Claude (0.49.0): on the card, and noted for the open project (saved with its textures).
+        // A finished stroke belongs to the current project until sent to the character.
         private void CommitPaintedNormals(Renderer renderer, Vector3[] normals)
         {
             ClothingUvController.CommitNormals(character, renderer, normals);
@@ -645,6 +657,20 @@ namespace ClothingFitPreview
             normalsHasPicked = true; normalsSource = 1;
         }
 
+        // Reflect in view space once, then keep the result in the same character space as a picked or dragged arrow.
+        private static Vector3 ReflectPickedDirection(Vector3 pickedLocal, Vector3 viewAxisLocal)
+        {
+            return Vector3.Reflect(pickedLocal, viewAxisLocal.normalized).normalized;
+        }
+
+        private void FlipPickedDirection(bool horizontal)
+        {
+            Camera camera = Camera.main;
+            if (!camera || !character || !normalsHasPicked) return;
+            Vector3 axis = horizontal ? camera.transform.right : camera.transform.up;
+            normalsPickedLocal = ReflectPickedDirection(normalsPickedLocal, character.transform.InverseTransformDirection(axis));
+        }
+
         // The arrow: from its anchor along the picked direction, about 80 pixels long.
         private bool NormalsGizmo(Camera camera, out Vector3 anchor, out float length, out Vector2 anchorScreen, out Vector2 tipScreen)
         {
@@ -770,12 +796,12 @@ namespace ClothingFitPreview
                     Vector3[] original = ClothingUvController.OriginalNormals(character, pair.Key);
                     Vector3[] current = ClothingUvController.MeshForRenderer(pair.Key).normals;
                     if (original == null || original.Length != current.Length) continue;
-                    if (ClothingUvController.PreviewNormals(character, pair.Key, original)) normalsHeld[pair.Key] = current;
+                    if (ClothingUvController.PreviewNormals(character, pair.Key, original,true)) normalsHeld[pair.Key] = current;
                 }
             }
             else
             {
-                foreach (var held in normalsHeld) if (held.Key) ClothingUvController.PreviewNormals(character, held.Key, held.Value);
+                foreach (var held in normalsHeld) if (held.Key) ClothingUvController.PreviewNormals(character, held.Key, held.Value,true);
                 normalsHeld.Clear();
             }
             normalsVersion++;
@@ -786,6 +812,7 @@ namespace ClothingFitPreview
         {
             GUILayout.BeginVertical(theme.ToolCard(1, accent));
             GUILayout.Label("Normals", theme.ToolTitle(accent));
+            DrawMeshSendPointer(true, theme); // By Claude (0.50.143): the Send button lives in Save and export only
             normalsMode = GUILayout.Toolbar(normalsMode, new[] {
                 new GUIContent("Set direction", "Turn the surface under the brush to face the chosen direction. The shading follows: lit where it faces the light. Good for simple anime face shading."),
                 new GUIContent("Restore", "Paint the game's own surface directions back where the brush passes."),
@@ -810,6 +837,15 @@ namespace ClothingFitPreview
                         "Click a point on the model: its direction (the way that spot faces now, painted or not) becomes the picked direction, and the arrow appears there."),
                         normalsPickArmed ? theme.ToolChip(accent) : GUI.skin.button)) normalsPickArmed = !normalsPickArmed;
                     GUILayout.EndHorizontal();
+                    bool wasEnabled = GUI.enabled;
+                    GUI.enabled = wasEnabled && character && normalsHasPicked && !normalsPickArmed && !normalsStroke && !normalsGizmoDrag;
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(new GUIContent("Flip horizontal", "Reverse the picked direction left to right in the current camera view. Click again from the same view to reverse it back.")))
+                        FlipPickedDirection(true);
+                    if (GUILayout.Button(new GUIContent("Flip vertical", "Reverse the picked direction up and down in the current camera view. Click again from the same view to reverse it back.")))
+                        FlipPickedDirection(false);
+                    GUILayout.EndHorizontal();
+                    GUI.enabled = wasEnabled;
                     GUILayout.Label(normalsHasPicked ? "Drag the arrow's round tip on the model to aim it." : "Pick a point on the model first.", theme.MeshDetail);
                 }
             }
@@ -887,10 +923,7 @@ namespace ClothingFitPreview
             }
             if (total == 0) GUILayout.Label("Choose or check meshes to paint their normals.", theme.MeshDetail);
             else if (problem != null) GUILayout.Label((usable > 0 ? usable + " of " + total + " meshes can be painted. " : "") + problem, theme.MeshDetail);
-            GUILayout.Label(KeepNormalsOnCard
-                ? "Normal edits are saved with the character card and any open project. The shading follows each mesh as it moves."
-                : "Normal edits are saved with the open project. The shading follows each mesh as it moves.", theme.MeshDetail); // By Claude (0.49.0): + project
-            DrawKeepNormalsToggle(); // By Claude (0.49.3): only while a project is open
+            GUILayout.Label("Save the project to keep editing these normals later. Send them to the character to keep them when the project closes. Finished strokes follow facial expressions.", theme.MeshDetail);
             if (!string.IsNullOrEmpty(normalsNote) && problem == null) GUILayout.Label(normalsNote, theme.MeshDetail);
             if (NormalsLimitedBySelection()) // By Claude (0.47.3)
                 GUILayout.Label(new GUIContent("Only the selected area changes (Select area). Clear the selection to paint everywhere.",

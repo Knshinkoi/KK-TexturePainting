@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -14,6 +14,31 @@ namespace ClothingFitPreview
             internal Renderer Renderer;
             internal bool Checked;
             internal string Problem, BindFailure;
+            internal int ConfirmedSession = -1; // By Claude (0.50.128): checked by hand while this character was loaded
+        }
+
+        // By Claude (0.50.128): counts character reloads; a new card closes the project and starts a new session.
+        private int characterSession;
+
+        // A body or face row whose only failure is the saved-character check keeps the mesh it was linked
+        // to, when the user checked it by hand for the character still loaded. Turning Paint across multiple
+        // meshes back on (also after the UV editor), Refresh meshes and outfit changes reconnect the rows and
+        // dropped such a body. Opening a project still asks to confirm the character.
+        private bool KeepsConfirmedCharacterRow(ChecklistRow row, Renderer previous)
+        {
+            if (!previous || row.Info == null) return false;
+            string status = null; bool onlyPrevious = false;
+            if (row.Info.IsCharacter && row.ConfirmedSession == characterSession)
+            {
+                var matches = FindProjectTargets(row.Info, out status);
+                onlyPrevious = matches.Count == 1 && matches[0] == previous;
+            }
+            return KeepConfirmedRow(row.Info.IsCharacter, row.ConfirmedSession == characterSession, status, onlyPrevious);
+        }
+
+        internal static bool KeepConfirmedRow(bool isCharacter, bool sameSession, string status, bool onlyMatchIsPrevious)
+        {
+            return isCharacter && sameSession && status == "Confirm character" && onlyMatchIsPrevious;
         }
 
         private readonly List<ChecklistRow> checklist=new List<ChecklistRow>();
@@ -34,6 +59,9 @@ namespace ClothingFitPreview
 
         private void ResetProjectChecklist()
         {
+            linkMultiLayers=false;
+            uvResumeMulti=false; // By Claude (0.50.121): a pause for the UV editor never carries into another project
+            ForgetUvGroup(); // By Claude (0.50.122)
             checklist.Clear();equippedChecklist.Clear();boundChecklist.Clear();
             foldedChecklistGroups.Clear();
             checklistDirty=checklistConfigured=false;
@@ -62,6 +90,7 @@ namespace ClothingFitPreview
 
         private void InvalidateChecklistBindings()
         {
+            multiMaskLookups.Clear();
             rebindChecklist=true;nextChecklistCheck=0;viewEditsRevision=-1;
         }
 
@@ -81,6 +110,7 @@ namespace ClothingFitPreview
             foreach(var entry in saved.Rows)
                 checklist.Add(new ChecklistRow{Info=entry.Info.Copy(),Checked=entry.Checked});
             multiPaintEnabled=saved.Enabled;
+            if(multiPaintEnabled)linkMultiLayers=true; // By Claude (0.50.118): a project opened in multimesh painting starts linked too
             LeaveOutChecklistRows(leftOutItems); // By Claude (0.50.49, audit #7)
             InvalidateChecklistBindings();
         }
@@ -108,6 +138,7 @@ namespace ClothingFitPreview
             }
             if(row==null)return;
             if(value)leftOutChecklistRows.Remove(row); // By Claude (0.50.49): ticked again on purpose
+            if(value)row.ConfirmedSession=characterSession; // By Claude (0.50.128)
             boundChecklist[ChecklistSlot(mesh,materialSlot)]=row;
             if(row.Checked!=value){row.Checked=value;checklistDirty=true;}
             row.BindFailure=null;
@@ -146,7 +177,7 @@ namespace ClothingFitPreview
 
         private void RefreshChecklistMembership(bool force)
         {
-            if(!MultiMeshPainting || !ProjectOpen || !character || HasPendingConfirmation || ChangingCheckedTargetsBlocked)return;
+            if(!MultiMeshPainting || !ProjectOpen || !PaintRoot || HasPendingConfirmation || ChangingCheckedTargetsBlocked)return;
             if(!force && !rebindChecklist && Time.realtimeSinceStartup<nextChecklistCheck)return;
             nextChecklistCheck=Time.realtimeSinceStartup+.45f;
             bool resolve=rebindChecklist;
@@ -156,7 +187,9 @@ namespace ClothingFitPreview
             {
                 if(resolve)
                 {
+                    var previous=row.Renderer;
                     row.Renderer=EquippedChecklistMatch(row.Info);
+                    if(!row.Renderer && KeepsConfirmedCharacterRow(row,previous))row.Renderer=previous; // By Claude (0.50.128)
                     row.BindFailure=null;
                 }
                 if(!row.Renderer)continue;
@@ -211,6 +244,35 @@ namespace ClothingFitPreview
             if(!MultiMeshPainting || !checklist.Contains(row) || !StillEquipped(row) || Busy || gesture)return;
             if(check && MultiTargetProblem(row.Renderer,row.Info.Slot)!=null)return;
             SetMultiTarget(row.Renderer,row.Info.Slot,check);
+        }
+
+        // By Claude (0.50.118): the garment or mesh box. If any slot inside can still be checked, check
+        // all of those; otherwise uncheck everything inside. The same as clicking the slots one by one.
+        private void SetChecklistRows(List<ChecklistRow> run)
+        {
+            if(!MultiMeshPainting || Busy || gesture)return;
+            bool checking=false;
+            foreach(var r in run)
+                if(r.Renderer && !r.Checked && r.Problem==null && RendererVisibleWithoutEditingFocus(r.Renderer) && checklist.Contains(r) && StillEquipped(r))checking=true;
+            ChecklistRow latest=null;
+            bool shownOff=false;
+            foreach(var r in run)
+            {
+                if(!r.Renderer || !checklist.Contains(r) || !StillEquipped(r))continue;
+                if(checking)
+                {
+                    if(r.Checked || r.Problem!=null || !RendererVisibleWithoutEditingFocus(r.Renderer) || MultiTargetProblem(r.Renderer,r.Info.Slot)!=null)continue;
+                    SetTargetMembership(r.Renderer,r.Info.Slot,true);latest=r;
+                }
+                else if(r.Checked)
+                {
+                    if(r.Renderer==target && r.Info.Slot==slot)shownOff=true;
+                    SetTargetMembership(r.Renderer,r.Info.Slot,false);latest=r;
+                }
+            }
+            if(latest==null)return;
+            if(checking)FollowChangedCheck(latest.Renderer,latest.Info.Slot,true);
+            else if(shownOff && target)FollowChangedCheck(target,slot,false);
         }
 
         private void SelectAllChecklistRows()

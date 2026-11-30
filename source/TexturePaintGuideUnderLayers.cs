@@ -16,14 +16,27 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool guideUnderLayers;
+
+        // By Claude (0.50.130): a new project starts with Show guide on 3D on and the guide placed Under layers
+        // (user request). They take effect when Guide texture is turned on. Opening a saved project keeps
+        // the current choices.
+        private void ApplyNewProjectGuideDefaults()
+        {
+            guideOnGarment = true;
+            guideUnderLayers = true;
+        }
         private long guideBuildCount; // counts rebuilds of the 2D guide image (it is refilled in place)
 
         private sealed class UnderLayersGuide
         {
             internal Texture2D Mask;        // Alpha8: square root of "original still shows"
             internal byte[] MaskBytes;
+            // Red-channel masks for the sprite shader's separate alpha input.
+            internal Texture2D PaintCoverage, GuideVisibility;
+            internal long PaintSignature, VisibilitySignature;
             internal RenderTexture Image;   // guide colors, transparency = the map
             internal long Signature;        // the layers the map was made from
+            internal long ImageSignature;
             internal Texture Guide;         // the guide the image was made from
             internal Rect Coords;
             internal long GuideStamp;       // the guide's content version
@@ -34,6 +47,7 @@ namespace ClothingFitPreview
         private readonly Dictionary<TexturePaintDocument, UnderLayersGuide> underLayersGuides = new Dictionary<TexturePaintDocument, UnderLayersGuide>();
         private readonly List<TexturePaintDocument> underLayersStale = new List<TexturePaintDocument>();
         private readonly HashSet<int> underLayersTiles = new HashSet<int>();
+        private byte[] guidePaintCoverageBytes;
 
         // Everything about the layers that changes the map.
         private static long UnderLayersSignature(TexturePaintDocument doc)
@@ -55,9 +69,12 @@ namespace ClothingFitPreview
             tiles.Clear();
             foreach (var layer in doc.Layers)
             {
-                if (!layer.Visible || layer.IsOriginal || layer == doc.TransformHidden || layer.Opacity <= 0) continue;
+                if (!layer.Visible || layer.IsOriginal || layer.IsMask || layer == doc.TransformHidden || layer.Opacity <= 0) continue; // By Claude (0.50.109): masks are not paint
                 foreach (int key in layer.Tiles.Keys) tiles.Add(key);
             }
+            bool masked = doc.HasMasksOrClips;
+            var entries = masked ? new TexturePaintDocument.ComposeEntry[TexturePaintDocument.MaxLayers] : null;
+            var weights = masked ? new float[TexturePaintDocument.MaxLayers * 4] : null;
             int size = TexturePaintDocument.TileSize;
             foreach (int key in tiles)
             {
@@ -65,6 +82,7 @@ namespace ClothingFitPreview
                 // Map pixels whose nearest texture pixel lies in this tile.
                 int mx0 = (int)(((long)x0 * width + doc.Width - 1) / doc.Width), mx1 = (int)(((long)x1 * width + doc.Width - 1) / doc.Width);
                 int my0 = (int)(((long)y0 * height + doc.Height - 1) / doc.Height), my1 = (int)(((long)y1 * height + doc.Height - 1) / doc.Height);
+                int gathered = masked ? TexturePaintDocument.GatherCompose(doc.Layers, key, delegate(TexturePaintLayer l, int k, out byte[] t) { return l.Tiles.TryGetValue(k, out t); }, entries, true, doc.TransformHidden) : 0;
                 for (int my = my0; my < Math.Min(height, my1); my++)
                 {
                     int sy = (int)((long)my * doc.Height / height);
@@ -73,6 +91,14 @@ namespace ClothingFitPreview
                         int sx = (int)((long)mx * doc.Width / width);
                         int local = ((sy % size) * size + sx % size) * 8;
                         float shows = 1f;
+                        if (masked)
+                        {
+                            // By Claude (0.50.109): with masks and clipping, each layer covers as much as it shows.
+                            TexturePaintDocument.ComposeWeights(entries, gathered, local, weights);
+                            for (int e = 0; e < gathered; e++) shows *= 1f - Mathf.Clamp01(Math.Max(weights[e * 4], Math.Max(weights[e * 4 + 1], weights[e * 4 + 2])));
+                            mask[my * width + mx] = (byte)Mathf.Clamp(Mathf.RoundToInt(Mathf.Sqrt(Mathf.Clamp01(shows)) * 255f), 0, 255);
+                            continue;
+                        }
                         foreach (var layer in doc.Layers)
                         {
                             if (!layer.Visible || layer.IsOriginal || layer == doc.TransformHidden || layer.Opacity <= 0) continue;
@@ -86,11 +112,8 @@ namespace ClothingFitPreview
             }
         }
 
-        // The guide image for one edited texture, or null. coords: the guide's texture
-        // coordinates over the edited texture's 0..1 square.
-        private Texture UnderLayersGuideFor(TexturePaintDocument doc, Texture guide, Rect coords, long guideStamp)
+        private UnderLayersGuide OriginalVisibilityFor(TexturePaintDocument doc)
         {
-            if (doc == null || !guide) return null;
             UnderLayersGuide entry;
             if (!underLayersGuides.TryGetValue(doc, out entry)) underLayersGuides.Add(doc, entry = new UnderLayersGuide { Signature = long.MinValue });
             entry.UsedAt = Time.realtimeSinceStartup;
@@ -99,7 +122,7 @@ namespace ClothingFitPreview
             long signature = UnderLayersSignature(doc);
             bool layersChanged = !sized || signature != entry.Signature;
             // While paint is arriving, refresh a few times a second at most.
-            if (layersChanged && sized && entry.Image && Time.realtimeSinceStartup - entry.BuiltAt < .2f) layersChanged = false;
+            if (layersChanged && sized && Time.realtimeSinceStartup - entry.BuiltAt < .2f) layersChanged = false;
             if (layersChanged)
             {
                 if (!sized)
@@ -114,7 +137,55 @@ namespace ClothingFitPreview
                 entry.Mask.LoadRawTextureData(entry.MaskBytes);
                 entry.Mask.Apply(false, false);
                 entry.Signature = signature;
+                entry.BuiltAt = entry.UsedAt;
             }
+            return entry;
+        }
+
+        // A camera-only guide can use different UVs from the paint. Supply paint
+        // coverage separately so the second draw follows the edited coordinates.
+        private Texture GuideCoverageFor(TexturePaintDocument doc, Texture edited, bool visibility)
+        {
+            UnderLayersGuide entry = OriginalVisibilityFor(doc);
+            int width = entry.Mask.width, height = entry.Mask.height;
+            Texture2D image = visibility ? entry.GuideVisibility : entry.PaintCoverage;
+            bool resized = !image || image.width != width || image.height != height;
+            if (resized || (visibility ? entry.VisibilitySignature : entry.PaintSignature) != entry.Signature)
+            {
+                if (resized)
+                {
+                    if (image) UnityEngine.Object.Destroy(image);
+                    TextureFormat format = SystemInfo.SupportsTextureFormat(TextureFormat.R8) ? TextureFormat.R8 : TextureFormat.RGB24;
+                    image = new Texture2D(width, height, format, false, true);
+                    image.name = visibility ? "Texture Painting - guide visibility" : "Texture Painting - paint coverage for guide";
+                    image.hideFlags = HideFlags.HideAndDontSave;
+                    image.filterMode = FilterMode.Bilinear;
+                    if (visibility) entry.GuideVisibility = image; else entry.PaintCoverage = image;
+                }
+                int stride = image.format == TextureFormat.R8 ? 1 : 3;
+                if (guidePaintCoverageBytes == null || guidePaintCoverageBytes.Length != width * height * stride)
+                    guidePaintCoverageBytes = new byte[width * height * stride];
+                for (int i = 0; i < entry.MaskBytes.Length; i++)
+                {
+                    int a = entry.MaskBytes[i];
+                    int revealed = (a * a + 127) / 255;
+                    guidePaintCoverageBytes[stride * i] = (byte)(visibility ? revealed : 255 - revealed);
+                }
+                image.LoadRawTextureData(guidePaintCoverageBytes);
+                image.Apply(false, false);
+                if (visibility) entry.VisibilitySignature = entry.Signature; else entry.PaintSignature = entry.Signature;
+            }
+            image.wrapMode = edited.wrapMode;
+            return image;
+        }
+
+        // The guide image for one edited texture, or null. coords: the guide's texture
+        // coordinates over the edited texture's 0..1 square.
+        private Texture UnderLayersGuideFor(TexturePaintDocument doc, Texture guide, Rect coords, long guideStamp)
+        {
+            if (doc == null || !guide) return null;
+            UnderLayersGuide entry = OriginalVisibilityFor(doc);
+            int width = entry.Mask.width, height = entry.Mask.height;
             if (!entry.Image || entry.Image.width != width || entry.Image.height != height)
             {
                 if (entry.Image) { entry.Image.Release(); UnityEngine.Object.Destroy(entry.Image); }
@@ -122,13 +193,14 @@ namespace ClothingFitPreview
                 entry.Image.name = "CF guide under layers"; entry.Image.hideFlags = HideFlags.HideAndDontSave;
                 entry.Image.filterMode = FilterMode.Bilinear; entry.Image.wrapMode = TextureWrapMode.Clamp;
                 if (!entry.Image.Create()) throw new InvalidOperationException("The graphics card could not prepare the guide.");
-                layersChanged = true;
+                entry.Guide = null;
             }
-            if (layersChanged || !entry.Image.IsCreated() || !ReferenceEquals(entry.Guide, guide) || entry.Coords != coords || entry.GuideStamp != guideStamp)
+            if (entry.ImageSignature != entry.Signature || !entry.Image.IsCreated() || !ReferenceEquals(entry.Guide, guide) || entry.Coords != coords || entry.GuideStamp != guideStamp)
             {
                 if (!entry.Image.IsCreated()) entry.Image.Create();
-                ComposeUnderLayersGuide(entry.Image, guide, coords, entry.Mask);
-                entry.Guide = guide; entry.Coords = coords; entry.GuideStamp = guideStamp; entry.BuiltAt = Time.realtimeSinceStartup;
+                entry.Mask.wrapMode = TextureWrapMode.Clamp;
+                ComposeUnderLayersGuide(entry.Image, guide, coords, entry.Mask, new Rect(0, 0, 1, 1));
+                entry.Guide = guide; entry.Coords = coords; entry.GuideStamp = guideStamp; entry.ImageSignature = entry.Signature;
             }
             return entry.Image;
         }
@@ -136,7 +208,7 @@ namespace ClothingFitPreview
         // Clear to transparent, draw the guide's colors (color only), then write the map
         // into the transparency. The map is drawn see-through by its own value a, so the
         // stored value becomes a * a: storing the square root gives the map itself.
-        private void ComposeUnderLayersGuide(RenderTexture image, Texture guide, Rect coords, Texture mask)
+        private void ComposeUnderLayersGuide(RenderTexture image, Texture guide, Rect coords, Texture mask, Rect maskCoords)
         {
             if (!garmentGuideDraw) garmentGuideDraw = UiMaterial("Clothing Fit garment guide");
             RenderTexture previous = RenderTexture.active; bool srgb = GL.sRGBWrite;
@@ -146,7 +218,7 @@ namespace ClothingFitPreview
                 RenderTexture.active = image;
                 GL.Clear(false, true, new Color(0, 0, 0, 0));
                 DrawGarmentGuideLayer(guide, coords, 1f, true, 14f);
-                DrawGarmentGuideLayer(mask, new Rect(0, 0, 1, 1), 1f, false, 1f);
+                DrawGarmentGuideLayer(mask, maskCoords, 1f, false, 1f);
             }
             finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
         }
@@ -170,9 +242,12 @@ namespace ClothingFitPreview
             {
                 var entry = underLayersGuides[key];
                 if (entry.Mask) UnityEngine.Object.Destroy(entry.Mask);
+                if (entry.PaintCoverage) UnityEngine.Object.Destroy(entry.PaintCoverage);
+                if (entry.GuideVisibility) UnityEngine.Object.Destroy(entry.GuideVisibility);
                 if (entry.Image) { entry.Image.Release(); UnityEngine.Object.Destroy(entry.Image); }
                 underLayersGuides.Remove(key);
             }
+            if (underLayersGuides.Count == 0) guidePaintCoverageBytes = null;
         }
     }
 }

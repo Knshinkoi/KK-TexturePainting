@@ -40,7 +40,7 @@ namespace ClothingFitPreview
             int faces = MultiSelectedFaceCount(out meshes);
             if (limited == 0 && faces == 0) return;
             if (faces > 0) GUILayout.Label(faces.ToString("N0") + " faces selected on " + meshes + (meshes == 1 ? " checked mesh" : " checked meshes") + ": painting stays on them there.", theme.MeshDetail);
-            if (limited == 0) { DrawMultiSelectNoneButton(theme); return; }
+            if (limited == 0) return; // By Claude (0.50.115): Clear all selections replaces this status' Select none
             bool anyOn = false;
             foreach (var item in multiTargets) if (item.Document != null && item.Document.HasColorRestriction) anyOn = true;
             GUILayout.Label(limited + " of " + textures + (textures == 1 ? " checked texture has" : " checked textures have") + " a selected area." +
@@ -50,9 +50,8 @@ namespace ClothingFitPreview
             if (only != anyOn)
                 foreach (var item in multiTargets) if (item.Document != null && item.Document.ColorSelectionMask != null) item.Document.ColorSelectionEnabled = only;
             GUILayout.FlexibleSpace();
-            DrawMultiSelectNoneButton(theme);
             GUILayout.EndHorizontal();
-            if (tool != 2) GUILayout.Label("To change the selected areas, use Select area (S).", theme.MeshDetail);
+            if (tool != 2) GUILayout.Label("To change the selections, use Select area (S). Clear all selections, at the top, removes them.", theme.MeshDetail);
             if (!(tool == 2 && SelectingFacesOrIslands)) DrawSelectionDisplayOptions(theme);
         }
 
@@ -198,7 +197,9 @@ namespace ClothingFitPreview
 
         private void RenderMultiSelection(Camera camera)
         {
-            if (disposed || !active || !enabled || !PaintAcrossCheckedMeshes || !showColorSelection || multiGridFailed || tool == 3 || originalShown || !camera || camera != Camera.main) return;
+            bool relief=reliefOverlay && reliefShowArea && ReliefPanelActive;
+            if (disposed || !active || !PaintAcrossCheckedMeshes || (!relief && (!enabled || !showColorSelection || tool==3)) ||
+                multiGridFailed || originalShown || !camera || camera != Camera.main) return;
             try
             {
                 // Forget meshes and textures no longer checked.
@@ -213,7 +214,7 @@ namespace ClothingFitPreview
                 }
                 bool any = false;
                 foreach (var item in multiTargets)
-                    if (item.Visible && item.Document != null && item.Document.ColorSelectionMask != null && item.Surface != null && item.Surface != surface && item.Surface.Positions != null) { any = true; break; }
+                    if (item.Visible && item.Document != null && (relief?item.Document==document:item.Document.ColorSelectionMask!=null) && item.Surface != null && item.Surface != surface && item.Surface.Positions != null) { any = true; break; }
                 if (!any) return;
                 if (!multiGridMaterial)
                 {
@@ -235,12 +236,12 @@ namespace ClothingFitPreview
                     foreach (var item in multiTargets)
                     {
                         // The mesh shown in 2D keeps the normal display.
-                        if (!item.Visible || item.Document == null || item.Document.ColorSelectionMask == null || item.Surface == null || item.Surface == surface || item.Surface.Positions == null) continue;
-                        MultiGrid grid = MultiGridFor(item.Document);
-                        grid.Texture.wrapMode = item.Surface.Repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+                        if (!item.Visible || item.Document == null || (relief?item.Document!=document:item.Document.ColorSelectionMask==null) || item.Surface == null || item.Surface == surface || item.Surface.Positions == null) continue;
+                        var texture=relief?reliefOverlay:MultiGridFor(item.Document).Texture;
+                        texture.wrapMode = item.Surface.Repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
                         MultiGridMesh meshes = MultiGridMeshFor(item.Surface);
                         FaceMultiGrid(meshes, eye);
-                        multiGridMaterial.SetTexture("_MainTex", grid.Texture);
+                        multiGridMaterial.SetTexture("_MainTex", texture);
                         if (!multiGridMaterial.SetPass(0)) continue;
                         foreach (Mesh mesh in meshes.Meshes) if (mesh) Graphics.DrawMeshNow(mesh, Matrix4x4.identity);
                     }

@@ -1,4 +1,4 @@
-﻿using GUILayout = ClothingFitPreview.ExplainedGUILayout;
+using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -50,13 +50,14 @@ namespace ClothingFitPreview
             get
             {
                 return new TexturePaintSeamOptions { Width = paddingWidth, PadAll = padAllMeshes, OtherUvSets = keepOtherUvSets,
-                    Owner = character ? character.transform : null, ProtectSameGarment = protectSameGarmentUvs,
+                    Owner = PaintRoot, OwnsTransform = studioItem == null ? null : (System.Func<Transform,bool>)OwnsPaintTransform, ProtectSameGarment = protectSameGarmentUvs,
                     GarmentRoot = PaddingGarmentRoot };
             }
         }
 
         private Transform PaddingGarmentRoot(Renderer renderer)
         {
+            if (studioItem != null) return renderer && OwnsPaintTransform(renderer.transform) ? PaintRoot : null;
             if (!character || !renderer) return null;
             int index = EquippedClothingSlot(renderer);
             var clothes = character.objClothes;
@@ -127,7 +128,13 @@ namespace ClothingFitPreview
             {
                 if(cpuBackingNeedsSync && document==previous.Document) PresentDeferredCpuImage();
                 if (mode==ClothingMaskMode) DirtyClothingMaskPreview();
-                else if (paintedTexture && document != null && previewMaterial.HasProperty(document.Property)) BindLiveTexture(document.Property,paintedTexture);
+                else if (paintedTexture && document != null && previewMaterial.HasProperty(document.Property))
+                {
+                    // By Claude (0.50.122): keep the edge-padded picture when it is ready (no plain-texture flash).
+                    bool padded = cpuPaddedPreview && cpuPaddedDocument == document && cpuPaddedRevision == document.GpuRevision;
+                    BindLiveTexture(document.Property, padded ? (Texture)cpuPaddedPreview : paintedTexture);
+                    cpuPaddedBound = padded;
+                }
                 if (companionTexture && document != null && document.Companion != null && previewMaterial.HasProperty(document.Companion.Property)) BindLiveTexture(document.Companion.Property,companionTexture);
             }
             if (previous.Preview) UnityEngine.Object.Destroy(previous.Preview);
@@ -162,7 +169,7 @@ namespace ClothingFitPreview
             ReleaseGpuTargets();
         }
 
-        private bool TryPrepareGpu(bool linked, TexturePaintSurface primary = null, TexturePaintSurface companion = null, bool requireSurfaceWrap = false, bool requireStableRound = false)
+        private bool TryPrepareGpu(bool linked, TexturePaintSurface primary = null, TexturePaintSurface companion = null, bool requireSurfaceWrap = false, bool requireStableRound = false, bool requireLining = false)
         {
             // A flat-canvas stroke works on the displayed image alone, even
             // while multiple surfaces are checked in the target list.
@@ -182,14 +189,18 @@ namespace ClothingFitPreview
                 long pixels = (long)document.Width * document.Height;
                 if (linked) pixels += (long)document.Companion.Width * document.Companion.Height;
                 long available = PaintMemoryPreferences.Bytes;
-                if (pixels * (document.IsNormalMap?76:72) > available)
-                    throw new NotSupportedException("These textures need approximately "+Math.Ceiling(pixels*(document.IsNormalMap?76:72)/1048576d)+" MiB; the GPU painting allowance is "+PaintMemoryPreferences.MiB+" MiB. CPU painting keeps their full resolution.");
+                long required = pixels * (document.IsNormalMap?76:72);
+                if (runningClone != null) required += CloneScratchBytes + (runningClone.Canvas ? 0 : (long)primary.Triangles.Length / 3 * 32);
+                if (required > available)
+                    throw new NotSupportedException("These textures need approximately "+Math.Ceiling(required/1048576d)+" MiB; the GPU painting allowance is "+PaintMemoryPreferences.MiB+" MiB. CPU painting keeps their full resolution.");
                 // The fill packet covers all material UVs and detects repeated
                 // mappings requiring ordered writes before any GPU paint starts.
                 string unsupported;
                 if(!primary.CheckGpuSupport(document.Width,document.Height,out unsupported))throw new NotSupportedException(unsupported);
                 if (linked && !companion.CheckGpuSupport(document.Companion.Width,document.Companion.Height,out unsupported))throw new NotSupportedException(unsupported);
                 LoadGpuApi();
+                if(requireLining && !TexturePaintGpuNative.SupportsLining) throw new NotSupportedException("The installed GPU helper predates lining painting. Using CPU painting for this stroke.");
+                CheckCloneGpuSupport();
                 if (requireStableRound && !TexturePaintGpuNative.SupportsStableRound)
                     throw new NotSupportedException("The GPU helper needs updating for fine round strokes. CPU painting keeps the brush width.");
                 if(requireSurfaceWrap && !TexturePaintGpuNative.SupportsCoverageWrap)
@@ -259,7 +270,8 @@ namespace ClothingFitPreview
             }
             value.Repeat = repeat;
             if (value.Preview) value.Preview.wrapMode = repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
-            if (!object.ReferenceEquals(value.Geometry, scene.Triangles) || value.AlphaStamp != scene.AlphaStamp)
+            // Sparse Smear maps on the CPU; its GPU targets only need the current layers and preview.
+            if (scene.Triangles != null && (!object.ReferenceEquals(value.Geometry, scene.Triangles) || value.AlphaStamp != scene.AlphaStamp))
             {
                 bool refit = pendingSceneLayout != null && TexturePaintGpuNative.SupportsRefit && value.Geometry != null &&
                     object.ReferenceEquals(value.SceneLayout, pendingSceneLayout) && value.SceneVersion == pendingSceneVersion &&
@@ -290,7 +302,7 @@ namespace ClothingFitPreview
                 EnsureGpuSeams();
                 if(value.SeamRevision!=gpuSeamRevision)
                 {
-                    value.ReadySequence=TexturePaintGpuNative.Check(value.Id,TexturePaintGpuNative.SetSeams(value.Id,exportPadding?gpuSeamPairs:null));
+                    value.ReadySequence=TexturePaintGpuNative.Check(value.Id,TexturePaintGpuNative.SetSeams(value.Id,exportPadding?gpuSeamPairs:null,working.AtlasExpanded));
                     value.Ready=false;
                     value.SeamRevision=gpuSeamRevision;
                 }
@@ -334,7 +346,7 @@ namespace ClothingFitPreview
         }
 
         private IEnumerable<int> SubmitGpuSample(GpuPaintTarget item, TexturePaintSurface geometry, PaintSample sample,
-            Color color, int bits, float brushFlow, float brushOpacity, float brushSoftness, bool erase, bool smear, TextureBrushShape shape, bool wrap, float wrapMaximumBend, bool useOriginalColors, int blur = 0, TexturePaintWrapPatch fittedPatch = null)
+            Color color, int bits, float brushFlow, float brushOpacity, float brushSoftness, bool erase, bool smear, TextureBrushShape shape, bool wrap, float wrapMaximumBend, bool useOriginalColors, int blur = 0, TexturePaintWrapPatch fittedPatch = null, bool sharesPrimary = false)
         {
             ITexturePaintWrapMap patch=fittedPatch ?? (wrap?TexturePaintWrapPatch.Create(geometry,sample.Hit,sample.Radius,sample.Right,sample.Up,
                 wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int face,Vector3 bary){return WrapReceiverVisible(geometry,face,bary);}):null);
@@ -349,25 +361,13 @@ namespace ClothingFitPreview
                 ? TexturePaintGpuNative.FlatCanvasFlag : 0u;
             // By Claude (0.43.36): other meshes block texels, as in multi-mesh painting.
             if (item.ForeignBlockers && (geometry == surface || geometry == companionSurface)) flags |= TexturePaintGpuNative.ForeignBlockersFlag;
+            if(sharesPrimary) flags |= TexturePaintGpuNative.LiningSharesPrimaryFlag;
             return SubmitGpuPacket(item,triangles,sample,color,bits,brushFlow,brushOpacity,brushSoftness,erase,smear,shape,
                 wrap,geometry.Repeat,useOriginalColors,flags,patch,blur,blur>0?geometry.PaintedTexelMask(item.Document.Width,item.Document.Height):null);
         }
 
-        private IEnumerable<int> SubmitGpuPacket(GpuPaintTarget item, TexturePaintGpuNative.Triangle[] triangles, PaintSample sample,
-            Color color,int bits,float brushFlow,float brushOpacity,float brushSoftness,bool erase,bool smear,TextureBrushShape shape,
-            bool wrap,bool repeat,bool useOriginalColors,uint extraFlags,ITexturePaintWrapMap patch=null,int blur=0,uint[] blurMask=null)
+        private IEnumerable<int> PrepareGpuShape(GpuPaintTarget item, TextureBrushShape shape)
         {
-            if (triangles.Length == 0) yield break;
-            // By Claude (0.43.56): Blur on the GPU (mode 4) reads only the surface's own texels.
-            if (blur > 0 && blurMask != null && !ReferenceEquals(item.TexelMask, blurMask))
-            {
-                int upload;
-                do { upload = TexturePaintGpuNative.SetTexelMask(item.Id, blurMask); if (upload == -2) yield return 0; } while (upload == -2);
-                TexturePaintGpuNative.Check(item.Id, upload);
-                item.TexelMask = blurMask;
-            }
-            brushOpacity = DabOpacity(sample, brushOpacity); brushSoftness = DabSoftness(sample, brushSoftness); // By Claude (0.41.15)
-            brushFlow = DabFlow(sample, brushFlow); // By Claude (0.43.22): pen pressure
             if (!item.ShapeReady || item.Shape != shape)
             {
                 int upload;
@@ -381,6 +381,15 @@ namespace ClothingFitPreview
                 TexturePaintGpuNative.Check(item.Id,upload);
                 item.Shape = shape; item.ShapeReady = true;
             }
+        }
+
+        private TexturePaintGpuNative.Parameters GpuBrushParameters(GpuPaintTarget item, int triangleCount,
+            PaintSample sample, Color color, int bits, float brushFlow, float brushOpacity, float brushSoftness,
+            bool erase, bool smear, TextureBrushShape shape, bool wrap, bool repeat, bool useOriginalColors,
+            uint extraFlags, ITexturePaintWrapMap patch, Vector3 strokeDelta)
+        {
+            brushOpacity = DabOpacity(sample, brushOpacity); brushSoftness = DabSoftness(sample, brushSoftness); // By Claude (0.41.15)
+            brushFlow = DabFlow(sample, brushFlow); // By Claude (0.43.22): pen pressure
             Color32 rgba = color;
             if(wrap)extraFlags|=TexturePaintGpuNative.SurfaceDistanceFlag;
             if(patch!=null && patch.Mode==TexturePaintWrapMode.DistanceRound)extraFlags|=TexturePaintGpuNative.DistanceRoundFlag;
@@ -393,25 +402,70 @@ namespace ClothingFitPreview
             }
             if (sample.StableRound && shape == null && !item.Document.IsNormalMap && TexturePaintGpuNative.SupportsStableRound)
                 extraFlags |= TexturePaintGpuNative.StableRoundFlag;
+            // By Claude (0.50.77): Lock transparency on the layer being painted.
+            if (item.Document.Active != null && item.Document.Active.LockTransparency)
+            {
+                if (!TexturePaintGpuNative.SupportsLayerHue)
+                    throw new InvalidOperationException("Lock transparency needs the TexturePaintingGpu.dll that came with this version. Install both files together, or switch the painting engine to CPU.");
+                extraFlags |= TexturePaintGpuNative.LockTransparencyFlag;
+            }
             var p = new TexturePaintGpuNative.Parameters {
-                Width = (uint)item.Document.Width, Height = (uint)item.Document.Height, TriangleCount = (uint)triangles.Length,
+                Width = (uint)item.Document.Width, Height = (uint)item.Document.Height, TriangleCount = (uint)triangleCount,
                 Channels = (uint)bits, Radius = sample.Radius, Flow = brushFlow, Opacity = brushOpacity, Softness = brushSoftness,
                 PackedColor = (uint)(rgba.r | rgba.g << 8 | rgba.b << 16 | rgba.a << 24), Mode = smear ? 2u : erase ? 1u : 0u,
                 Flags = extraFlags | (item.Document.IsNormalMap ? 512u : 0u) | (item.Document.IsNormalMap&&item.Document.NormalLinear?1024u:0u) | (wrap ? 1u : 0u) | (shape != null ? 2u : 0u) | (repeat ? 4u : 0u) | (item.Document.HasColorRestriction ? 16u : 0u) | (useOriginalColors || item.Document.IsNormalMap&&item.Document.ImageRelief&&shape!=null&&shape.HasColors ? 64u : 0u),
-                Hit = sample.Hit.Point, Normal = sample.Hit.Normal, View = sample.View, SmearDelta = sample.Delta,
+                Hit = sample.Hit.Point, Normal = sample.Hit.Normal, View = sample.View, SmearDelta = strokeDelta,
                 BrushRight = sample.Right, BrushUp = sample.Up, Reserved=item.Document.Relief,Reserved2=item.Document.NormalAction,Reserved3=(item.Document.RoundedRelief?1:0)+(item.Document.ImageRelief?2:0)+(item.Document.ImageRelief&&shape!=null&&shape.SignedRelief?4:0), // By Claude (0.43.69): 4 = signed relief (helper 2026-11-16a)
                 VisibilityTolerance = Mathf.Max(.000015f, sample.Radius * .001f), DepthLimit = sample.Radius * .45f,
                 SmearTolerance = Mathf.Max(.0005f, sample.Radius * .5f)
             };
+            if(patch!=null && patch.Mode==TexturePaintWrapMode.FlexibleImage)
+            {
+                p.BrushRight=new Vector3(patch.DiskCenter.x,patch.DiskCenter.y,0);
+                p.BrushUp=new Vector3(patch.DiskRotation.x,patch.DiskRotation.y,0);
+            }
+            return p;
+        }
+
+        private IEnumerable<int> SubmitGpuPacket(GpuPaintTarget item, TexturePaintGpuNative.Triangle[] triangles, PaintSample sample,
+            Color color,int bits,float brushFlow,float brushOpacity,float brushSoftness,bool erase,bool smear,TextureBrushShape shape,
+            bool wrap,bool repeat,bool useOriginalColors,uint extraFlags,ITexturePaintWrapMap patch=null,int blur=0,uint[] blurMask=null)
+        {
+            if (triangles.Length == 0) yield break;
+            Vector3 strokeDelta = sample.Delta;
+            if (runningClone != null && runningClone.Heal != null)
+            {
+                if (!runningClone.SampleTone(item.Document, sample.Hit.Point, sample.Radius, out strokeDelta)) yield break;
+                extraFlags |= TexturePaintGpuNative.HealFlag | ((uint)runningClone.Heal.Blend << 25);
+            }
+            if (runningClone != null)
+            {
+                foreach (int wait in ConfigureCloneGpu(runningClone, item)) yield return wait;
+                extraFlags |= TexturePaintGpuNative.CloneFlag;
+            }
+            // By Claude (0.43.56): Blur on the GPU (mode 4) reads only the surface's own texels.
+            if (blur > 0 && blurMask != null && !ReferenceEquals(item.TexelMask, blurMask))
+            {
+                int upload;
+                do { upload = TexturePaintGpuNative.SetTexelMask(item.Id, blurMask); if (upload == -2) yield return 0; } while (upload == -2);
+                TexturePaintGpuNative.Check(item.Id, upload);
+                item.TexelMask = blurMask;
+            }
+            foreach (int wait in PrepareGpuShape(item,shape)) yield return wait;
+            var p = GpuBrushParameters(item,triangles.Length,sample,color,bits,brushFlow,brushOpacity,brushSoftness,
+                erase,smear,shape,wrap,repeat,useOriginalColors,extraFlags,patch,strokeDelta);
             if (blur > 0)
             {
                 p.Mode = 4u; p.Reserved = blur;
                 if (blurMask != null) p.Flags |= TexturePaintGpuNative.BlurMaskFlag;
             }
-            if(patch!=null && patch.Mode==TexturePaintWrapMode.FlexibleImage)
+            if (sample.Lining != null)
             {
-                p.BrushRight=new Vector3(patch.DiskCenter.x,patch.DiskCenter.y,0);
-                p.BrushUp=new Vector3(patch.DiskRotation.x,patch.DiskRotation.y,0);
+                var pair=sample.Lining;
+                p.Flags |= TexturePaintGpuNative.LiningFlag;
+                p.SmearDelta=pair.Outward; p.Reserved=pair.SignedMaximum;
+                int first=multiGpuBook==null ? 0 : multiGpuBook.StartFace(pair.Outer);
+                p.Reserved2=first; p.Reserved3=first+pair.Outer.Surface.FaceCount;
             }
             int result;
             // Keep a bounded native queue. Yielding lets the UI remain responsive
@@ -434,6 +488,13 @@ namespace ClothingFitPreview
             var p = new TexturePaintGpuNative.Parameters { Width = (uint)item.Document.Width, Height = (uint)item.Document.Height,
                 TriangleCount = (uint)triangles.Length, Channels = (uint)(item == gpuMain ? ChannelBits : 7), Flow = 1, Opacity = opacity,
                 PackedColor = (uint)(rgba.r | rgba.g << 8 | rgba.b << 16 | rgba.a << 24), Mode = 3, Reserved = FillDetailStrength, Flags = (geometry.Repeat ? 4u : 0u) | (item.Document.HasColorRestriction ? 16u : 0u) | (FillDetailStrength>0?32u:0u) };
+            // By Claude (0.50.77): Fill recolors only existing paint on a layer with Lock transparency.
+            if (item.Document.Active != null && item.Document.Active.LockTransparency)
+            {
+                if (!TexturePaintGpuNative.SupportsLayerHue)
+                    throw new InvalidOperationException("Lock transparency needs the TexturePaintingGpu.dll that came with this version. Install both files together, or switch the painting engine to CPU.");
+                p.Flags |= TexturePaintGpuNative.LockTransparencyFlag;
+            }
             int result;
             do { result = TexturePaintGpuNative.Dab(item.Id, triangles, triangles.Length, ref p); if (result == -2) yield return 0; } while (result == -2);
             TexturePaintGpuNative.Check(item.Id, result);
@@ -482,7 +543,9 @@ namespace ClothingFitPreview
 
         private void TickGpuPreview()
         {
-            if (!gpuLoaded) return;
+            // Selection does not modify the paint preview. Its own job handles native failure
+            // and replays its pending samples before the ordinary preview resumes.
+            if (!gpuLoaded || selectionTargets != null) return;
             if (!Busy && !gesture && document != null && !document.InStroke)
             {
                 SynchronizeGpuDocumentPreview(gpuMain);
@@ -528,10 +591,11 @@ namespace ClothingFitPreview
             if (state.Failed != 0) throw new InvalidOperationException(TexturePaintGpuNative.Error(item.Id));
             if (state.Ready == 0) return;
             item.Ready=state.CompletedSequence>=item.ReadySequence;
-            if(mode==ClothingMaskMode && item==gpuMain && item.ColorMaskPresentedSequence!=state.CompletedSequence)
+            if(item.Document.Property==ClothingMaskProperty && item.ColorMaskPresentedSequence!=state.CompletedSequence)
             {
                 item.ColorMaskPresentedSequence=state.CompletedSequence;
-                DirtyClothingMaskPreview();
+                if(item==gpuMain) DirtyClothingMaskPreview();
+                else DirtyMultiClothingMask(item.Document);
             }
             if (!item.Preview)
             {
@@ -583,7 +647,20 @@ namespace ClothingFitPreview
                 }
                 return;
             }
-            if (!previewMaterial || !GpuPreviewCurrent(gpuMain)) return;
+            // By Claude (0.50.121): without the GPU copy, show the edge-padded CPU picture when it is ready.
+            if (previewMaterial && !GpuPreviewCurrent(gpuMain))
+            {
+                var padded = CpuPaddedPreview();
+                if (padded) { BindLiveTexture(document.Property, padded); cpuPaddedBound = true; }
+                // By Claude (0.50.122): not ready yet but the paint is unchanged (only the padding map changed):
+                // the last complete padded picture stays. After new paint, the plain picture shows the stroke.
+                else if (cpuPaddedPreview && cpuPaddedDocument == document && cpuPaddedRevision == document.GpuRevision)
+                { BindLiveTexture(document.Property, cpuPaddedPreview); cpuPaddedBound = true; }
+                else cpuPaddedBound = false;
+                return;
+            }
+            if (cpuPaddedPreview) { cpuPaddedBound = false; ReleaseCpuPaddedPreview(); }
+            if (!previewMaterial) return;
             BindLiveTexture(document.Property, gpuMain.Preview);
             if (GpuPreviewCurrent(gpuLinked)) BindLiveTexture(document.Companion.Property, gpuLinked.Preview);
         }
@@ -608,6 +685,16 @@ namespace ClothingFitPreview
             if(memory!=PaintMemoryPreferences.MiB)PaintMemoryPreferences.Set(memory);
             if(GUILayout.Button(new GUIContent("Automatic allowance", "Use 25% of reported graphics memory, capped at 4096 MiB; 512 MiB when unknown.")))PaintMemoryPreferences.Set(0);
             int selected = GUILayout.Toolbar(preferGpu ? 0 : 1, new[] { new GUIContent("GPU", "Use the graphics card for texture painting. Selected by default at the start of each game session. Unsupported hardware or unusual repeated UVs use CPU painting at the same texture resolution."), new GUIContent("CPU", "Use the previous CPU painting engine. All tools, layers and saved edits remain available.") });
+            if (SelectingBrushBox)
+            {
+                if (selected == 0)
+                    forceGpuBrushBoxes = GUILayout.Toggle(forceGpuBrushBoxes, new GUIContent("Use GPU even for simple boxes",
+                        "Use the graphics card for 2D rectangles and small 3D boxes too. By default the plugin handles simple boxes on the CPU to avoid waiting for a GPU result."));
+                if (!string.IsNullOrEmpty(lastBrushBoxEngine))
+                    GUILayout.Label("Last drag selection · " + lastBrushBoxEngine, theme.MeshDetail);
+            }
+            if (DragPainting && !string.IsNullOrEmpty(lastDragPaintEngine))
+                GUILayout.Label("Last 3D drag paint · " + lastDragPaintEngine, theme.MeshDetail);
             if ((selected == 0) != preferGpu)
             {
                 ReleaseGpuTargets(); preferGpu = selected == 0; gpuFailed = false; gpuFallback = ""; gpuSelectionBroken = false; // By Claude (0.48.0)
@@ -632,6 +719,17 @@ namespace ClothingFitPreview
                 gpuSeamNote="Edge padding is skipped for color masks because other garment pieces can share the same texture space.";
                 return;
             }
+            if (!PaintAcrossCheckedMeshes && UvGroupActive) // By Claude (0.50.122): the paused group's shared padding
+            {
+                Material groupMaterial = SourceMaterial();
+                Texture groupTexture = groupMaterial && groupMaterial.HasProperty(document.Property) ? groupMaterial.GetTexture(document.Property) : null;
+                long groupFingerprint = UvGroupFingerprint(TexturePaintGpuSeams.Fingerprint(surface, groupTexture, document.Width, document.Height, SeamOptions));
+                if (!force && gpuSeamPairs != null && gpuSeamFingerprintValid && gpuSeamFingerprint == groupFingerprint) return;
+                gpuSeamPairs = BuildUvGroupSeams(out gpuSeamNote);
+                gpuSeamFingerprint = groupFingerprint; gpuSeamFingerprintValid = true;
+                gpuSeamRevision++;
+                return;
+            }
             var member = PaintAcrossCheckedMeshes ? FindSeamAnchor(document) : null;
             var renderer=member!=null?member.Renderer:target;
             int seamSlot=member!=null?member.Slot:slot;
@@ -640,10 +738,10 @@ namespace ClothingFitPreview
             Texture texture=material.HasProperty(document.Property)?material.GetTexture(document.Property):null;
             long fingerprint=member!=null?MultiSeamFingerprint(document,member):
                 TexturePaintGpuSeams.Fingerprint(geometry,texture,document.Width,document.Height,SeamOptions);
-            Dictionary<Renderer,Dictionary<int,Material>> selectedSlots=null;
             if(!force&&gpuSeamPairs!=null&&gpuSeamFingerprintValid&&gpuSeamFingerprint==fingerprint)return;
-            if(member!=null) selectedSlots=MultiSeamSlots(document);
-            gpuSeamPairs=TexturePaintGpuSeams.BuildWithMaterials(renderer,seamSlot,material,document.Property,document.Width,document.Height,geometry,SeamOptions,out gpuSeamNote,selectedSlots,MultiOriginalMaterial);
+            gpuSeamPairs=member!=null ? BuildMultiDocumentSeams(document,member,out gpuSeamNote) :
+                TexturePaintGpuSeams.BuildWithMaterials(renderer,seamSlot,material,document.Property,document.Width,document.Height,
+                    geometry,SeamOptions,out gpuSeamNote,null,MultiOriginalMaterial);
             gpuSeamFingerprint=fingerprint;gpuSeamFingerprintValid=true;
             gpuSeamRevision++;
         }

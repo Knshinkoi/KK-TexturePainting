@@ -53,6 +53,13 @@ namespace ClothingFitPreview
         private WorkGarment[] BuildEquippedWorkGarments()
         {
             var result=new WorkGarment[WorkClothesCategories.Length];
+            if (studioOwner != null)
+            {
+                var item = new WorkGarment { Key = studioOwner.Key, Name = studioOwner.Name, Category = "Studio item", Slot = 0 };
+                foreach (var entry in targets) if (entry.Renderer && OwnsPaintTransform(entry.Renderer.transform)) AddWorkMaterials(item, entry.Renderer, -1);
+                result[0] = item;
+                return result;
+            }
             if(!character || character.objClothes==null)return result;
             for(int i=0;i<Math.Min(result.Length,character.objClothes.Length);i++)
             {

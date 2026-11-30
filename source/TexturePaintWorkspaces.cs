@@ -21,7 +21,7 @@ namespace ClothingFitPreview
             foreach(DocumentEntry entry in documents.Values)
                 if(entry.Document!=null&&seen.Add(entry.Document))
                     bytes+=pixelsOnly?entry.Document.PixelBytes:entry.Document.EstimatedBytes;
-            return bytes + (pixelsOnly ? 0 : referenceBytes+MultiPreviewBytes()+ColorSelectionWorkspaceBytes()+BakeWorkspaceBytes()+InspectionUvCpuBytes()+primaryCanvasLayout.Bytes+linkedCanvasLayout.Bytes);
+            return bytes + (pixelsOnly ? 0 : referenceBytes+NormalPlacementBytes()+SavedSelectionBytes()+MultiPreviewBytes()+ColorSelectionWorkspaceBytes()+BakeWorkspaceBytes()+InspectionUvCpuBytes()+PathLayerBrushBytes()+primaryCanvasLayout.Bytes+linkedCanvasLayout.Bytes);
         }
         private void EnsureDocumentBudget(int width,int height)
         {EnsureDocumentBudget(width,height,true);}
@@ -41,6 +41,18 @@ namespace ClothingFitPreview
 
             // Optional model previews never have priority over edits or the resources
             // that prepare and commit a stroke. Preview updates only use spare space.
+            if (cpuPaddedPreview) // By Claude (0.50.121): the padded preview gives way to edits too
+            {
+                ReleaseCpuPaddedPreview();
+                available = WorkspaceBudget - WorkspaceBytes(false);
+                if (additional <= available) return true;
+            }
+            if (sharedPaddedPreviews.Count != 0)
+            {
+                ReleaseSharedPaddedPreviews();
+                available = WorkspaceBudget - WorkspaceBytes(false);
+                if (additional <= available) return true;
+            }
             return ReclaimReferencePreviewMemory(additional - available) &&
                 additional <= WorkspaceBudget - WorkspaceBytes(false);
         }
@@ -94,7 +106,7 @@ namespace ClothingFitPreview
                 GUI.color=new Color(.075f,.19f,.13f,1);GUI.DrawTexture(new Rect(bounds.x+1,bounds.y+1,bounds.width-2,bounds.height-2),Texture2D.whiteTexture);
                 if(currentTextureLabel==null||currentTextureSkin!=theme.Skin)
                 {currentTextureSkin=theme.Skin;currentTextureLabel=new GUIStyle(theme.Skin.label);currentTextureLabel.alignment=TextAnchor.MiddleCenter;currentTextureLabel.normal.textColor=new Color(.62f,.79f,.68f,1);}
-                GUI.color=Color.white;GUI.Label(bounds,label,currentTextureLabel);
+                GUI.color=Color.white;ScaledWindowControls.Label(bounds,label,currentTextureLabel);
             }
             finally{GUI.color=previousColor;GUI.enabled=previousEnabled;}
         }

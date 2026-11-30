@@ -23,7 +23,7 @@ namespace ClothingFitPreview
         {
             long bytes=0;
             foreach(var pair in multiImages)bytes+=(long)pair.Key.Width*pair.Key.Height*8;
-            return bytes;
+            return bytes + SharedPaddedPreviewBytes() + multiMaskPreviewBytes;
         }
 
         private bool ActiveMultiTargetsCurrent()
@@ -42,10 +42,8 @@ namespace ClothingFitPreview
         {
             if(item.Document==document)
                 return GpuPreviewCurrent(gpuMain) ? (Texture)gpuMain.Preview : paintedTexture;
-            GpuPaintTarget extra;
-            if (multiGpuExtras.TryGetValue(item.Document,out extra) && extra.Ready && extra.Preview &&
-                (extra.Revision==item.Document.GpuRevision || (gpuStroke && multiGpuStrokeTargets.Contains(extra))))
-                return extra.Preview;
+            var gpu = ExtraGpuPreview(item.Document);
+            if (gpu) return gpu;
             MultiPaintImage image;
             if(!multiImages.TryGetValue(item.Document,out image))
             {
@@ -61,12 +59,21 @@ namespace ClothingFitPreview
             return image.Texture;
         }
 
+        private Texture ExtraGpuPreview(TexturePaintDocument working)
+        {
+            GpuPaintTarget extra;
+            return multiGpuExtras.TryGetValue(working, out extra) && extra.Ready && extra.Preview &&
+                (extra.Revision == working.GpuRevision || (gpuStroke && multiGpuStrokeTargets.Contains(extra)))
+                ? extra.Preview : null;
+        }
+
         private void UpdateMultiPreviews()
         {
             if(!active || !enabled || !previewEnabled || originalShown)
             { ReleaseMultiPreviews();return; }
             if(!textureGeometryReady)return;
             BindVisibleMultiPreviews();
+            if (!exportPadding || !PaintAcrossCheckedMeshes) ReleaseSharedPaddedPreviews();
             UploadMultiPreviewChanges();
         }
 
@@ -75,8 +82,38 @@ namespace ClothingFitPreview
             if(!previewMaterial && paintedTexture && UsesFocusedPreview(FindMultiTarget(target,slot)))ApplyPreview();
             foreach(var item in multiTargets)
             {
-                if(!item.Visible || UsesFocusedPreview(item))continue;
-                var texture=PreviewForTarget(item);if(!texture)continue;
+                if (!item.Visible) continue;
+                bool focused = UsesFocusedPreview(item);
+                if (item.Mask != null)
+                {
+                    // The focused slot is painted through ApplyPreview/ApplyGpuPreview,
+                    // including the generator, direct masks and temporary placements.
+                    if (focused) continue;
+                    if (!item.Mask.CanPreview(item.Original) || (!item.Mask.IsMaterialMask && !item.Mask.Base))
+                    {
+                        if (item.Preview && item.BoundPreview)
+                        {
+                            string property = MultiDisplayProperty(item);
+                            BindDisplayTexture(item.Preview, property, item.Original && item.Original.HasProperty(property) ? item.Original.GetTexture(property) : null);
+                            item.BoundPreview = null;
+                        }
+                        continue;
+                    }
+                }
+                if (focused && (!previewMaterial || item.Document != document || mode != multiMode ||
+                    !previewMaterial.HasProperty(item.Property))) continue;
+                var texture = PreviewForTarget(item);
+                if (!texture) continue;
+                bool wasPadded = focused && IsSharedPaddedPreview(previewMaterial.GetTexture(item.Property));
+                var model = SharedPaddedModelImage(item, texture);
+                model = PlacementReferenceSource(item.Document, model);
+                if (focused)
+                {
+                    if (model != texture || wasPadded)
+                        BindDisplayTexture(previewMaterial, item.Property, model);
+                    continue;
+                }
+                texture=model; // By Claude (0.50.111): the other checked meshes on the placed texture show the image too
                 if(!item.Preview)
                 {
                     ReleaseReferenceSlot(item.Renderer,item.Slot);
@@ -89,7 +126,12 @@ namespace ClothingFitPreview
                     BeginPreviewSource(item.Original,item.Preview);
                     materials[item.Slot]=item.Preview;item.Renderer.sharedMaterials=materials;
                 }
-                BindDisplayTexture(item.Preview,item.Property,texture);item.BoundPreview=texture;
+                if (item.Mask != null)
+                {
+                    texture = PlacementReferenceSource(item.Document, texture);
+                    if (!item.Mask.IsMaterialMask) texture = MultiGeneratedMaskImage(item, texture);
+                }
+                BindDisplayTexture(item.Preview,MultiDisplayProperty(item),texture);item.BoundPreview=texture;
             }
         }
 
@@ -121,7 +163,11 @@ namespace ClothingFitPreview
                     image.Texture.SetPixels32(x0,y0,x1-x0,y1-y0,band);
                     if(multiUploadClock.ElapsedMilliseconds>=3)break;
                 }
-                if(start!=image.NextTile)image.Texture.Apply(false,false);
+                if(start!=image.NextTile)
+                {
+                    image.Texture.Apply(false,false);
+                    if (working.Property == ClothingMaskProperty) DirtyMultiClothingMask(working);
+                }
             }
         }
 
@@ -206,12 +252,13 @@ namespace ClothingFitPreview
                     GpuPaintTarget gpu;
                     if(item.Document==document)gpu=gpuMain;else multiGpuExtras.TryGetValue(item.Document,out gpu);
                     var cpuTexture=item.Document==document?paintedTexture:cpu!=null?cpu.Texture:null;
+                    string property = MultiDisplayProperty(item);
                     foreach(var material in loaded)
                     {
-                        if(!material || material==item.Original || material==previewMaterial || !material.HasProperty(item.Property))continue;
-                        var current=material.GetTexture(item.Property);
+                        if(!material || material==item.Original || material==previewMaterial || !material.HasProperty(property))continue;
+                        var current=material.GetTexture(property);
                         if(current && (current==item.BoundPreview || current==cpuTexture || (gpu!=null && current==gpu.Preview)))
-                            material.SetTexture(item.Property,item.Original.GetTexture(item.Property));
+                            material.SetTexture(property,item.Original.GetTexture(property));
                     }
                 }
                 if(item.Original)
@@ -226,6 +273,9 @@ namespace ClothingFitPreview
                 if(pair.Value.Texture)UnityEngine.Object.Destroy(pair.Value.Texture);
             }
             multiImages.Clear();
+            foreach (var preview in multiMaskPreviews.Values) ReleaseMultiMaskImage(preview, ref loaded);
+            multiMaskPreviews.Clear();
+            ReleaseSharedPaddedPreviews();
         }
     }
 }

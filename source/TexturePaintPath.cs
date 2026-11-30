@@ -273,11 +273,13 @@ namespace ClothingFitPreview
             Camera camera = Camera.main; if (!camera) return;
             if (Busy || gesture || multiHistory.IsOpen) { Message("Let the current stroke finish first."); return; }
             if (paintPath.Points.Count < 2) { Message("Add at least two points to the path first."); return; }
+            bool repeating = pathStrokeTool == 0 && IsPathLayerBrush;
+            if (repeating && !PathColorTarget) { Message("Choose a color texture to repeat this artwork."); return; }
             if (!PaintAcrossCheckedMeshes)
             {
                 if (TiledPaintTarget) { Message("This texture repeats across the model, so painting on the model is turned off. Paint it in the 2D view."); return; }
                 if (document.HasColorRestriction && document.ColorSelectionCount == 0) { Message("The color selection is empty. Choose a color or clear the color selection before painting."); return; }
-                if (document.Active.Locked || !document.Active.Visible) { Message("Choose an unlocked, visible painting layer."); return; }
+                if (!repeating && (document.Active.Locked || !document.Active.Visible)) { Message("Choose an unlocked, visible painting layer."); return; }
                 bool captured = false;
                 Attempt(delegate { CaptureSurface(); captured = true; });
                 if (!captured) return;
@@ -292,16 +294,29 @@ namespace ClothingFitPreview
                 Attempt(delegate
                 {
                     float worldRadius = PathWorldRadius(camera);
-                    float spacing = brushShape != null ? worldRadius * 2f * Mathf.Max(1.5f, imageSpacing) : Mathf.Max(worldRadius * brushSpacing, worldRadius * .02f);
+                    float spacing = brushShape != null ? worldRadius * 2f * (repeating ? pathRepeatSpacing : Mathf.Max(1.5f, imageSpacing)) : Mathf.Max(worldRadius * brushSpacing, worldRadius * .02f);
                     var dabs = new List<PathDab>();
                     if (!BuildSurfacePath(Mathf.Min(spacing / 3f, PathPreviewStep), dabs) || dabs.Count < 2) { Message("The path could not be placed on the mesh."); return; }
                     if (paintPath.Closed && dabs.Count > 2 && (dabs[dabs.Count - 1].Hit.Point - dabs[0].Hit.Point).sqrMagnitude < 1e-12f) dabs.RemoveAt(dabs.Count - 1); // a closed path ends on its first point
                     var samples = SurfacePathSamples(camera, dabs, worldRadius, spacing);
                     if (samples.Count == 0) { Message("The path could not be placed on the mesh."); return; }
-                    if (PaintAcrossCheckedMeshes) BeginMultiStroke("Stroke path");
-                    else { PrepareCompanion(); BeginPaintStroke("Stroke path"); }
+                    bool linked = !PaintAcrossCheckedMeshes && PrepareCompanion();
+                    if (repeating)
+                    {
+                        if (PaintAcrossCheckedMeshes)
+                        {
+                            if (!textureGeometryReady || mode != multiMode) throw new InvalidOperationException("Wait for the checked textures to be ready.");
+                            AdoptCopiedMultiMaterials();
+                            foreach (var item in multiTargets)
+                                if (item.Visible && !MultiTargetCurrent(item)) throw new InvalidOperationException("A checked material changed. Refresh the painting targets.");
+                        }
+                        EnsurePathRepeatLayers();
+                    }
+                    string action = repeating ? "Repeat layer along path" : "Stroke path";
+                    if (PaintAcrossCheckedMeshes) BeginMultiStroke(action);
+                    else BeginPaintStroke(action);
                     finishStroke = false;
-                    EnqueuePathSamples(samples);
+                    EnqueuePathSamples(samples, linked);
                     finishStroke = true;
                 });
             }
@@ -341,7 +356,7 @@ namespace ClothingFitPreview
                 var view = TexturePaintSurface.PathView.Of(camera);
                 var owner = document;
                 TexturePaintSurface.PathSelectionMirror mirror = null;
-                if (showMirror && character && WorkMeshVisible(target) && (camera.cullingMask & (1 << target.gameObject.layer)) != 0 &&
+                if (showMirror && PaintRoot && WorkMeshVisible(target) && (camera.cullingMask & (1 << target.gameObject.layer)) != 0 &&
                     !surface.MissingHairGlossUvs)
                     mirror = new TexturePaintSurface.PathSelectionMirror(MirrorOrigin, MirrorNormal,
                         new[] { new TexturePaintSurface.PathSelectionReceiver(surface, owner) });
@@ -367,7 +382,7 @@ namespace ClothingFitPreview
                 DrawOpacitySlider(theme, tool == 5 ? "Blur strength" : "Stroke opacity");
                 if (tool == 5) DrawBlurAmountSlider(theme); else DrawFlowSlider(theme, "Flow");
                 DrawSoftnessSlider(theme, "Softness", false);
-                DrawBrushSettings(theme);
+                DrawBrushSettings(theme, pathStrokeTool == 0 && IsPathLayerBrush);
                 DrawWrapOptions(theme);
                 if (PaintAcrossCheckedMeshes) { DrawMultiContactOptions(theme); DrawGpuOptions(theme); DrawMultiStatus(theme); }
                 else { DrawColorSelectionRestriction(theme); DrawMultiContactOptions(theme); DrawGpuOptions(theme); }
@@ -388,22 +403,34 @@ namespace ClothingFitPreview
         {
             string state = paintPath.Points.Count == 0 ? "No points yet" : paintPath.Points.Count + (paintPath.Points.Count == 1 ? " point" : " points") + (paintPath.Closed ? " · closed" : " · open");
             GUILayout.Label("Path: " + state, theme.MeshDetail);
+            if (scrollToPathSettings && Event.current.type == EventType.Repaint)
+            { GUI.ScrollTo(GUILayoutUtility.GetLastRect()); scrollToPathSettings = false; }
             GUILayout.Label("Click the model to add points. The line shows the path on the fabric (dim where it runs around the far side). Drag a point or a diamond along the model to move it or bend its line. Click the first point to close the path. Shift+click a point to delete it, or a diamond to straighten its line. Backspace removes the last point. Ctrl+Z / Ctrl+Y undo and redo path changes (after a Stroke path, Ctrl+Z first undoes the stroke).", theme.MeshDetail);
             int[] ids = { 0, 1, 5 };
             int chosen = Math.Max(0, Array.IndexOf(ids, pathStrokeTool));
             chosen = GUILayout.Toolbar(chosen, new[] {
                 new GUIContent("Stroke with Paint", "Stroke path paints along the path with the current brush, color, size, opacity, flow and softness."),
-                new GUIContent("Stroke with Eraser", "Stroke path erases along the path with the current brush size and softness. The original texture is protected."),
+                new GUIContent("Stroke with Eraser", "Stroke path erases along the path with the current brush size and softness. The base texture is protected."),
                 new GUIContent("Stroke with Blur", "Stroke path softens existing paint along the path, using Blur strength and Blur amount.") });
             pathStrokeTool = ids[chosen];
+            if (pathStrokeTool == 0)
+            {
+                bool wasEnabled = GUI.enabled;
+                GUI.enabled = wasEnabled && CanUseLayerPathStamp;
+                if (GUILayout.Button(new GUIContent("Use active layer as path stamp", "Capture this layer's artwork and transparency. Repeats go on a separate layer on each visible target."), theme.WrappedButton))
+                    Attempt(UseLayerPathStamp);
+                GUI.enabled = wasEnabled;
+                if (IsPathLayerBrush) GUILayout.Label("Repeating “" + brushShapeName + "” on a separate layer.", theme.MeshDetail);
+            }
             pathSmooth = GUILayout.Toggle(pathSmooth, new GUIContent("Smooth corners",
                 "Round every corner: the path becomes one flowing curve through all of its points and diamonds. Turn off for sharp corners at the points."));
             pathBrushFollows = GUILayout.Toggle(pathBrushFollows, new GUIContent("Turn brush along the path",
                 "Image brushes and stretched brushes turn to follow the path's direction, like stitches along a seam. Brush rotation is added on top. Turn off to keep the brush turned as it looks from the current view.")); // By Claude (0.43.63)
             bool before = GUI.enabled;
             GUILayout.BeginHorizontal();
-            GUI.enabled = before && paintPath.Points.Count >= 2 && !Busy && !gesture;
-            if (GUILayout.Button(new GUIContent("Stroke path", "Paint along the whole path in one go with the brush settings below (one Undo step). The path lies on the fabric, so the view does not change where it paints, and parts out of view (around the side or back) are painted too. The brush size is taken from how it looks at the middle of the path now. Across meshes it paints the checked pieces."),
+            bool repeat = pathStrokeTool == 0 && IsPathLayerBrush;
+            GUI.enabled = before && paintPath.Points.Count >= 2 && !Busy && !gesture && (!repeat || PathColorTarget);
+            if (GUILayout.Button(new GUIContent(repeat ? "Repeat along path" : "Stroke path", repeat ? "Repeat the captured artwork on a separate layer. Reuse the result layer while it is selected. Undo removes all impressions from this pass." : "Paint along the whole path in one go with the brush settings below (one Undo step). The path lies on the fabric, so the view does not change where it paints, and parts out of view (around the side or back) are painted too. The brush size is taken from how it looks at the middle of the path now. Across meshes it paints the checked pieces."),
                 GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton)) StrokePath();
             GUI.enabled = before && paintPath.Points.Count >= 3 && !Busy && !gesture; // By Claude (0.43.90): also across meshes
             if (GUILayout.Button(new GUIContent("Make selection", PaintAcrossCheckedMeshes ?

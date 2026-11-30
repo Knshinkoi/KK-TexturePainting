@@ -56,7 +56,7 @@ namespace ClothingFitPreview
             Func<TexturePaintSurface, TexturePaintSurface.Hit, bool> accepts = null, bool forNormals = false)
         {
             mirror = new TexturePaintSurface.Hit(); owner = null;
-            if (!character) return false;
+            if (!PaintRoot) return false;
             if (!PaintAcrossCheckedMeshes)
             {
                 owner = surface;
@@ -85,7 +85,7 @@ namespace ClothingFitPreview
 
         private void RenderMirrorPlane(Camera camera)
         {
-            if (disposed || !active || !enabled || !showMirror || !showMirrorPlane || surface == null || !character || // By Claude (0.50.2): also in multi-mesh
+            if (disposed || !active || !enabled || !showMirror || !showMirrorPlane || surface == null || !PaintRoot || // By Claude (0.50.2): also in multi-mesh
                 !camera || camera != Camera.main || HasPendingConfirmation || mirrorRenderFailed) return;
             try
             {

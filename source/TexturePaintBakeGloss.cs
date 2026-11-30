@@ -40,6 +40,7 @@ namespace ClothingFitPreview
             GUI.enabled = before;
             if (armed) GUILayout.Label("Click the model where the highlight should be brightest. Backspace cancels.", theme.MeshDetail);
             else if (!enabled && !GlossPlaced) GUILayout.Label("Turn on editing to place the highlight on the model.", theme.MeshDetail);
+            if (GlossPlaced) DrawFormLightGuideToggle(theme);
             glossWidth = Mathf.Round(PaintSlider("Width", glossWidth, 1, 35, "°",
                 "How wide the highlight spreads around the spot that catches the light. Use a small value for a thin shine.", theme, false));
             glossStrength = Mathf.Round(PaintSlider("Strength", glossStrength, 10, 200, "%",
@@ -63,7 +64,7 @@ namespace ClothingFitPreview
                 return true;
             }
             if (overUi || text || e.type != EventType.MouseDown || e.button != 0) return false;
-            if (!Busy && !gesture && !multiHistory.IsOpen && character)
+            if (!Busy && !gesture && !multiHistory.IsOpen && PaintRoot)
                 Attempt(delegate { PickGlossHighlight(e.mousePosition); });
             e.Use();
             return true;
@@ -81,9 +82,10 @@ namespace ClothingFitPreview
             TexturePaintSurface owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
             var targetPart = PaintAcrossCheckedMeshes ? multiTargets.Find(t => t.Surface == owner) : null;
             if (owner == null || (PaintAcrossCheckedMeshes && targetPart == null)) return;
+            var capture = BakeNormalCapture(BakeGloss, false);
             var piece = targetPart != null
-                ? MakeBakePiece(targetPart.Document, targetPart.Renderer, targetPart.Slot, owner, targetPart.Original, true)
-                : MakeBakePiece(document, target, slot, owner, SourceMaterial(), true);
+                ? MakeBakePiece(targetPart.Document, targetPart.Renderer, targetPart.Slot, owner, targetPart.Original, true, capture)
+                : MakeBakePiece(document, target, slot, owner, SourceMaterial(), true, capture);
             int index = hit.Face * 3;
             int a = piece.Triangles[index], b = piece.Triangles[index + 1], c = piece.Triangles[index + 2];
             if (piece.Faces != null && !piece.Faces.Contains(hit.Face))
@@ -94,6 +96,8 @@ namespace ClothingFitPreview
             Vector3 weights = PaintPathCurve.Barycentric(hit.Point, piece.Positions[a], piece.Positions[b], piece.Positions[c]);
             var normals = BakeMore.PointNormals(piece.Positions, piece.Normals, piece.Triangles, piece.Faces);
             Vector3 normal = (normals[a] * weights.x + normals[b] * weights.y + normals[c] * weights.z).normalized;
+            if (piece.FormMaps != null)
+                normal = (normal + piece.FormMaps.DeltaSampler(null)(hit.Face, a, b, c, weights)).normalized;
             Vector3 view = camera.orthographic ? -camera.transform.forward : (camera.transform.position - hit.Point).normalized;
             if (Vector3.Dot(normal, view) <= 0) normal = hit.Normal;
             if (Vector3.Dot(normal, view) <= 0)
@@ -101,7 +105,7 @@ namespace ClothingFitPreview
                 Message("Choose a spot that faces the camera to place the highlight.");
                 return;
             }
-            Transform frame = character.transform;
+            Transform frame = PaintRoot;
             glossViewLocal = frame.InverseTransformDirection(view);
             glossLightLocal = frame.InverseTransformDirection(BakeGlossHighlight.AimLight(normal, view));
             glossPlacementTarget = document;
@@ -110,17 +114,30 @@ namespace ClothingFitPreview
             Message("Highlight placed. Preview it in Bake effects.");
         }
 
-        private static float[] RasterizeGloss(BakePiece piece, BakeFrame frame, int width, int height, Func<bool> cancel)
+        private static float[] RasterizeSurfaceLight(BakePiece piece, BakeFrame frame, int effect, int width, int height, Func<bool> cancel)
         {
             var normals = BakeMore.PointNormals(piece.Positions, piece.Normals, piece.Triangles, piece.Faces);
+            var delta = piece.FormMaps == null ? null : piece.FormMaps.DeltaSampler(cancel);
+            bool gloss = effect == BakeGloss, dust = effect == BakeDust;
+            float none, scale;
+            BakeMore.DustRange(frame.DustSpread, out none, out scale);
+            float[] vertex = gloss ? null : dust ? BakeMore.Dust(normals, frame.Up, frame.DustSpread) : BakeMore.TopLight(normals, frame.Light);
             Vector3 halfway = (frame.GlossView + frame.GlossLight).normalized;
             float cutoff = Mathf.Cos(frame.GlossAngle), core = Mathf.Cos(frame.GlossAngle * .93f);
             return AmbientOcclusionBake.RasterizeSamples(piece.UV, piece.Triangles, piece.Faces, null, width, height,
                 piece.Scale, piece.Offset, piece.Repeat, delegate(int face, int a, int b, int c, Vector3 weights)
                 {
-                    if (piece.Cutout != null && !piece.Cutout.IsVisible(a, b, c, weights.y, weights.z)) return -1;
+                    if (gloss && piece.Cutout != null && !piece.Cutout.IsVisible(a, b, c, weights.y, weights.z)) return -1;
                     Vector3 normal = (normals[a] * weights.x + normals[b] * weights.y + normals[c] * weights.z).normalized;
-                    return BakeGlossHighlight.Coverage(normal, frame.GlossView, frame.GlossLight, halfway, cutoff, core);
+                    Vector3 offset = delta == null ? Vector3.zero : delta(face, a, b, c, weights);
+                    Vector3 mapped = offset.sqrMagnitude > 0f ? (normal + offset).normalized : normal;
+                    if (gloss) return BakeGlossHighlight.Coverage(mapped, frame.GlossView, frame.GlossLight, halfway, cutoff, core);
+                    // Preserve the original interpolation on curved triangles when the map is flat.
+                    float baseline = vertex[a] * weights.x + vertex[b] * weights.y + vertex[c] * weights.z;
+                    float change = dust ? BakeMore.DustFacing(Vector3.Dot(mapped, frame.Up), none, scale)
+                        - BakeMore.DustFacing(Vector3.Dot(normal, frame.Up), none, scale)
+                        : .5f * Vector3.Dot(mapped - normal, frame.Light);
+                    return Mathf.Clamp01(baseline + change);
                 }, cancel);
         }
     }

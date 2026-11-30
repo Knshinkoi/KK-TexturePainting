@@ -112,6 +112,41 @@ namespace ClothingFitPreview
             c = positions[triangles[at+2]];
         }
 
+        // Broad phase for Drag paint's lining. Every ray for one receiving face
+        // lies in this swept volume. A possible match still goes through ordinary
+        // nearest-hit, material, cutout, visibility and blocker checks per texel.
+        internal bool MayHaveLining(Vector3 min, Vector3 max, Vector3 origin, Vector3 direction,
+            Vector3 receiverWinding, float reach, float tolerance)
+        {
+            return root >= 0 && MayHaveLining(root, min, max, origin, direction, receiverWinding, reach, tolerance);
+        }
+
+        private bool MayHaveLining(int index, Vector3 min, Vector3 max, Vector3 origin, Vector3 direction,
+            Vector3 receiverWinding, float reach, float tolerance)
+        {
+            Node node = nodes[index];
+            if (node.Max.x < min.x || node.Min.x > max.x || node.Max.y < min.y || node.Min.y > max.y ||
+                node.Max.z < min.z || node.Min.z > max.z) return false;
+            if (node.Count == 0)
+                return MayHaveLining(node.Left, min, max, origin, direction, receiverWinding, reach, tolerance) ||
+                    MayHaveLining(node.Right, min, max, origin, direction, receiverWinding, reach, tolerance);
+            for (int i = node.Start; i < node.Start + node.Count; i++)
+            {
+                Vector3 a, b, c;
+                GetWorldTriangle(order[i], out a, out b, out c);
+                if (a.x < min.x && b.x < min.x && c.x < min.x || a.x > max.x && b.x > max.x && c.x > max.x ||
+                    a.y < min.y && b.y < min.y && c.y < min.y || a.y > max.y && b.y > max.y && c.y > max.y ||
+                    a.z < min.z && b.z < min.z && c.z < min.z || a.z > max.z && b.z > max.z && c.z > max.z) continue;
+                Vector3 winding = TexturePaintGeometryNormals.Unit(Vector3.Cross(b-a, c-a));
+                if (Vector3.Dot(receiverWinding, winding) >= -PaintLining.Facing) continue;
+                float da = Vector3.Dot(a-origin,direction), db = Vector3.Dot(b-origin,direction), dc = Vector3.Dot(c-origin,direction);
+                if (da < -tolerance && db < -tolerance && dc < -tolerance ||
+                    da > reach + tolerance && db > reach + tolerance && dc > reach + tolerance) continue;
+                return true;
+            }
+            return false;
+        }
+
         internal struct Hit
         {
             internal float Distance;
@@ -190,6 +225,11 @@ namespace ClothingFitPreview
         // By Claude (0.50.7): only hits closer than maxDistance count, so the tree search skips
         // everything farther away (bakes never look beyond their reach).
         internal bool Raycast(Ray ray, float maxDistance, out Hit hit)
+        { return Raycast(ray, maxDistance, cutout, null, out hit); }
+
+        internal delegate bool FaceVisibility(int a, int b, int c, float weightB, float weightC);
+
+        internal bool Raycast(Ray ray, float maxDistance, PaintCutout mask, FaceVisibility visible, out Hit hit)
         {
             hit = new Hit();
             Vector3 origin = ray.origin, direction = ray.direction;
@@ -198,7 +238,7 @@ namespace ClothingFitPreview
             if (data.Dx * data.Dx + data.Dy * data.Dy + data.Dz * data.Dz == 0) return false;
             double closest = float.IsPositiveInfinity(maxDistance) || float.IsNaN(maxDistance) ? double.PositiveInfinity : (double)maxDistance;
             int triangle = -1;
-            CastNode(root, data, ref closest, ref triangle);
+            CastNode(root, data, ref closest, ref triangle, mask, visible);
             if (triangle < 0 || closest > float.MaxValue) return false;
             int offset = triangle * 3;
             hit = new Hit
@@ -488,7 +528,7 @@ namespace ClothingFitPreview
         private static Vector3 Min(Vector3 a, Vector3 b) { return new Vector3(Math.Min(a.x, b.x), Math.Min(a.y, b.y), Math.Min(a.z, b.z)); }
         private static Vector3 Max(Vector3 a, Vector3 b) { return new Vector3(Math.Max(a.x, b.x), Math.Max(a.y, b.y), Math.Max(a.z, b.z)); }
 
-        private void CastNode(int index, RayData ray, ref double closest, ref int triangle)
+        private void CastNode(int index, RayData ray, ref double closest, ref int triangle, PaintCutout mask, FaceVisibility visible)
         {
             Node node = nodes[index];
             double entry;
@@ -499,9 +539,15 @@ namespace ClothingFitPreview
                 {
                     double distance;
                     int candidate = order[i];
-                    if (IntersectsTriangle(candidate, ray, closest, out distance) &&
+                    float v, w;
+                    if (IntersectsTriangleRaw(candidate, ray, closest, out distance, out v, out w) &&
                         (distance < closest || (distance == closest && (triangle < 0 || candidate < triangle))))
-                    { closest = distance; triangle = candidate; }
+                    {
+                        int at = candidate * 3, a = triangles[at], b = triangles[at + 1], c = triangles[at + 2];
+                        if (mask != null && !mask.IsVisible(a, b, c, v, w)) continue;
+                        if (visible != null && !visible(a, b, c, v, w)) continue;
+                        closest = distance; triangle = candidate;
+                    }
                 }
                 return;
             }
@@ -510,13 +556,13 @@ namespace ClothingFitPreview
             bool right = IntersectsBounds(nodes[node.Right], ray, closest, out rightEntry);
             if (left && right && rightEntry < leftEntry)
             {
-                CastNode(node.Right, ray, ref closest, ref triangle);
-                CastNode(node.Left, ray, ref closest, ref triangle);
+                CastNode(node.Right, ray, ref closest, ref triangle, mask, visible);
+                CastNode(node.Left, ray, ref closest, ref triangle, mask, visible);
             }
             else
             {
-                if (left) CastNode(node.Left, ray, ref closest, ref triangle);
-                if (right) CastNode(node.Right, ray, ref closest, ref triangle);
+                if (left) CastNode(node.Left, ray, ref closest, ref triangle, mask, visible);
+                if (right) CastNode(node.Right, ray, ref closest, ref triangle, mask, visible);
             }
         }
 

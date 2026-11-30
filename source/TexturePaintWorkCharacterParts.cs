@@ -203,7 +203,7 @@ namespace ClothingFitPreview
                         var rect=GUILayoutUtility.GetLastRect();WorkHoverItem(rect,item);
                         if(WorkGarmentHasPaint(item))DrawWorkPaintBadge(rect);
                         int n=MultiMeshPainting?CountWorkGroupMeshes(item):0;
-                        if(n>0)GUI.Label(new Rect(rect.xMax-66,rect.y+4,36,17),"✓ "+n,theme.WorkCountBadge);
+                        if(n>0)ScaledWindowControls.Label(new Rect(rect.xMax-66,rect.y+4,36,17),"✓ "+n,theme.WorkCountBadge);
                     }
                     if(accessories)DrawAccessoryEye(item,theme);
                     GUILayout.EndHorizontal();

@@ -237,11 +237,11 @@ namespace ClothingFitPreview
             return sum.sqrMagnitude < 1e-12f ? normals[members[0]] : sum.normalized;
         }
 
-        // Brush weight at 'distance' (0 centre .. radius edge); softness 0 hard .. 1 soft.
+        // Brush weight at 'distance' (0 centre .. radius edge); softness above 1 also fades the centre.
         internal static float Falloff(float distance, float radius, float softness)
         {
             if (radius <= 0 || distance >= radius) return 0;
-            float inner = radius * (1 - Mathf.Clamp01(softness));
+            float inner = radius * (1 - Mathf.Clamp(softness, 0f, 2f));
             if (distance <= inner) return 1;
             float t = (distance - inner) / Mathf.Max(1e-6f, radius - inner);
             return 1 - t * t * (3 - 2 * t);

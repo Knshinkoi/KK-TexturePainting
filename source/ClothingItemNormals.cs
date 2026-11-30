@@ -156,31 +156,5 @@ namespace ClothingFitPreview
             return path != null;
         }
 
-        private void CommitOutfitNormals(Renderer renderer, string path, Vector3[] edited)
-        {
-            var source = SourceForEdit(renderer);
-            string key = path + PaintingMeshIdentity.Topology(source) + "|N";
-            byte[] bytes = ClothingNormalPatch.Encode(source.normals, edited);
-            int outfit = ChaControl.fileStatus.coordinateType;
-            var oldCurrent = GetClothesExtData(-1);
-            var oldStored = GetClothesExtData(outfit);
-            RememberLoadedOutfit(outfit, oldCurrent);
-            var newCurrent = WithPatch(oldCurrent, key, bytes);
-            var newStored = WithPatch(oldStored, key, bytes);
-            SetClothesExtData(newCurrent, -1);
-            try
-            {
-                SetClothesExtData(newStored, outfit);
-                Apply(renderer, path, newCurrent, true);
-            }
-            catch
-            {
-                SetClothesExtData(oldCurrent, -1);
-                SetClothesExtData(oldStored, outfit);
-                Apply(renderer, path, oldCurrent, true);
-                throw;
-            }
-            nextScan = 0;
-        }
     }
 }

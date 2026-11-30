@@ -35,10 +35,10 @@ namespace ClothingFitPreview
             return expanded;
         }
 
-        internal void Draw(UiTheme theme, ChaControl current, bool interactionAllowed, float windowWidth)
+        internal void Draw(UiTheme theme, ChaControl current, bool interactionAllowed, float windowWidth, Studio.OCIItem item = null)
         {
             if (disposed) return;
-            if (character != current) Tick(current, true);
+            if (character != current || studioItem != item) Tick(current, true, item);
             if (!InProjectWork)
             {
                 DrawProjectBrowser(theme, interactionAllowed, windowWidth);
@@ -46,10 +46,10 @@ namespace ClothingFitPreview
             }
             DrawProjectWorkBar(theme, interactionAllowed);
             if(!InProjectWork)return;
-            GUILayout.Label("Save your project before changing Uniform Type.",theme.TargetLabel);
+            GUILayout.Label(studioItem != null ? "Close this project to paint a different Studio item." : "Save your project before changing Uniform Type.",theme.TargetLabel);
             bool before = GUI.enabled;
             GUI.enabled = before && interactionAllowed && !Busy && !gesture && !HasPendingConfirmation;
-            if (!character) { GUILayout.Label("Load a character in Maker, or select one in Studio."); GUI.enabled = before; return; }
+            if (!PaintRoot) { GUILayout.Label(studioItem != null ? "This Studio item was removed. Save your project to keep its layers, then close it." : "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
             workChooserWidth=windowWidth;
             DrawWorkMultiToggle(theme);
             DrawWorkWardrobe(theme);
@@ -67,26 +67,29 @@ namespace ClothingFitPreview
             if (document == null || (!PaintAcrossCheckedMeshes &&
                 (!hasViewedTexture || (MultiMeshPainting && !HasCheckedPaintFocus))))
             {
-                if(LoadedExportCount>0)
+                bool hasTextures = LoadedExportCount > 0;
+                bool hasMeshEdits = character && studioItem == null && projectUv != null && (projectUvDirty || projectUv.Records.Count != 0);
+                if(hasTextures || hasMeshEdits)
                 {
                     GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.SaveExport));
                     if(SectionHeader("4. Save and export",ref saveSection,theme.PaintSectionHeader(PaintSection.SaveExport)))
-                        DrawSaveExportSection(theme,false); // By Claude (0.44.0): the redesigned section (export, Material Editor, memory)
+                        DrawSaveExportSection(theme,false);
                     GUILayout.EndVertical();
                 }
-                if(target || LoadedExportCount>0)GUILayout.Label(message,theme.MeshDetail);
+                if(target || hasTextures || hasMeshEdits)GUILayout.Label(message,theme.MeshDetail);
                 GUI.enabled=before;
                 return;
             }
 
             if (UvEditing)
             {
-                GUIStyle notice = new GUIStyle(theme.DangerWrappedButton); notice.normal.textColor = Color.white;
-                GUILayout.Label(new GUIContent("Disable UV editing to enable these tools", "Close the UV editor to use painting tools, layers, and texture saving again. Your current edits are kept."), notice, GUILayout.Height(38), GUILayout.ExpandWidth(true));
+                if (GUILayout.Button(new GUIContent("Disable UV editing to enable the rest of the tools", "Close the UV editor to use painting tools, layers, and texture saving again."), theme.DangerWrappedButton, GUILayout.Height(38), GUILayout.ExpandWidth(true)))
+                    CloseUvEditorAsked();
+                DrawShortcutFoldout(theme);
                 GUI.enabled=before;
                 return;
             }
-            if(hasViewedTexture)GUILayout.Label("Active layer · " + document.Active.Name + (document.Modified ? "  • unsaved" : ""), theme.MeshHeading);
+            if(hasViewedTexture && !DrawMaskActiveLine(theme))GUILayout.Label("Active layer · " + document.Active.Name + (document.Modified ? "  • unsaved" : ""), theme.MeshHeading); // By Claude (0.50.109): mask line
             // By Claude (0.43.27): with the paint toolbar detached, the editing switch,
             // Undo, Redo and Hold to show original live in the toolbar instead.
             if (toolbarDetached) DrawToolbarNotice(theme);
@@ -131,8 +134,7 @@ namespace ClothingFitPreview
                     using (new EditingUi.ToolScope(enabled)) DrawPaintTools(theme, uvChoiceAllowed);
                 }
                 // By Claude (0.43.67): the old Painting guide text is replaced by the Shortcut guide.
-                if (GUILayout.Button(new GUIContent((showHelp ? "▼  " : "▶  ") + "Shortcut guide", "Every keyboard and mouse shortcut of texture painting: tool keys, undo, brush size, slider shortcuts and the shortcuts of each tool."))) showHelp = !showHelp;
-                if (showHelp) DrawShortcutGuide(theme);
+                DrawShortcutFoldout(theme);
             }
             GUILayout.EndVertical();
             if (!PaintAcrossCheckedMeshes && hasViewedTexture) DrawBrushMaker(theme);
@@ -169,7 +171,7 @@ namespace ClothingFitPreview
             else if (MultiMeshPainting && !PaintAcrossCheckedMeshes && !HasCheckedPaintFocus)
             {
                 bool available=GUI.enabled; GUI.enabled=false;
-                GUILayout.Button(new GUIContent("OFF — Choose a mesh to paint on","Check a visible material slot above to paint on the character."),theme.WrappedButton,GUILayout.Height(34));
+                GUILayout.Button(new GUIContent("OFF — Choose a mesh to paint on","Check a visible material slot above to paint on it."),theme.WrappedButton,GUILayout.Height(34));
                 GUI.enabled=available;
             }
             else if (PaintSourceBlocked)
@@ -231,6 +233,18 @@ namespace ClothingFitPreview
             GUI.enabled = before;
         }
 
+        private void SetMainPaintTransparency(bool transparency)
+        {
+            if (mainTransparency == transparency) return;
+            mainTransparency = transparency;
+            if (transparency) inspect = 5;
+            Attempt(delegate {
+                if (MultiMeshPainting) { ReleaseMultiPreviews(); textureGeometryReady = false; }
+                RestorePreview();
+                if (enabled && previewEnabled) ApplyPreview();
+            });
+        }
+
         private void DrawPaintingTarget(UiTheme theme)
         {
             string empty=Empty2DViewMessage;
@@ -248,21 +262,13 @@ namespace ClothingFitPreview
             {
                 int content = JewelToolbar(mainTransparency ? 1 : 0, new[] {
                     new GUIContent("Paint color", PaintAcrossCheckedMeshes
-                        ? "Changes the color under your brush on checked materials. Linked overtex1 painting is available when one mesh is checked."
+                        ? "Changes the color under your brush on checked materials. Linked overtex1 painting is available when one material slot is checked."
                         : "Changes the color under your brush. Turn a red flower blue and it stays just as visible as before."),
-                    new GUIContent("Paint transparency", PaintAcrossCheckedMeshes
+                    new GUIContent("Paint transparency", (PaintAcrossCheckedMeshes
                         ? "Changes how see-through the main texture is on every checked mesh you paint across, keeping its color. Choose 50% Target opacity to make a red flower sheer. Its appearance on the clothing depends on the shader."
-                        : "Changes how see-through the main texture is. Choose 50% Target opacity to make a red flower sheer while keeping its color. Its appearance on the clothing depends on the shader.") },new[]{0,1},theme,"Paint mode");
-                bool transparency = content == 1;
-                if (transparency != mainTransparency)
-                {
-                    mainTransparency = transparency;
-                    if(transparency)inspect=5;
-                    Attempt(delegate {
-                        if(MultiMeshPainting){ReleaseMultiPreviews();textureGeometryReady=false;}
-                        RestorePreview(); if (enabled && previewEnabled) ApplyPreview();
-                    });
-                }
+                        : "Changes how see-through the main texture is. Choose 50% Target opacity to make a red flower sheer while keeping its color. Its appearance on the clothing depends on the shader.")
+                        + " To reach the inside of a garment, select Paint, then turn on Also paint the lining under Stroke behavior.") },new[]{0,1},theme,"Paint mode");
+                SetMainPaintTransparency(content == 1);
             }
             if (document == null) return;
             if (mode == 0 && !mainTransparency && !PaintAcrossCheckedMeshes)
@@ -275,7 +281,10 @@ namespace ClothingFitPreview
             // By Claude (0.43.5): the brush on the model follows the texture type shown here.
             if(PaintAcrossCheckedMeshes && document!=null && !MultiModeSupported(mode))
                 GUILayout.Label(new GUIContent(Modes[mode]+" can't be painted across meshes. Paint it here in the 2D view.",
-                    "Painting on the model across checked meshes works for Main texture (color or transparency), Alpha mask, Line mask, Detail mask, Normal map, Detail normal map and Hair gloss. Choose one of those to paint all checked meshes at once."),theme.MeshDetail);
+                    "Painting on the model across checked meshes works for Main texture (color or transparency), Alpha mask, Line mask, Detail mask, Color mask, Normal map, Detail normal map and Hair gloss. Choose one of those to paint all checked meshes at once."),theme.MeshDetail);
+            else if (PaintAcrossCheckedMeshes && document != null && mode == ClothingMaskMode)
+                GUILayout.Label(new GUIContent("Paint Color masks on the checked meshes. Shared masks receive each stroke once.",
+                    "Paint directly on each checked piece to change its material or Maker clothing mask. The checklist shows which slots have an editable mask. One Undo reverses the stroke across the affected masks."), theme.MeshDetail);
             else if(PaintAcrossCheckedMeshes && document!=null && mode==HairGlossMode)
                 GUILayout.Label(new GUIContent("Painting Hair gloss on checked materials with an assigned map.",
                     "Each supported material uses its own Hair gloss map and active layer. Checked materials without a paintable Hair gloss map are paused, and the checklist shows why."),theme.MeshDetail);
@@ -288,7 +297,7 @@ namespace ClothingFitPreview
                 GUILayout.Label(IsMaterialMaskTarget
                     ? "Source: this material’s ColorMask (Material Editor)."
                     : ClothingMaskCanPreviewOnMesh ? "Source: Maker clothing mask. 2D view shows the mask itself."
-                    : "Source: Maker clothing mask. This garment has no live recolor preview.", theme.MeshDetail);
+                    : "This Maker mask has no live garment recolor preview. Turn on View raw texture on 3D to see the mask while painting.", theme.MeshDetail);
             if(mode==0 && !mainTransparency && !PaintAcrossCheckedMeshes)
             {
                 if (!paintOvertex1) GUILayout.Label("New strokes affect Main texture only. Existing overtex1 edits are kept.", theme.MeshDetail);
@@ -313,12 +322,11 @@ namespace ClothingFitPreview
                 GUILayout.Space(6);
                 DrawViewNavigation(theme);
                 bool before=GUI.enabled;
-                GUI.enabled=before && empty==null && document!=null && !MultiMeshPainting && !ViewingOverlay;
-                if (GUILayout.Button(new GUIContent("Refresh texture",ViewingOverlay
-                    ? "Skin overlays are not reread while you edit them. Discard the edits to see the overlay on the card again."
-                    : MultiMeshPainting
-                    ? "Turn off Paint across multiple meshes to refresh the source image for this material."
-                    : "Texture Painting picks up a replacement image after your stroke ends. Click to reread the pixels if an editor changed the same image in place. Same-size images keep your layers. A different size needs a new set of edits."))) Attempt(RefreshSourceTexture);
+                // By Claude (0.50.124): also in Paint across multiple meshes; the hover text names the texture and the checked targets it reaches.
+                UpdateActionScope();
+                string refreshBlocked=RefreshBlockReason(empty==null && document!=null,ViewingOverlay,MultiMeshPainting,HasCheckedPaintFocus,MultiMeshPainting && ChangingCheckedTargetsBlocked);
+                GUI.enabled=before && refreshBlocked==null;
+                if (GUILayout.Button(new GUIContent("Refresh texture",refreshBlocked ?? RefreshScopeText(scopeName,scopeSharers,scopeOthers)))) Attempt(RefreshSourceTexture);
                 GUI.enabled=before && empty==null && document!=null;
                 DrawInspection(theme,empty);
                 GUI.enabled=before;
@@ -434,7 +442,7 @@ namespace ClothingFitPreview
         private void DrawColorMaskSwatches(UiTheme theme)
         {
             string red = RedMaskUsesFourthColor ? "Color 4" : "Color 1";
-            var labels = IsMaterialMaskTarget ? materialMaskLabels : new[] {
+            var labels = IsMaterialMaskTarget || MixedMaskSwatches ? materialMaskLabels : new[] {
                 new GUIContent("Original","Paint black to keep the original fabric color in this area. The fabric stays visible."),
                 new GUIContent(red,"Paint red to assign this area to Maker's " + red + " control."),
                 new GUIContent("Color 2","Paint green to assign this area to Maker's Color 2 control."),
@@ -578,7 +586,7 @@ namespace ClothingFitPreview
 
         private void DrawOpacitySlider(UiTheme theme,string label)
         {
-            opacity = PaintSlider(label, opacity * 100, 0, 100, "%",tool==4?"How strongly the stroke pulls existing paint along the surface. The original image is kept.":tool==5?"How strongly each brush mark blends existing paint with its neighbours. The original image is kept.":"The maximum amount of paint this stroke can apply. Lower it for a more subtle result.",theme) / 100;
+            opacity = PaintSlider(label, opacity * 100, 0, 100, "%",tool==4?"How strongly the stroke pulls existing paint along the surface. The base texture is kept.":tool==5?"How strongly each brush mark blends existing paint with its neighbours. The base texture is kept.":"The maximum amount of paint this stroke can apply. Lower it for a more subtle result.",theme) / 100;
         }
 
         private void DrawFlowSlider(UiTheme theme,string label)
@@ -590,15 +598,28 @@ namespace ClothingFitPreview
         {
             string softnessSuffix=mode==1?"% (your shader's alpha cutoff setting affects this)":"%";
             if(shortSuffix)softnessSuffix="%";
-            softness = PaintSlider(label, softness * 100, 0, 100, softnessSuffix,mode==1?"Fade the brush's edges into the surrounding mask. The material's alpha cutoff determines whether those gray mask values look like a soft fade or a hard cutout in the game.":"Fade the brush's edges into the surrounding texture. Higher values make a softer edge.",theme) / 100;
+            softness = PaintSlider(label, softness * 100, 0, 200, softnessSuffix,DragPainting?"Soften all four edges of the painted rectangle. Set to zero for a crisp edge. Higher values extend the fade toward the center.":mode==1?"Fade the brush's edges into the surrounding mask. The material's alpha cutoff determines whether those gray mask values look like a soft fade or a hard cutout in the game.":"Fade the brush's edges into the surrounding texture. Above 100%, the center also fades for a lighter touch.",theme) / 100;
         }
 
         private bool HasToolNote { get { return tool == 4 || tool == 3; } }
 
+        internal const string EyedropperToolHint = "Pick a paint color. In 3D, click a painting target for its texture color or click elsewhere for the displayed color. Choose Screen color (with lighting) to pick the displayed color everywhere in the game view. The 2D canvas always samples the texture.";
+        private static readonly GUIContent[] EyedropperSources = {
+            new GUIContent("Texture color", "On a visible painting target, pick the same color or channel value as the 2D canvas. Elsewhere in the game view, pick the displayed color."),
+            new GUIContent("Screen color (with lighting)", "Pick the displayed color anywhere in the game view, including on a painting target. Lighting and material shading are included.")
+        };
+
         private void DrawToolNote(UiTheme theme)
         {
-            if (tool == 4) GUILayout.Label("Drag to pull paint across the current layer. The original texture stays protected.", theme.MeshDetail);
-            if (tool == 3) GUILayout.Label("The pipette beside your pointer means color picking; a crossed mark means it is unavailable there. Click the game view for its displayed color, or 2D view for the texture color without scene lighting. Other plugin controls are excluded.", theme.MeshDetail);
+            if (tool == 4) GUILayout.Label("Drag to pull paint across the current layer. The base texture stays protected.", theme.MeshDetail);
+            if (tool == 3)
+            {
+                GUILayout.Label("3D color source", theme.MeshDetail);
+                eyedropperScreenColorOnly = GUILayout.Toolbar(eyedropperScreenColorOnly ? 1 : 0, EyedropperSources) == 1;
+                GUILayout.Label(eyedropperScreenColorOnly
+                    ? "Click the game view for its displayed color, or the 2D canvas for the texture color."
+                    : "Click a painting target for its texture color. Click elsewhere in the game view for the color you see there.", theme.MeshDetail);
+            }
         }
 
         private void DrawMultiCoverageOptions()
@@ -632,21 +653,18 @@ namespace ClothingFitPreview
             // By Claude (0.43.18): selected faces always limit painting; the
             // old "Paint only selected faces" checkbox is gone.
             SyncFaceRestriction();
-            if ((tool == 2 && SelectingFacesOrIslands) || restrict)
+            // By Claude (0.50.115): the buttons are the shared row of Face / UV island selection.
+            // Other methods and tools only say what is selected.
+            if (tool == 2 && SelectingFacesOrIslands)
             {
-                if (tool == 2 && SelectingFacesOrIslands)
-                    GUILayout.Label(SelectingUvIslands
-                        ? "Click a face or drag a box to select whole UV islands. Ctrl adds. Shift removes. Painting and Fill stay on the selected faces."
-                        : "Click a face, or drag a box and release to select faces. Ctrl adds; Shift removes. Painting and Fill stay on the selected faces.");
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Select all")) { BeginSelectionRecord(); if (surface != null) for (int i = 0; i < surface.Triangles.Length / 3; i++) surface.SelectedFaces.Add(i); }
-                // By Claude (0.41.16): greyed out while no faces are selected.
-                bool noneEnabled = GUI.enabled;
-                GUI.enabled = noneEnabled && surface != null && surface.SelectedFaces.Count > 0;
-                if (GUILayout.Button("Select none", theme.DangerWrappedButton) && surface != null) { BeginSelectionRecord(); surface.SelectedFaces.Clear(); }
-                GUI.enabled = noneEnabled; GUILayout.EndHorizontal();
-                GUILayout.Label((surface == null ? 0 : surface.SelectedFaces.Count) + " faces selected");
+                GUILayout.Label(SelectingUvIslands
+                    ? "Click a face or drag a box to select whole UV islands. Ctrl adds. Shift removes. Painting and Fill stay on the selected faces."
+                    : "Click a face, or drag a box and release to select faces. Ctrl adds; Shift removes. Painting and Fill stay on the selected faces.");
+                DrawSelectionActionRow(theme, true);
+                GUILayout.Label((surface == null ? 0 : surface.SelectedFaces.Count).ToString("N0") + " faces selected");
             }
+            else if (restrict)
+                GUILayout.Label(surface.SelectedFaces.Count.ToString("N0") + " faces selected: painting stays on them. Change them in Face selection; Clear all selections, at the top, removes everything.", theme.MeshDetail);
         }
 
         private void DrawFillAction(UiTheme theme)
@@ -693,8 +711,8 @@ namespace ClothingFitPreview
             Rect place;bool shortValue;
             if(UiFlow.TakeSlider(out place,out shortValue))
             {
-                GUI.Label(new Rect(place.x,place.y,place.width,19f),UiExplanations.Content(new GUIContent(label,explanation)),UiFlow.SingleLine(GUI.skin.label));
-                GUI.Label(new Rect(place.x,place.y,place.width,19f),Mathf.RoundToInt(value)+(shortValue?(suffix.StartsWith("%")?"%":""):suffix),UiFlow.ValueStyle);
+                ScaledWindowControls.Label(new Rect(place.x,place.y,place.width,19f),UiExplanations.Content(new GUIContent(label,explanation)),UiFlow.SingleLine(GUI.skin.label));
+                ScaledWindowControls.Label(new Rect(place.x,place.y,place.width,19f),Mathf.RoundToInt(value)+(shortValue?(suffix.StartsWith("%")?"%":""):suffix),UiFlow.ValueStyle);
                 Rect track=new Rect(place.x,place.y+20f,place.width,UiFlow.SliderHeight);
                 float moved=GUI.HorizontalSlider(track,value,minimum,maximum,UiFlow.SlimTrack(theme.Skin.horizontalSlider),
                     UiFlow.SlimThumb(theme.Skin.horizontalSliderThumb)); // By Claude (0.43.73): sliders no longer take the brush color
@@ -746,7 +764,13 @@ namespace ClothingFitPreview
             if (!uvReset) StopEditing();
             ReleaseInspectionControl();
             confirmationMessage = explanation; confirmationAction = confirmed;
-            GUIUtility.keyboardControl = 0; CameraInputGuard.Set(this, true);
+            TakeVisiblePromptInput();
+        }
+        private void TakeVisiblePromptInput()
+        {
+            if (!active) return;
+            GUIUtility.keyboardControl = 0;
+            CameraInputGuard.Set(this, true);
         }
         private void ClearConfirmation()
         { confirmationAction = null; confirmationMessage = null; confirmationResumeEditing = confirmationUvReset = false; confirmationChoice = 0; CameraInputGuard.Release(this); }

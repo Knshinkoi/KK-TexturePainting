@@ -120,6 +120,7 @@ namespace ClothingFitPreview
 
         private static string OtherWorkCategory(TextureProjectEntry info)
         {
+            if(info.ItemKey.StartsWith("studio-item:",StringComparison.Ordinal))return "Studio item";
             if(info.IsAccessory)return "Accessory";
             if(info.IsCharacter)
             {

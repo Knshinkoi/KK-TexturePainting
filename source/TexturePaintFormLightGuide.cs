@@ -6,13 +6,10 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private const float FormLightCardWidth = 162f, FormLightCardHeight = 166f;
-        private const int FormLightPanelCount = 7;
+        private const int FormLightPanelCount = 6;
         private bool showFormLightGuide = true;
         private float formLightGuideSeenAt = -1f;
         private readonly Rect[] formLightGuidePanels = new Rect[FormLightPanelCount];
-        private readonly float[] formLightGuideXs = new float[3 + 2 * FormLightPanelCount];
-        private readonly float[] formLightGuideYs = new float[3 + 2 * FormLightPanelCount];
-        private Rect formLightGuideCard, formLightGuideViewport;
         private static readonly Color FormLightGuideInk = new Color(1f, .82f, .38f);
         private static readonly Color FormLightGuideBehind = new Color(.86f, .66f, .41f);
         private static readonly Color FormLightGuideOutline = new Color(.052f, .065f, .093f);
@@ -34,9 +31,9 @@ namespace ClothingFitPreview
             GUILayout.BeginHorizontal();
             GUILayout.BeginVertical();
             showFormLightGuide = GUILayout.Toggle(showFormLightGuide, new GUIContent("Show 3D light guide",
-                "Show a fixed compass in the 3D view. Its gold marker shows the light source and the arrow points toward the model. A filled marker is on the camera side. A hollow marker and dashed arrow show the far side."));
+                "Show the light compass beside the main painting window. Its gold marker shows the light source and the arrow points toward the model. A filled marker is on the camera side. A hollow marker and dashed arrow show the far side."));
             GUILayout.Label(new GUIContent(FormLightCameraSide(frame.Source.z),
-                "The label describes which side of the model the light is on from the current camera angle. The Light from slider is measured around the character."), theme.MeshDetail);
+                "The label describes which side of the model the light is on from the current camera angle."), theme.MeshDetail);
             GUILayout.EndVertical();
             Rect preview = GUILayout.GetRect(96f, 64f, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
@@ -50,6 +47,20 @@ namespace ClothingFitPreview
         }
 
         // Unity may invoke the detached window after drawing the viewport overlay.
+        private bool HasBakeLightGuide
+        {
+            get { return bakeEffect == BakeTopLight || bakeEffect == BakeShading && formShading || bakeEffect == BakeGloss && GlossPlaced; }
+        }
+
+        private Vector3 BakeWorldLight(int effect)
+        {
+            if (effect == BakeShading) return FormLightDirection();
+            Transform actor = PaintRoot;
+            if (effect == BakeGloss) return actor ? actor.TransformDirection(glossLightLocal) : glossLightLocal;
+            return BakeLightDirection(actor ? actor.up : Vector3.up, actor ? actor.forward : Vector3.forward,
+                actor ? actor.right : Vector3.right, lightAround, lightHeight);
+        }
+
         private void MarkFormLightGuideVisible()
         {
             if (Event.current != null && (Event.current.type == EventType.Layout || Event.current.type == EventType.Repaint))
@@ -58,55 +69,38 @@ namespace ClothingFitPreview
 
         private void DrawFormLightGuide()
         {
-            if (!showFormLightGuide || !bakeOpen || !formShading || bakeEffect != BakeShading ||
-                !(layersFloating ? layersFloatVisible && !layersFloatMinimized : layersSection) || disposed || !character || document == null ||
+            if (!showFormLightGuide || !bakeOpen || !HasBakeLightGuide ||
+                !(layersFloating ? layersFloatVisible && !layersFloatMinimized : layersSection) || disposed || !PaintRoot || document == null ||
                 UvEditing || HasPendingConfirmation || picker.IsOpen || pickingScreenColor ||
                 Time.realtimeSinceStartup - formLightGuideSeenAt > .32f ||
                 Event.current == null || Event.current.type != EventType.Repaint) return;
 
             Camera view = Camera.main;
-            Rect pixels = view ? view.pixelRect : new Rect(0f, 0f, Screen.width, Screen.height);
-            Rect visible = Rect.MinMaxRect(Mathf.Max(8f, pixels.xMin + 8f),
-                Mathf.Max(8f, Screen.height - pixels.yMax + 8f),
-                Mathf.Min(Screen.width - 8f, pixels.xMax - 8f),
-                Mathf.Min(Screen.height - 8f, Screen.height - pixels.yMin - 8f));
-            if (visible.width <= 0 || visible.height <= 0) return;
+            Rect screen = new Rect(8f, 8f, Screen.width - 16f, Screen.height - 16f);
+            formLightGuidePanels[0] = checklistBounds;
+            formLightGuidePanels[1] = toolbarBounds;
+            formLightGuidePanels[2] = toolbarPopupBounds;
+            formLightGuidePanels[3] = floatingToolsBounds;
+            formLightGuidePanels[4] = floatingLayersBounds;
+            formLightGuidePanels[5] = ReferenceOverlay.InteractiveBounds;
 
-            SetFormLightGuidePanels();
-            if (!formLightGuideViewport.Equals(visible))
-            {
-                formLightGuideViewport = visible;
-                formLightGuideCard = new Rect();
-            }
             float scale = Mathf.Clamp(Screen.height / 1080f, .85f, 1.6f);
-            if (!FormLightGuideMath.Fits(formLightGuideCard, visible, formLightGuidePanels))
+            for (int step = 0; step < 3; step++)
             {
-                for (int step = 0; step < 3; step++)
+                float size = scale * (1f - step * .15f);
+                Rect card;
+                if (FormLightGuideMath.TryDock(screen, inputWindow, formLightGuidePanels,
+                    FormLightCardWidth * size, FormLightCardHeight * size, 4f * scale, out card))
                 {
-                    float size = scale * (1f - step * .15f);
-                    if (FormLightGuideMath.TryPlace(visible, formLightGuidePanels, FormLightCardWidth * size,
-                        FormLightCardHeight * size, 8f * size, formLightGuideXs, formLightGuideYs, out formLightGuideCard)) break;
+                    DrawFormLightCard(card, FormLightGuideFrame(view));
+                    break;
                 }
-                if (formLightGuideCard.width <= 0) return;
             }
-
-            DrawFormLightCard(formLightGuideCard, FormLightGuideFrame(view));
-        }
-
-        private void SetFormLightGuidePanels()
-        {
-            formLightGuidePanels[0] = inputWindow;
-            formLightGuidePanels[1] = checklistBounds;
-            formLightGuidePanels[2] = toolbarBounds;
-            formLightGuidePanels[3] = toolbarPopupBounds;
-            formLightGuidePanels[4] = floatingToolsBounds;
-            formLightGuidePanels[5] = floatingLayersBounds;
-            formLightGuidePanels[6] = ReferenceOverlay.InteractiveBounds;
         }
 
         private LightGuideFrame FormLightGuideFrame(Camera view)
         {
-            Transform actor = character ? character.transform : null;
+            Transform actor = PaintRoot;
             Vector3 actorRight = actor ? actor.right : Vector3.right;
             Vector3 actorUp = actor ? actor.up : Vector3.up;
             Vector3 actorForward = actor ? actor.forward : Vector3.forward;
@@ -115,7 +109,7 @@ namespace ClothingFitPreview
             Vector3 forward = view ? view.transform.forward : -actorForward;
             return new LightGuideFrame
             {
-                Source = FormLightGuideMath.Project(FormLightDirection(), right, up, forward),
+                Source = FormLightGuideMath.Project(BakeWorldLight(bakeEffect), right, up, forward),
                 CharacterRight = FormLightGuideMath.Project(actorRight, right, up, forward),
                 CharacterUp = FormLightGuideMath.Project(actorUp, right, up, forward),
                 CharacterForward = FormLightGuideMath.Project(actorForward, right, up, forward)
@@ -150,7 +144,7 @@ namespace ClothingFitPreview
                 GUI.DrawTexture(new Rect(box.x + 1f, box.y + 1f, box.width - 2f, box.height - 2f), Texture2D.whiteTexture);
             }
             finally { GUI.color = before; }
-            GUI.Label(new Rect(box.x, box.y + 3f * scale, box.width, 22f * scale), "Form light", formLightGuideTitle);
+            GUI.Label(new Rect(box.x, box.y + 3f * scale, box.width, 22f * scale), bakeEffect == BakeGloss ? "Gloss light" : bakeEffect == BakeTopLight ? "Top light" : "Form light", formLightGuideTitle);
             Vector2 center = new Vector2(box.center.x, box.y + 80f * scale);
             DrawFormLightSphere(center, frame, 52f * scale, scale, false);
             GUI.Label(new Rect(box.x, box.y + 137f * scale, box.width, 22f * scale),

@@ -29,8 +29,8 @@ namespace ClothingFitPreview
         internal TexturePaintLayer TransformLayer;
         internal Dictionary<int, byte[]> TransformTiles;
         internal int SourceX, SourceY;
-        internal int Width { get { return Image.width; } }
-        internal int Height { get { return Image.height; } }
+        internal int Width, Height;
+        internal bool NormalImage;
         internal Vector2 HalfSize { get { return new Vector2(Width * ScaleX * .5f, Height * ScaleY * .5f); } }
         internal Vector2 ToTexture(Vector2 local)
         {
@@ -51,6 +51,47 @@ namespace ClothingFitPreview
             if (FlipY) y = -y;
             return new Vector2(x * invX + Width * .5f - .5f, y * invY + Height * .5f - .5f);
         }
+        internal void DestinationBounds(int w, int h, out int x0, out int y0, out int x1, out int y1)
+        {
+            x0 = y0 = 0; x1 = w; y1 = h;
+            if (!Tile)
+            {
+                float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
+                Vector2 half = HalfSize;
+                foreach (var corner in new[] { new Vector2(-half.x, -half.y), new Vector2(half.x, -half.y), new Vector2(half.x, half.y), new Vector2(-half.x, half.y) })
+                {
+                    Vector2 t = ToTexture(corner);
+                    minX = Mathf.Min(minX, t.x); maxX = Mathf.Max(maxX, t.x); minY = Mathf.Min(minY, t.y); maxY = Mathf.Max(maxY, t.y);
+                }
+                x0 = Mathf.Clamp(Mathf.FloorToInt(minX) - 1, 0, w); x1 = Mathf.Clamp(Mathf.CeilToInt(maxX) + 1, 0, w);
+                y0 = Mathf.Clamp(Mathf.FloorToInt(minY) - 1, 0, h); y1 = Mathf.Clamp(Mathf.CeilToInt(maxY) + 1, 0, h);
+            }
+        }
+
+        // Bilinear sampling with independent coverage keeps hidden RGB out of soft edges.
+        internal bool Sample(float u, float v, out float red, out float green, out float blue, out float alpha)
+        {
+            int iw = Width, ih = Height;
+            int ux = Mathf.FloorToInt(u), vy = Mathf.FloorToInt(v);
+            float fx = u - ux, fy = v - vy;
+            float ar = 0, ag = 0, ab = 0, aa = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                int sx = ux + (k & 1), sy = vy + (k >> 1);
+                float weight = ((k & 1) != 0 ? fx : 1 - fx) * ((k >> 1) != 0 ? fy : 1 - fy);
+                if (weight <= 0) continue;
+                if (Tile) { sx %= iw; if (sx < 0) sx += iw; sy %= ih; if (sy < 0) sy += ih; }
+                else if (sx < 0 || sy < 0 || sx >= iw || sy >= ih) continue;
+                Color32 c = Pixels[sy * iw + sx];
+                float a = c.a * weight;
+                ar += c.r * a; ag += c.g * a; ab += c.b * a; aa += a;
+            }
+            if (aa < .5f) { red = green = blue = alpha = 0; return false; }
+            alpha = aa / 255f;
+            red = ar / aa; green = ag / aa; blue = ab / aa;
+            return true;
+        }
+
         internal void Dispose()
         {
             if (Image) UnityEngine.Object.Destroy(Image);
@@ -75,6 +116,11 @@ namespace ClothingFitPreview
         // window layout never changes in the middle of an event.
         private const int RequestPlace = 1, RequestCancel = 2, RequestImport = 3, RequestTransform = 4;
         private int placementRequest;
+        private int normalImportRendererId, normalImportSlot;
+        private bool AtNormalImportTarget
+        {
+            get { return IsNormalTarget && target && target.GetInstanceID() == normalImportRendererId && slot == normalImportSlot; }
+        }
 
         private sealed class NumberBox { internal string Text = ""; internal float Shown = float.NaN; }
         private readonly NumberBox placeX = new NumberBox(), placeY = new NumberBox(), placeW = new NumberBox(), placeH = new NumberBox(), placeAngle = new NumberBox();
@@ -93,18 +139,18 @@ namespace ClothingFitPreview
 
         private bool CanImportImage
         {
-            get { return !IsNormalTarget && document != null && enabled && CanEditTarget && !PaintAcrossCheckedMeshes && !UvEditing && !makerFraming && !Busy && !gesture && !finishStroke && placement == null && !document.InStroke; }
+            get { return normalBrushImport == null && document != null && enabled && CanEditTarget && CheckedMeshesAllowPlacement && !UvEditing && !makerFraming && !Busy && !gesture && !finishStroke && placement == null && !document.InStroke; }
         }
 
         private string ImportImageHint
         {
             get
             {
-                if (IsNormalTarget) return "Ordinary color images cannot be placed into normal data. Use an image brush with Raise or Recess to create relief from its shape or shading.";
-                if (PaintAcrossCheckedMeshes) return "Images are placed on one texture at a time. Turn off painting several meshes at once to import an image.";
+                string block = SharedPlacementBlock; if (block != null) return block; // By Claude (0.50.111, 0.50.126)
                 if (UvEditing) return "Finish UV editing to import an image.";
                 if (document != null && document.Layers.Count >= TexturePaintDocument.MaxLayers) return "This texture already has 16 layers. Delete or combine layers to import an image.";
-                return "Choose a PNG or JPG up to 8192 × 8192 pixels. Large images need enough free painting memory to open. Move, scale, rotate or tile the preview, then press Place to add it as a layer.";
+                if (IsNormalTarget) return "Choose a normal-map or grayscale height PNG, check its detected format and green direction, then place it on a new layer." + PlacementScopeNote(false);
+                return "Choose a PNG or JPG up to 8192 × 8192 pixels. Large images need enough free painting memory to open. Move, scale, rotate or tile the preview, then press Place to add it as a layer." + PlacementScopeNote(false);
             }
         }
 
@@ -115,13 +161,21 @@ namespace ClothingFitPreview
             if (!CanImportImage) return;
             if (document.Layers.Count >= TexturePaintDocument.MaxLayers) throw new InvalidOperationException("Each texture supports up to 16 painting layers.");
             string folder = !string.IsNullOrEmpty(lastImageFolder) && Directory.Exists(lastImageFolder) ? lastImageFolder : Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+            if (IsNormalTarget)
+            {
+                normalImportRendererId = target.GetInstanceID();
+                normalImportSlot = slot;
+                string normalPath = TexturePaintFileDialog.Choose(false, folder, "", "PNG images\0*.png\0\0", "png");
+                if (!string.IsNullOrEmpty(normalPath)) { lastImageFolder = Path.GetDirectoryName(normalPath); BeginNormalImageImport(normalPath, document); }
+                return;
+            }
             string path = TexturePaintFileDialog.Choose(false, folder, "", "Images (PNG, JPG)\0*.png;*.jpg;*.jpeg\0\0", "png");
             if (string.IsNullOrEmpty(path)) return;
             lastImageFolder = Path.GetDirectoryName(path);
             bool singleChannel = SingleChannelBits(ChannelBits);
             int width, height;
             byte[] encoded = ReadPlacementImage(path, singleChannel, out width, out height);
-            var next = new ImagePlacement { Document = document };
+            var next = new ImagePlacement { Document = document, Width = width, Height = height };
             try
             {
                 var image = next.Image = new Texture2D(2, 2, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave };
@@ -137,12 +191,17 @@ namespace ClothingFitPreview
                 if (singleChannel) next.Gray = GrayCopy(next.Pixels, width, height);
             }
             catch { next.Dispose(); throw; }
+            StartImagePlacement(next);
+        }
+
+        private void StartImagePlacement(ImagePlacement next)
+        {
             placement = next; placementPreview = true; placementStatus = ""; placementDrag = 0; scrollToPlacement = true;
             placementKey = ""; placementOverlayDirty = true; showInspect = true;
             placementInSelection = false; placementMask = null; placementMaskKey = null; nextReferenceRefresh = 0;
             RenderPlacement();
             if (previewEnabled) ApplyPreview();
-            Message("Placing " + next.Name + " (" + width + " × " + height + "). Adjust it in 2D view, then press Place or Cancel.");
+            Message("Placing " + next.Name + " (" + next.Width + " × " + next.Height + "). Adjust it in 2D view, then press Place or Cancel.");
         }
 
         private byte[] ReadPlacementImage(string path, bool singleChannel, out int width, out int height)
@@ -174,6 +233,7 @@ namespace ClothingFitPreview
             if (ended.TransformLayer != null && ended.Document != null) ended.Document.ShowAfterTransform(); // By Claude (0.43.15)
             if (placementControl != 0 && GUIUtility.hotControl == placementControl) GUIUtility.hotControl = 0;
             placementControl = 0;
+            ResetNormalPlacement();
             ended.Dispose();
             foreach (var edit in overlayEdits.Values) if (edit.Document == ended.Document) edit.Revision = -1;
             if (document == ended.Document && previewEnabled) ApplyPreview();
@@ -199,11 +259,13 @@ namespace ClothingFitPreview
             placementRt = null;
             if (placementMaskTexture) UnityEngine.Object.Destroy(placementMaskTexture);
             placementMaskTexture = null; placementMask = null; placementMaskKey = null;
-            placementMaskUvs = null; placementMaskTriangles = null;
+            placementMaskUvs = null; placementMaskTriangles = null; placementGeometryKey = null;
         }
 
         private void DisposeImagePlacement()
         {
+            CancelNormalBrushImport();
+            ResetNormalPlacement();
             if (placement != null) { placement.Dispose(); placement = null; }
             ReleasePlacementTextures();
             if (placementBlend) UnityEngine.Object.Destroy(placementBlend);
@@ -218,15 +280,24 @@ namespace ClothingFitPreview
         private void TickImagePlacement()
         {
             int request = placementRequest; placementRequest = 0;
-            if (request == RequestImport) Attempt(BeginImagePlacement);
-            else if (request == RequestTransform) Attempt(BeginLayerTransform); // By Claude (0.43.15)
-            else if (request == RequestPlace) Attempt(PlaceImage);
-            else if (request == RequestCancel) CancelImagePlacement(null);
-            if (placement == null) return;
-            if (placement.Document != document || !enabled || !active || !CanEditTarget || UvEditing || PaintAcrossCheckedMeshes)
+            if (placement == null && request == 0 && (normalBrushImport == null || normalBrushImport.LayerTarget == null)) return;
+            bool canPlace = enabled && active && InProjectWork && !uniformHeld && CanEditTarget && !makerFraming && !UvEditing && CheckedMeshesAllowPlacement; // By Claude (0.50.111, 0.50.126)
+            if (normalBrushImport != null && normalBrushImport.LayerTarget != null)
+            {
+                if (!canPlace || document != normalBrushImport.LayerTarget || !AtNormalImportTarget)
+                    CancelNormalBrushImport();
+                else if (normalBrushImport.Done) Attempt(FinishNormalBrushConversion);
+            }
+            if (placement != null && (!canPlace || placement.Document != document || (placement.NormalImage && !AtNormalImportTarget)))
             { CancelImagePlacement(TransformingLayer ? "The transform was cancelled because the texture or editing mode changed. The layer was not changed." : "The image was not placed because the texture or editing mode changed. The texture is unchanged."); return; }
+            if (!canPlace) return;
+            if (request == RequestImport) Attempt(BeginImagePlacement);
+            else if (request == RequestTransform) Attempt(BeginLayerTransform);
+            else if (request == RequestCancel) { CancelImagePlacement(null); return; }
+            if (placement == null) return;
             if (!TransformStillValid())
             { CancelImagePlacement("The transform was cancelled because the layers changed. The layer was not changed."); return; }
+            if (request == RequestPlace) { Attempt(PlaceImage); return; }
             if (placement.Tile && TooManyTiles(placement, document.Width, document.Height))
             { placement.Tile = false; placementStatus = "Tiling was turned off because the image became too small to tile."; }
             RenderPlacement();
@@ -244,6 +315,7 @@ namespace ClothingFitPreview
         private void RenderPlacement()
         {
             if (!Placing) return;
+            if (placement.NormalImage) { RenderNormalPlacement(); return; }
             Texture source = PlacementBase();
             if (!source) return;
             int w = document.Width, h = document.Height;
@@ -303,7 +375,11 @@ namespace ClothingFitPreview
             }
             finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
             string key = (masked ? placementMaskKey : "-") + "|" + p.Center.x + "|" + p.Center.y + "|" + p.ScaleX + "|" + p.ScaleY + "|" + p.Angle + "|" + p.Tile + "|" + p.FlipX + "|" + p.FlipY + "|" + document.GpuRevision + "|" + placementPreview;
-            if (key != placementKey) { placementKey = key; placementOverlayDirty = true; }
+            if (key != placementKey)
+            {
+                placementKey = key; placementOverlayDirty = true;
+                if (mode == ClothingMaskMode) DirtyClothingMaskPreview();
+            }
         }
 
         // Copies of the image needed to cover the texture when tiling.
@@ -418,7 +494,15 @@ namespace ClothingFitPreview
             if (document.HasDirty) document.RecomposeDirty();
             if (placementInSelection && !PlacementFacesActive && !PlacementColorsActive) throw new InvalidOperationException("The selection is empty. Select faces, brush an area or select colors, or turn off Only inside the selection.");
             bool masked = UpdatePlacementMask(true);
-            var tiles = RasterizePlacement(p, document, ChannelBits, masked ? placementMask : null);
+            Dictionary<int,byte[]> tiles;
+            if (p.NormalImage)
+            {
+                RenderNormalPlacement();
+                if (normalPreviewTiles == null || normalPreviewRows != null)
+                    throw new InvalidOperationException("The normal preview is updating. Place the layer when it is ready.");
+                tiles = normalPreviewTiles;
+            }
+            else tiles = RasterizePlacement(p, document, ChannelBits, masked ? placementMask : null);
             if (tiles.Count == 0 && p.CropToMeshUvs) throw new InvalidOperationException("No image pixels fall inside the mesh UVs and the current placement options. Move the image or change the crop.");
             if (tiles.Count == 0) throw new InvalidOperationException(masked ? "The image does not cover any selected part of the texture. Move it over the selection first." : "The image does not cover any part of the texture. Move it onto the texture first.");
             EnsureWorkspaceGrowth((long)tiles.Count * TexturePaintDocument.TileBytes);
@@ -430,25 +514,20 @@ namespace ClothingFitPreview
 
         private static Dictionary<int, byte[]> RasterizePlacement(ImagePlacement p, TexturePaintDocument doc, int bits, byte[] mask)
         {
-            int w = doc.Width, h = doc.Height, iw = p.Width, ih = p.Height;
-            int columns = (w + TexturePaintDocument.TileSize - 1) / TexturePaintDocument.TileSize;
             var tiles = new Dictionary<int, byte[]>();
-            int x0 = 0, y0 = 0, x1 = w, y1 = h;
-            if (!p.Tile)
-            {
-                float minX = float.MaxValue, maxX = float.MinValue, minY = float.MaxValue, maxY = float.MinValue;
-                Vector2 half = p.HalfSize;
-                foreach (var corner in new[] { new Vector2(-half.x, -half.y), new Vector2(half.x, -half.y), new Vector2(half.x, half.y), new Vector2(-half.x, half.y) })
-                {
-                    Vector2 t = p.ToTexture(corner);
-                    minX = Mathf.Min(minX, t.x); maxX = Mathf.Max(maxX, t.x); minY = Mathf.Min(minY, t.y); maxY = Mathf.Max(maxY, t.y);
-                }
-                x0 = Mathf.Clamp(Mathf.FloorToInt(minX) - 1, 0, w); x1 = Mathf.Clamp(Mathf.CeilToInt(maxX) + 1, 0, w);
-                y0 = Mathf.Clamp(Mathf.FloorToInt(minY) - 1, 0, h); y1 = Mathf.Clamp(Mathf.CeilToInt(maxY) + 1, 0, h);
-            }
+            foreach (int row in RasterizeImageRows(p, doc, bits, mask, tiles, null, false, null)) { }
+            return tiles;
+        }
+
+        private static IEnumerable<int> RasterizeImageRows(ImagePlacement p, TexturePaintDocument doc, int bits,
+            byte[] mask, Dictionary<int,byte[]> tiles, byte[] preview, bool linear, Action reserveTile)
+        {
+            int w = doc.Width, h = doc.Height;
+            int columns = (w + TexturePaintDocument.TileSize - 1) / TexturePaintDocument.TileSize;
+            int x0, y0, x1, y1;
+            p.DestinationBounds(w, h, out x0, out y0, out x1, out y1);
             float r = p.Angle * Mathf.Deg2Rad, cos = Mathf.Cos(r), sin = Mathf.Sin(r);
             float invX = 1f / Mathf.Max(1e-6f, p.ScaleX), invY = 1f / Mathf.Max(1e-6f, p.ScaleY);
-            Color32[] src = p.Pixels;
             byte[] composite = doc.Composite;
             bool single = SingleChannelBits(bits);
             bool overAlpha = (bits & 8) != 0 && !single;
@@ -458,29 +537,25 @@ namespace ClothingFitPreview
                 {
                     if (mask != null && mask[y * w + x] == 0) continue;
                     Vector2 uv = p.ImageCoordinate(x + .5f - p.Center.x, y + .5f - p.Center.y, cos, sin, invX, invY);
-                    float u = uv.x, v = uv.y;
-                    int ux = Mathf.FloorToInt(u), vy = Mathf.FloorToInt(v);
-                    float fx = u - ux, fy = v - vy;
-                    float ar = 0, ag = 0, ab = 0, aa = 0;
-                    for (int k = 0; k < 4; k++)
-                    {
-                        int sx = ux + (k & 1), sy = vy + (k >> 1);
-                        float weight = ((k & 1) != 0 ? fx : 1 - fx) * ((k >> 1) != 0 ? fy : 1 - fy);
-                        if (weight <= 0) continue;
-                        if (p.Tile) { sx %= iw; if (sx < 0) sx += iw; sy %= ih; if (sy < 0) sy += ih; }
-                        else if (sx < 0 || sy < 0 || sx >= iw || sy >= ih) continue;
-                        Color32 c = src[sy * iw + sx];
-                        float a = c.a * weight;
-                        ar += c.r * a; ag += c.g * a; ab += c.b * a; aa += a;
-                    }
-                    if (aa < .5f) continue;
-                    float alpha = aa / 255f;
-                    float red = ar / aa, green = ag / aa, blue = ab / aa;
+                    float alpha, red, green, blue;
+                    if (!p.Sample(uv.x, uv.y, out red, out green, out blue, out alpha)) continue;
                     int key = (y / TexturePaintDocument.TileSize) * columns + x / TexturePaintDocument.TileSize;
                     byte[] tile;
-                    if (!tiles.TryGetValue(key, out tile)) { tile = new byte[TexturePaintDocument.TileBytes]; tiles.Add(key, tile); }
+                    if (!tiles.TryGetValue(key, out tile)) { if (reserveTile != null) reserveTile(); tile = new byte[TexturePaintDocument.TileBytes]; tiles.Add(key, tile); }
                     int at = ((y % TexturePaintDocument.TileSize) * TexturePaintDocument.TileSize + x % TexturePaintDocument.TileSize) * 8;
                     byte coverage = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255), 0, 255);
+                    if (p.NormalImage)
+                    {
+                        if (mask != null) coverage = (byte)((coverage * mask[y * w + x] + 127) / 255);
+                        NormalLayerImage.Store(tile, at, red, green, coverage, cos, sin, p.FlipX, p.FlipY, linear);
+                        if (preview != null)
+                        {
+                            int k = (y * w + x) * 4;
+                            preview[k + 1] = (byte)((tile[at + 1] * coverage + preview[k + 1] * (255 - coverage) + 127) / 255);
+                            preview[k + 3] = (byte)((tile[at + 3] * coverage + preview[k + 3] * (255 - coverage) + 127) / 255);
+                        }
+                        continue;
+                    }
                     if (single)
                     {
                         int channel = bits == 1 ? 0 : bits == 2 ? 1 : bits == 4 ? 2 : 3;
@@ -505,6 +580,7 @@ namespace ClothingFitPreview
                     if ((bits & 2) != 0) tile[at + 5] = colorCoverage;
                     if ((bits & 4) != 0) tile[at + 6] = colorCoverage;
                 }
+                if (p.NormalImage) yield return y;
             }
             // A tile can end up empty when only rounded-away pixels touched it.
             var empty = new List<int>();
@@ -515,7 +591,6 @@ namespace ClothingFitPreview
                 if (!any) empty.Add(pair.Key);
             }
             foreach (int key in empty) tiles.Remove(key);
-            return tiles;
         }
 
         // ---- 2D view: dragging, handles and keys ----
@@ -674,35 +749,55 @@ namespace ClothingFitPreview
 
         // ---- Controls (shown above 2D view while placing) ----
 
+        // By Claude (0.50.141): two columns. The left card shapes the image (position, size, angle and
+        // flips); the right column holds what changes the result and what only changes the view.
+        // Place (or Apply), Reset and Cancel run across the bottom. Same controls and hover texts as before.
+        // 0.50.142: a large maximum lets the columns fill the panel (a minimum alone also capped them).
+        private static readonly GUILayoutOption[] PlacementShapeColumn = { GUILayout.MinWidth(250), GUILayout.MaxWidth(10000), GUILayout.ExpandWidth(true) };
+        private static readonly GUILayoutOption[] PlacementOptionsColumn = { GUILayout.MinWidth(200), GUILayout.MaxWidth(10000), GUILayout.ExpandWidth(true) };
+        private static readonly GUILayoutOption[] PlacementAxis = { GUILayout.Width(18), GUILayout.ExpandHeight(true) };
+
         private void DrawImagePlacement(UiTheme theme)
         {
             if (!Placing) return;
             HandlePlacementKeys(Event.current);
             var p = placement;
+            theme.PrepareCardStyles();
+            theme.PrepareBakeStyles();
             GUILayout.BeginVertical(theme.MeshPanel);
             bool transforming = p.TransformLayer != null;
-            GUILayout.Label((transforming ? "Transform layer · " : "Place image · ") + p.Name + "  (" + p.Width + " × " + p.Height + ")", theme.Heading);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(transforming ? "Transform layer" : "Place image", theme.Heading, GUILayout.ExpandWidth(false));
+            GUILayout.Label(p.Name + " · " + p.Width + " × " + p.Height + " px", theme.CardNote);
+            GUILayout.EndHorizontal();
             if (scrollToPlacement && Event.current.type == EventType.Repaint) { GUI.ScrollTo(GUILayoutUtility.GetLastRect()); scrollToPlacement = false; }
-            GUILayout.Label(new GUIContent("Drag in 2D view to move. Drag a corner to resize (Shift keeps proportions) and the round handle to rotate (Shift snaps to 15°). Nothing changes until you press " + (transforming ? "Apply." : "Place."),
-                "The pointer icon shows what dragging will do: four-way arrows move, diagonal arrows resize, and the curved arrow rotates. Once you start dragging, the icon follows that operation until you release."), theme.MeshDetail);
 
+            GUILayout.BeginHorizontal(GUILayout.ExpandWidth(true));
+            // ---- Left: shape the image ----
+            GUILayout.BeginVertical(theme.UvCard, PlacementShapeColumn);
+            GUILayout.Label(new GUIContent("Position", "Center of the image on the texture, in texture pixels from the bottom-left corner."), theme.CardHeading);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(new GUIContent("Position", "Center of the image on the texture, in texture pixels from the bottom-left corner."), GUILayout.Width(62));
-            GUILayout.Label("X", GUILayout.Width(12));
+            GUILayout.Label("X", theme.CardAxis, PlacementAxis);
             p.Center.x = NumberField(placeX, p.Center.x, "F0", 62);
-            GUILayout.Label("Y", GUILayout.Width(12));
+            GUILayout.Label("Y", theme.CardAxis, PlacementAxis);
             p.Center.y = NumberField(placeY, p.Center.y, "F0", 62);
-            if (GUILayout.Button(new GUIContent("Center", "Move the image to the middle of the texture."), GUILayout.Width(70)))
+            GUILayout.Label("px", theme.CardAxis, PlacementAxis);
+            if (GUILayout.Button(new GUIContent("Center", theme.CardCenterIcon, "Move the image to the middle of the texture."), theme.CardButton, GUILayout.Width(92)))
                 p.Center = new Vector2(document.Width * .5f, document.Height * .5f);
+            GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
+            GUILayout.Label(new GUIContent("Size %", "Width and height as a percentage of the image's own pixel size."), theme.CardHeading);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(new GUIContent("Size %", "Width and height as a percentage of the image's own pixel size."), GUILayout.Width(62));
-            GUILayout.Label("W", GUILayout.Width(12));
+            GUILayout.Label("W", theme.CardAxis, PlacementAxis);
             p.ScaleX = ClampScale(NumberField(placeW, p.ScaleX * 100, "F1", 62) / 100f);
-            GUILayout.Label("H", GUILayout.Width(12));
+            GUILayout.Label("H", theme.CardAxis, PlacementAxis);
             p.ScaleY = ClampScale(NumberField(placeH, p.ScaleY * 100, "F1", 62) / 100f);
+            GUILayout.Label("%", theme.CardAxis, PlacementAxis);
+            GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("Both", "Drag to make the image larger or smaller while keeping its proportions, from 1% to 10,000% of its own pixel size."), theme.CardAxis, GUILayout.Width(40), GUILayout.ExpandHeight(true));
             float uniform = Mathf.Sqrt(p.ScaleX * p.ScaleY);
             float slider = GUILayout.HorizontalSlider(Mathf.Log10(uniform), -2f, 2f);
             if (Mathf.Abs(slider - Mathf.Log10(uniform)) > 1e-4f)
@@ -710,59 +805,83 @@ namespace ClothingFitPreview
                 float factor = Mathf.Pow(10, slider) / uniform;
                 p.ScaleX = ClampScale(p.ScaleX * factor); p.ScaleY = ClampScale(p.ScaleY * factor);
             }
+            GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(new GUIContent("Original size", "Show the image at its own pixel size (100%), without changing its position or angle.")))
+            if (GUILayout.Button(new GUIContent("Original size", "Show the image at its own pixel size (100%), without changing its position or angle."), theme.CardButton))
                 p.ScaleX = p.ScaleY = 1;
-            if (GUILayout.Button(new GUIContent("Fit texture", "Make the image as large as possible inside the texture, keeping its proportions, centered and straight.")))
+            if (GUILayout.Button(new GUIContent("Fit texture", "Make the image as large as possible inside the texture, keeping its proportions, centered and straight."), theme.CardButton))
             {
                 float fit = Mathf.Min((float)document.Width / p.Width, (float)document.Height / p.Height);
                 p.ScaleX = p.ScaleY = ClampScale(fit); p.Angle = 0; p.Center = new Vector2(document.Width * .5f, document.Height * .5f);
             }
-            if (GUILayout.Button(new GUIContent("Stretch to texture", "Cover the whole texture exactly, even if the image's proportions change. Useful for images made from a UV template.")))
+            if (GUILayout.Button(new GUIContent("Stretch to texture", "Cover the whole texture exactly, even if the image's proportions change. Useful for images made from a UV template."), theme.CardButton))
             {
                 p.ScaleX = ClampScale((float)document.Width / p.Width); p.ScaleY = ClampScale((float)document.Height / p.Height);
                 p.Angle = 0; p.Center = new Vector2(document.Width * .5f, document.Height * .5f);
             }
             GUILayout.EndHorizontal();
 
+            GUILayout.Label(new GUIContent("Angle °", "Rotation of the image, counterclockwise."), theme.CardHeading);
             GUILayout.BeginHorizontal();
-            GUILayout.Label(new GUIContent("Angle °", "Rotation of the image, counterclockwise."), GUILayout.Width(62));
             float angle = GUILayout.HorizontalSlider(p.Angle, -180f, 180f);
             if (angle != p.Angle) p.Angle = NormalizeAngle(angle);
             p.Angle = NormalizeAngle(NumberField(placeAngle, p.Angle, "F1", 62));
-            if (GUILayout.Button(new GUIContent("0°", "Straighten the image."), GUILayout.Width(36))) p.Angle = 0;
+            if (GUILayout.Button(new GUIContent("0°", "Straighten the image."), theme.CardButton, GUILayout.Width(44))) p.Angle = 0;
             GUILayout.EndHorizontal();
 
             // By Claude (0.50.67): mirror the moving image around its own center, then line it up by eye.
-            theme.PrepareBakeStyles();
             string what = transforming ? "layer's paint" : "image";
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(new GUIContent("Flip ↔", "Mirror the " + what + " left to right around its own center. Size, angle and position still apply, so you can then move it into place by eye. Click again to undo the flip."),
-                p.FlipX ? theme.BakeSettingOn : GUI.skin.button)) p.FlipX = !p.FlipX;
+                p.FlipX ? theme.CardOn : theme.CardButton)) p.FlipX = !p.FlipX;
             if (GUILayout.Button(new GUIContent("Flip ↕", "Mirror the " + what + " top to bottom around its own center. Size, angle and position still apply. Click again to undo the flip."),
-                p.FlipY ? theme.BakeSettingOn : GUI.skin.button)) p.FlipY = !p.FlipY;
+                p.FlipY ? theme.CardOn : theme.CardButton)) p.FlipY = !p.FlipY;
             bool flipped = p.FlipX || p.FlipY, flipsEnabled = GUI.enabled;
             GUI.enabled = flipsEnabled && flipped;
-            if (GUILayout.Button(new GUIContent("Reset flips", flipped ? "Turn both flips off. Position, size and angle stay as they are." : "Nothing is flipped."))) p.FlipX = p.FlipY = false;
+            if (GUILayout.Button(new GUIContent("Reset flips", flipped ? "Turn both flips off. Position, size and angle stay as they are." : "Nothing is flipped."), theme.CardButton)) p.FlipX = p.FlipY = false;
             GUI.enabled = flipsEnabled;
             GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
 
-            GUILayout.BeginHorizontal();
-            const string seeThroughHint = "Fade the moving image in 2D view so you can see what is under it while you line it up. This only changes the 2D view: the model and the result are not faded.";
-            GUILayout.Label(new GUIContent("See-through", seeThroughHint), GUILayout.Width(84));
-            float fade = GUILayout.HorizontalSlider(placementSeeThrough * 100f, 0f, 90f);
-            if (Mathf.Abs(fade - placementSeeThrough * 100f) > .01f) placementSeeThrough = Mathf.Clamp(fade, 0f, 90f) / 100f;
-            placementSeeThrough = Mathf.Clamp(NumberField(placeSeeThrough, placementSeeThrough * 100f, "F0", 62), 0f, 90f) / 100f;
-            if (GUILayout.Button(new GUIContent("0%", "Show the moving image fully again."), GUILayout.Width(36))) placementSeeThrough = 0;
-            GUILayout.EndHorizontal();
-
-            GUILayout.BeginHorizontal();
+            // ---- Right: what it does, and how you see it ----
+            GUILayout.BeginVertical(PlacementOptionsColumn);
+            GUILayout.BeginVertical(theme.UvCard);
+            GUILayout.Label(new GUIContent("Result", transforming ? "These options change what Apply does to the layer." : "These options change what is placed on the texture."), theme.CardHeading);
             bool tile = GUILayout.Toggle(p.Tile, new GUIContent("Tile across the texture", "Repeat the image in every direction to cover the whole texture, like a fabric pattern. Position, size and angle still apply."));
             if (tile != p.Tile)
             {
                 if (tile && TooManyTiles(p, document.Width, document.Height)) placementStatus = "The image is too small to tile. Make it larger first.";
                 else { p.Tile = tile; placementStatus = ""; }
             }
+            bool selectionReady = PlacementFacesActive || PlacementColorsActive;
+            bool enabledBefore = GUI.enabled;
+            GUI.enabled = enabledBefore && (HasPlacementUvs || p.CropToMeshUvs);
+            bool crop = GUILayout.Toggle(p.CropToMeshUvs, new GUIContent("Crop to mesh UVs", HasPlacementUvs
+                ? "Keep only pixels inside this mesh's UV islands for the active material. The preview shows the crop. Apply or Place commits it, and Undo restores the previous state."
+                : "Choose a mesh and material with usable UVs to crop the layer."));
+            if (crop != p.CropToMeshUvs) { p.CropToMeshUvs = crop; placementMaskKey = null; placementOverlayDirty = true; }
+            GUI.enabled = enabledBefore && (selectionReady || placementInSelection);
+            GUIContent selectionOption = transforming
+                ? new GUIContent("Crop to selection", selectionReady
+                    ? "Keep only the transformed pixels inside the current selection. Moving or tiling the layer leaves the selection in place. Apply trims this layer and Undo restores it."
+                    : "Select faces, brush an area or select colors to crop this layer.")
+                : new GUIContent("Only inside the selection", selectionReady
+                    ? "Show and place the image only on the current selection: the selected faces and/or the area from Brush selection or Select by color. When both exist, only their overlap is used. Parts outside it are left unchanged."
+                    : "Select faces, brush an area or select colors first. The image is then shown and placed only inside that selection.");
+            bool inside = GUILayout.Toggle(placementInSelection, selectionOption);
+            GUI.enabled = enabledBefore;
+            if (inside != placementInSelection) { placementInSelection = inside; placementMaskKey = null; placementOverlayDirty = true; }
+            if (placementInSelection && !selectionReady) GUILayout.Label(transforming
+                ? "Make a selection or turn off Crop to selection to apply the transform."
+                : "The selection is empty, so nothing would be placed. Select faces, brush an area or select colors, or turn this off.", theme.MeshDetail);
+            else if (placementInSelection) GUILayout.Label(transforming
+                ? "Apply removes everything on this layer outside the selection. Undo restores it."
+                : "With the Select tool (S) you can keep adding or removing faces and colors on the model; the image follows the selection.", theme.MeshDetail);
+            if (SingleChannelBits(ChannelBits)) GUILayout.Label("This target edits one channel, so the image's brightness is used and its transparency sets how strongly it is applied.", theme.MeshDetail);
+            GUILayout.EndVertical();
+
+            GUILayout.BeginVertical(theme.UvCard);
+            GUILayout.Label(new GUIContent("View only", "These only change what you see while lining the image up. The result is the same either way."), theme.CardHeading);
             bool show = GUILayout.Toggle(placementPreview, new GUIContent("Preview on model", "Show the image on the character while you place it. Turn off to compare with the texture as it is now."));
             if (show != placementPreview)
             {
@@ -771,42 +890,36 @@ namespace ClothingFitPreview
                 placementOverlayDirty = true;
                 if (previewEnabled) ApplyPreview();
             }
+            const string seeThroughHint = "Fade the moving image in 2D view so you can see what is under it while you line it up. This only changes the 2D view: the model and the result are not faded.";
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("See-through %", seeThroughHint), theme.CardAxis, GUILayout.ExpandWidth(false), GUILayout.ExpandHeight(true));
+            GUILayout.FlexibleSpace();
+            placementSeeThrough = Mathf.Clamp(NumberField(placeSeeThrough, placementSeeThrough * 100f, "F0", 52), 0f, 90f) / 100f;
+            if (GUILayout.Button(new GUIContent("0%", "Show the moving image fully again."), theme.CardButton, GUILayout.Width(44))) placementSeeThrough = 0;
             GUILayout.EndHorizontal();
-            bool selectionReady = PlacementFacesActive || PlacementColorsActive;
-            bool enabledBefore = GUI.enabled;
-            // By Claude (0.43.15): Transform layer always uses the whole layer.
-            // By Claude (0.50.68): so the option is shown for Import image only (copy a selected part with Copy selection in Layers).
-            GUI.enabled = enabledBefore && (HasPlacementUvs || p.CropToMeshUvs);
-            bool crop = GUILayout.Toggle(p.CropToMeshUvs, new GUIContent("Crop to mesh UVs", HasPlacementUvs
-                ? "Keep only pixels inside this mesh's UV islands for the active material. The preview shows the crop. Apply or Place commits it, and Undo restores the previous state."
-                : "Choose a mesh and material with usable UVs to crop the layer."));
-            GUI.enabled = enabledBefore;
-            if (crop != p.CropToMeshUvs) { p.CropToMeshUvs = crop; placementMaskKey = null; placementOverlayDirty = true; }
-            bool inside = placementInSelection;
-            if (!transforming)
-            {
-                GUI.enabled = enabledBefore && (selectionReady || placementInSelection);
-                inside = GUILayout.Toggle(placementInSelection, new GUIContent("Only inside the selection", selectionReady
-                    ? "Show and place the image only on the current selection: the selected faces and/or the area from Brush selection or Select by color. When both exist, only their overlap is used. Parts outside it are left unchanged."
-                    : "Select faces, brush an area or select colors first. The image is then shown and placed only inside that selection."));
-                GUI.enabled = enabledBefore;
-            }
-            if (inside != placementInSelection) { placementInSelection = inside; placementMaskKey = null; placementOverlayDirty = true; }
-            if (placementInSelection && !selectionReady) GUILayout.Label("The selection is empty, so nothing would be placed. Select faces, brush an area or select colors, or turn this off.", theme.MeshDetail);
-            else if (placementInSelection) GUILayout.Label("With the Select tool (S) you can keep adding or removing faces and colors on the model; the image follows the selection.", theme.MeshDetail);
-            if (SingleChannelBits(ChannelBits)) GUILayout.Label("This target edits one channel, so the image's brightness is used and its transparency sets how strongly it is applied.", theme.MeshDetail);
+            float fade = GUILayout.HorizontalSlider(placementSeeThrough * 100f, 0f, 90f);
+            if (Mathf.Abs(fade - placementSeeThrough * 100f) > .01f) placementSeeThrough = Mathf.Clamp(fade, 0f, 90f) / 100f;
             if (ViewingOverlay) GUILayout.Label("The skin overlay on the model refreshes a few times per second while you adjust the image.", theme.MeshDetail);
-            if (!string.IsNullOrEmpty(placementStatus)) GUILayout.Label(placementStatus, theme.MeshDetail);
+            GUILayout.EndVertical();
 
+            GUILayout.Label(new GUIContent("Drag in 2D view to move. Drag a corner to resize (Shift keeps proportions) and the round handle to rotate (Shift snaps to 15°). Nothing changes until you press " + (transforming ? "Apply." : "Place."),
+                "The pointer icon shows what dragging will do: four-way arrows move, diagonal arrows resize, and the curved arrow rotates. Once you start dragging, the icon follows that operation until you release."), theme.CardNote);
+            if (!string.IsNullOrEmpty(placementStatus)) GUILayout.Label(placementStatus, theme.MeshDetail);
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+
+            // ---- Bottom: commit, reset or close ----
+            GUILayout.Space(4);
             GUILayout.BeginHorizontal();
             bool available = GUI.enabled;
-            GUI.enabled = available && !Busy && !gesture && !finishStroke;
+            GUI.enabled = available && !Busy && !gesture && !finishStroke && (!placementInSelection || selectionReady) &&
+                (!p.NormalImage || (normalPreviewRows == null && normalPreviewTiles != null));
             bool place = transforming
-                ? GUILayout.Button(new GUIContent("Apply", "Change the layer to what is shown. Undo puts it back. Enter also applies it."), GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton)
-                : GUILayout.Button(new GUIContent("Place on new layer", "Put the image on a new layer above the others, exactly as shown. Undo removes it. Enter also places it."), GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton);
+                ? GUILayout.Button(new GUIContent("Apply   Enter", "Change the layer to what is shown. Undo puts it back. Enter also applies it."), GUI.enabled ? theme.CardPlace : theme.CardButton, GUILayout.ExpandWidth(true))
+                : GUILayout.Button(new GUIContent("Place on new layer   Enter", "Put the image on a new layer above the others, exactly as shown. Undo removes it. Enter also places it."), GUI.enabled ? theme.CardPlace : theme.CardButton, GUILayout.ExpandWidth(true));
             GUI.enabled = available;
-            bool reset = GUILayout.Button(new GUIContent("Reset", transforming ? "Back to where the layer was, at its own size, straight and not flipped." : "Back to the original size, centered, straight and not flipped."));
-            bool cancel = GUILayout.Button(new GUIContent("Cancel", transforming ? "Close without changing the layer. Backspace also cancels." : "Close without placing the image. The texture is unchanged. Backspace also cancels."), theme.DangerWrappedButton);
+            bool reset = GUILayout.Button(new GUIContent("Reset", transforming ? "Back to where the layer was, at its own size, straight and not flipped." : "Back to the original size, centered, straight and not flipped."), theme.CardButton, GUILayout.Width(110));
+            bool cancel = GUILayout.Button(new GUIContent("Cancel   Backspace", transforming ? "Close without changing the layer. Backspace also cancels." : "Close without placing the image. The texture is unchanged. Backspace also cancels."), theme.CardCancel, GUILayout.Width(170));
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
@@ -840,16 +953,21 @@ namespace ClothingFitPreview
         {
             if (tiles == null || tiles.Count == 0) throw new InvalidOperationException("The image does not cover any part of the texture.");
             if (InStroke) throw new InvalidOperationException("Finish the current paint stroke before placing the image.");
-            if (Layers.Count >= MaxLayers) throw new InvalidOperationException("Each texture supports up to 16 painting layers.");
+            if (Layers.Count >= MaxLayers || (Companion != null && Companion.Layers.Count >= MaxLayers))
+                throw new InvalidOperationException("Each texture supports up to 16 painting layers.");
             if (LayerBytes(Layers) + (long)tiles.Count * TileBytes > MaxEditableBytes)
                 throw new InvalidOperationException("Placing this image would exceed the 256 MB editable-paint limit. Your layers have been kept.");
             Structural(delegate
             {
-                var layer = new TexturePaintLayer(name);
+                var layer = new TexturePaintLayer(name) { Imported = true };
                 foreach (var pair in tiles) layer.Tiles.Add(pair.Key, pair.Value);
                 layer.ContentPixels = -1;
                 Layers.Add(layer); ActiveLayer = Layers.Count - 1;
-                if (Companion != null) Companion.AddLayer();
+                if (Companion != null) Companion.Structural(delegate
+                {
+                    Companion.Layers.Add(layer.EmptyCompanion());
+                    Companion.ActiveLayer = Companion.Layers.Count - 1;
+                }, false);
             });
         }
     }
@@ -868,17 +986,18 @@ namespace ClothingFitPreview
         private Material placementMaskWriter, placementStencil;
         private float nextPlacementMask;
         private Vector2[] placementMaskUvs;
+        private string placementGeometryKey; // By Claude (0.50.111)
         private int[] placementMaskTriangles;
         private Vector2 placementMaskScale, placementMaskOffset;
         private bool placementMaskRepeat;
 
         private bool HasPlacementUvs
         {
-            get { return surface != null && surface.UV != null && surface.UV.Length > 0 && surface.Triangles != null && surface.Triangles.Length >= 3; }
+            get { foreach (var s in PlacementSurfaces) if (HasUsableUvs(s)) return true; return false; } // By Claude (0.50.111): any checked mesh on this texture
         }
 
-        private bool PlacementFacesActive { get { return restrict && surface != null && surface.SelectedFaces.Count > 0; } }
-        private bool PlacementColorsActive { get { return document != null && document.HasColorRestriction && document.ColorSelectionCount > 0; } }
+        private bool PlacementFacesActive { get { if (!TransformingLayer && !restrict) return false; foreach (var s in PlacementSurfaces) if (s.SelectedFaces.Count > 0) return true; return false; } }
+        private bool PlacementColorsActive { get { return document != null && (TransformingLayer || document.ColorSelectionEnabled) && document.ColorSelectionCount > 0; } }
 
         // The same mask clips both the preview and the pixels committed to the layer.
         // UV geometry is stable while the image moves. Selection changes can also invalidate it.
@@ -890,16 +1009,20 @@ namespace ClothingFitPreview
             bool faces = placementInSelection && PlacementFacesActive;
             bool colors = placementInSelection && PlacementColorsActive;
             bool usesGeometry = crop || faces;
-            bool sameGeometry = !usesGeometry || (placementMaskUvs == surface.UV && placementMaskTriangles == surface.Triangles &&
-                placementMaskScale.Equals(surface.Scale) && placementMaskOffset.Equals(surface.Offset) && placementMaskRepeat == surface.Repeat);
+            // By Claude (0.50.111): the crop and selected faces come from every checked mesh on this texture.
+            var sources = PlacementSurfaces;
+            string geometry = usesGeometry ? PlacementGeometryKey(sources) : "";
+            bool sameGeometry = !usesGeometry || geometry == placementGeometryKey;
+            int faceCount = 0; foreach (var s in sources) faceCount += s.SelectedFaces.Count;
             int w = document.Width, h = document.Height;
             string key = (crop ? "uv" : "") + (placementInSelection ? "|selection" : "") +
-                (faces ? "|f" + surface.SelectedFaces.Count : "") +
-                (colors ? "|c" + document.ColorSelectionMask.GetHashCode() + ":" + document.SelectionRevision + ":" + document.ColorSelectionCount : "") + "|" + w + "x" + h;
+                (faces ? "|f" + faceCount : "") +
+                (colors ? "|c" + document.ColorSelectionMask.GetHashCode() + ":" + document.SelectionRevision + ":" + document.ColorSelectionCount : "") + "|" + w + "x" + h +
+                (usesGeometry ? "|g" + geometry : ""); // By Claude (0.50.111): the meshes used for the crop are part of the mask
             bool cached = sameGeometry && placementMaskKey != null && placementMask != null && placementMaskTexture;
             // During face selection the set can change without its count changing.
             if (cached && !committing && Time.realtimeSinceStartup < nextPlacementMask) return true;
-            if (faces) key += "|" + FormSelectionKey(surface, document);
+            if (faces) foreach (var s in sources) key += "|" + FormSelectionKey(s, document);
             nextPlacementMask = Time.realtimeSinceStartup + .1f;
             if (cached && key == placementMaskKey && (!committing || !placementInSelection)) return true;
             byte[] mask;
@@ -907,11 +1030,12 @@ namespace ClothingFitPreview
             else if (crop)
             {
                 EnsureWorkspaceGrowth(3L * w * h);
-                mask = PlacementUvMask(surface, w, h, faces, colors ? document.ColorSelectionMask : null);
+                mask = PlacementUvMask(sources, w, h, faces, colors ? document.ColorSelectionMask : null);
             }
             else mask = SelectionPixelMask(faces, colors);
-            if (usesGeometry)
+            if (usesGeometry && surface != null)
             {
+                placementGeometryKey = geometry;
                 placementMaskUvs = surface.UV; placementMaskTriangles = surface.Triangles;
                 placementMaskScale = surface.Scale; placementMaskOffset = surface.Offset; placementMaskRepeat = surface.Repeat;
             }
@@ -929,10 +1053,13 @@ namespace ClothingFitPreview
 
         // Use the same texel centers as 3D painting. Holes stay empty, and repeated
         // triangles wrap across the texture boundary without joining separate islands.
-        private static byte[] PlacementUvMask(TexturePaintSurface source, int w, int h, bool selectedFacesOnly, byte[] pixelSelection)
+        private static byte[] PlacementUvMask(List<TexturePaintSurface> sources, int w, int h, bool selectedFacesOnly, byte[] pixelSelection)
         {
             var inside = new bool[checked(w * h)];
             long work = 0;
+            foreach (var source in sources) // By Claude (0.50.111): the union of the meshes' UV islands
+            {
+            if (!HasUsableUvs(source)) continue;
             var indices = source.Triangles;
             for (int t = 0; t < indices.Length; t += 3)
             {
@@ -941,6 +1068,7 @@ namespace ClothingFitPreview
                 Vector2 b = Vector2.Scale(source.UV[indices[t + 1]], source.Scale) + source.Offset;
                 Vector2 c = Vector2.Scale(source.UV[indices[t + 2]], source.Scale) + source.Offset;
                 TexturePaintGpuSeams.CoverCenters(inside, w, h, a.x, a.y, b.x, b.y, c.x, c.y, source.Repeat, ref work);
+            }
             }
             var mask = new byte[inside.Length];
             for (int i = 0; i < mask.Length; i++)
@@ -954,7 +1082,7 @@ namespace ClothingFitPreview
         {
             int w = document.Width, h = document.Height;
             var mask = new byte[w * h];
-            if (faces) RasterizeSelectedFaces(surface, w, h, mask);
+            if (faces) { foreach (var s in PlacementSurfaces) if (s.SelectedFaces.Count > 0) RasterizeSelectedFaces(s, w, h, mask); } // By Claude (0.50.111)
             else for (int i = 0; i < mask.Length; i++) mask[i] = 255;
             if (colors)
             {
@@ -999,7 +1127,7 @@ namespace ClothingFitPreview
         private Material UiMaterial(string name)
         {
             Shader shader = Shader.Find("UI/Default");
-            if (!shader) throw new InvalidOperationException("The selection preview shader is unavailable. Turn off Only inside the selection to keep previewing.");
+            if (!shader) throw new InvalidOperationException("The crop preview shader is unavailable. Turn off the crop options to keep previewing.");
             var material = new Material(shader) { name = name, hideFlags = HideFlags.HideAndDontSave };
             material.SetVector("_ClipRect", new Vector4(-32767f, -32767f, 32767f, 32767f));
             material.SetFloat("unity_GUIZTestMode", 8f);

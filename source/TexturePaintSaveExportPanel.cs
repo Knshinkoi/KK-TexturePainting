@@ -24,6 +24,7 @@ namespace ClothingFitPreview
         private static readonly int[] SendScopeOrder = { SendSelected, SendGarment, SendChanged, SendAll };
 
         private float saveWidth;
+        private bool saveTilesShown; // By Claude (0.50.143)
         private bool saveTwoColumns = true, sendOnSave;
         private int exportWhich, exportWhat, sendScope, pendingExportWhich = -1, pendingExportWhat = -1;
         private float lastProjectSaveTime = -1f, lastMaterialEditorSendTime = -1f;
@@ -47,6 +48,14 @@ namespace ClothingFitPreview
                 saveWidth = Mathf.Max(0, workChooserWidth - 96 - 24);
                 saveTwoColumns = saveWidth >= 560;
             }
+            if (!viewed && LoadedExportCount == 0)
+            {
+                DrawCharacterMeshSendCard(theme);
+                return;
+            }
+            // By Claude (0.50.143): the tiles are the action buttons; the cards below only hold their
+            // settings. Without tiles (no texture shown) the Export and Material Editor cards keep their buttons.
+            saveTilesShown = viewed;
             if (viewed) { DrawSaveTiles(theme); DrawSaveCard(theme); }
             DrawExportCard(theme);
             if (viewed && saveTwoColumns)
@@ -67,7 +76,23 @@ namespace ClothingFitPreview
                 DrawSendCard(theme);
                 if (viewed) DrawEdgesCard(theme);
             }
+            if (ProjectOpen && character && studioItem == null) DrawCharacterMeshSendCard(theme);
             DrawMemoryCard(theme);
+        }
+
+        private void DrawCharacterMeshSendCard(UiTheme theme)
+        {
+            GUILayout.BeginVertical(theme.ToolCard(1, EdgesAccent));
+            GUILayout.Label("Character mesh edits", theme.ToolTitle(EdgesAccent));
+            if (saveTwoColumns) GUILayout.BeginHorizontal();
+            DrawSendUvToCharacter();
+            DrawSendNormalsToCharacter();
+            if (saveTwoColumns) GUILayout.EndHorizontal();
+            // By Claude (0.50.143): the only place with these buttons; say they are not an "apply".
+            GUILayout.Label(KKAPI.Studio.StudioAPI.InsideStudio
+                ? "UV and normal edits are saved with the project as you work. Send them only when you want them on the character after closing the project, then save the Studio scene."
+                : "UV and normal edits are saved with the project as you work. Send them only when you want them on the character after closing the project, then save the character card.", theme.MeshDetail);
+            GUILayout.EndVertical();
         }
 
         // Tiles: Save project, Export PNG (with the chosen options) and Send to Material Editor.
@@ -76,21 +101,23 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             GUILayout.BeginHorizontal();
             if (SaveTile(theme, theme.IconSave, SaveAccent, "Save project", SaveStatusText(), true,
-                "Save every edited texture and its layers in this project (the same as Save project below). The small line shows unsaved changes or when you last saved."))
+                "Save this project's textures, layers, UV edits and painted normals, including edits made before swapping garments. Lit while there are unsaved changes.",
+                ProjectOpen && ProjectDirty))
                 RunProjectCommand(SaveFromButton);
             string reason; bool exportReady = ExportReady(out reason);
             if (SaveTile(theme, theme.IconExport, ExportAccent, "Export PNG", ExportTileText(), before && exportReady,
-                "Create the PNG chosen in the Export card below (which textures and what to export). " + reason))
+                "Create the PNG chosen in the Export card below (which textures and what to export). " + reason, false))
                 RunExport();
             bool sendReady = SendReady();
             if (SaveTile(theme, theme.IconMaterialSend, SendAccent, "Material Editor", SendTileText(), before && sendReady,
-                "Send the textures chosen in the Material Editor card below to their real material slots. You review the list before anything is sent."))
+                "Send the textures chosen in the Material Editor card below to their real material slots. You review the list before anything is sent. " +
+                "Save your card, outfit or Studio scene afterwards to keep them. Meshes that share a slot send one image together. Your project keeps its layers.", false))
                 RunProjectCommand(delegate { ReviewMaterialEditorSend(sendScope); });
             GUILayout.EndHorizontal();
             GUI.enabled = before;
         }
 
-        private bool SaveTile(UiTheme theme, Texture2D icon, Color accent, string name, string detail, bool enabled, string tip)
+        private bool SaveTile(UiTheme theme, Texture2D icon, Color accent, string name, string detail, bool enabled, string tip, bool lit)
         {
             bool before = GUI.enabled;
             GUI.enabled = before && enabled;
@@ -99,13 +126,13 @@ namespace ClothingFitPreview
             bool clicked = GUI.Button(tile, new GUIContent("", tip), GUIStyle.none);
             if (Event.current.type == EventType.Repaint)
             {
-                theme.ToolTile(accent, false).Draw(tile, tile.Contains(Event.current.mousePosition) && GUI.enabled, false, false, false);
+                theme.ToolTile(accent, lit).Draw(tile, tile.Contains(Event.current.mousePosition) && GUI.enabled, false, false, false);
                 Color color = GUI.color;
                 GUI.color = GUI.enabled ? Color.white : new Color(1, 1, 1, .45f);
                 if (icon) GUI.DrawTexture(new Rect(tile.center.x - 11, tile.y + 5, 22, 22), icon, ScaleMode.ScaleToFit);
                 GUI.color = color;
-                GUI.Label(new Rect(tile.x, tile.y + 28, tile.width, 14), name, ToolTileLabel(false, accent));
-                GUI.Label(new Rect(tile.x, tile.y + 42, tile.width, 12), detail, ToolTileKey);
+                ScaledWindowControls.Label(new Rect(tile.x, tile.y + 28, tile.width, 14), name, ToolTileLabel(false, accent));
+                ScaledWindowControls.Label(new Rect(tile.x, tile.y + 42, tile.width, 12), detail, ToolTileKey);
             }
             GUI.enabled = before;
             return clicked && enabled;
@@ -114,14 +141,8 @@ namespace ClothingFitPreview
         private void DrawSaveCard(UiTheme theme)
         {
             GUILayout.BeginVertical(theme.ToolCard(1, SaveAccent));
-            GUILayout.BeginHorizontal();
+            // By Claude (0.50.143): the Save project tile above saves and shows the status.
             GUILayout.Label("Save", theme.ToolTitle(SaveAccent));
-            GUILayout.FlexibleSpace();
-            bool dirty = ProjectOpen && ProjectDirty;
-            GUILayout.Label(new GUIContent(SaveStatusText(), "Unsaved changes: something was edited since the last save. Saving keeps your editable layers so you can continue later."), SaveStatusStyle(dirty ? 1 : 2));
-            GUILayout.EndHorizontal();
-            if (GUILayout.Button(new GUIContent("Save project", "Save all edited textures and layers in this project, including edits made before swapping garments."), theme.PendingWrappedButton))
-                RunProjectCommand(SaveFromButton);
             GUILayout.Label(SaveSummary(), theme.MeshDetail);
             GUILayout.BeginHorizontal();
             bool before = GUI.enabled;
@@ -144,7 +165,7 @@ namespace ClothingFitPreview
         {
             SaveCurrentProject();
             if (!sendOnSave) return;
-            if (MaterialEditorApi.Set == null || MaterialEditorApi.Get == null) { Message("Project saved. Material Editor can't receive textures, so nothing was sent."); return; }
+            if (!HasMaterialEditorApi) { Message("Project saved. Material Editor can't receive textures, so nothing was sent."); return; }
             var plan = PlanMaterialEditorSend(SendChanged);
             if (plan.Slots.Count == 0) { Message("Project saved. No texture changed since it was last sent to Material Editor."); return; }
             ReviewMaterialEditorSend(SendChanged);
@@ -192,7 +213,7 @@ namespace ClothingFitPreview
 
         // ---- Export ----
         private static readonly GUIContent[] ExportWhatContent = {
-            new GUIContent("Finished texture", "The finished image: the original texture with every visible layer, ready to apply yourself."),
+            new GUIContent("Finished texture", "The finished image: the base texture with every visible layer, ready to apply yourself."),
             new GUIContent("Layers only", "Only the painted layers of the texture shown in 2D, on a transparent background (an overlay PNG). Soft strokes keep their soft edges. Always the current texture.")
         };
 
@@ -229,9 +250,12 @@ namespace ClothingFitPreview
             if (saveTwoColumns) { GUILayout.EndVertical(); GUILayout.EndHorizontal(); }
             if (exportWhat == 0 && exportWhich == 1 && exportChecklist != null) DrawExportChoices(theme, count);
             string reason; bool ready = ExportReady(out reason);
-            GUI.enabled = before && ready;
-            if (GUILayout.Button(new GUIContent(ExportButtonText(), reason), theme.PendingWrappedButton)) RunExport();
-            GUI.enabled = before;
+            if (!saveTilesShown) // By Claude (0.50.143): otherwise the Export PNG tile runs it
+            {
+                GUI.enabled = before && ready;
+                if (GUILayout.Button(new GUIContent(ExportButtonText(), reason), theme.PendingWrappedButton)) RunExport();
+                GUI.enabled = before;
+            }
             GUILayout.Label(reason, theme.MeshDetail);
             if (!string.IsNullOrEmpty(lastExport))
             {
@@ -251,10 +275,16 @@ namespace ClothingFitPreview
             return "Export PNG";
         }
 
+        // By Claude (0.50.143): the tile shows both Export choices.
         private string ExportTileText()
         {
-            if (exportWhat == 1) return "layers only";
-            return exportWhich == 1 ? "chosen textures" : exportWhich == 2 ? "all loaded" : "current texture";
+            return ExportTileSummary(exportWhat, exportWhich, checkedExportKeys.Count, LoadedExportCount);
+        }
+
+        internal static string ExportTileSummary(int what, int which, int chosen, int loaded)
+        {
+            if (what == 1) return "layers only · current";
+            return (which == 1 ? chosen + " chosen" : which == 2 ? "all " + loaded + " loaded" : "current") + " · finished";
         }
 
         // Whether the chosen export can run now, and a plain sentence about it.
@@ -339,7 +369,7 @@ namespace ClothingFitPreview
             if (lastMaterialEditorSendTime >= 0)
                 GUILayout.Label(new GUIContent("sent " + Ago(Time.realtimeSinceStartup - lastMaterialEditorSendTime), "When you last sent textures to Material Editor in this game session."), SaveStatusStyle(3));
             GUILayout.EndHorizontal();
-            if (MaterialEditorApi.Set == null || MaterialEditorApi.Get == null)
+            if (!HasMaterialEditorApi)
             {
                 GUILayout.Label("This version of Material Editor can't receive textures.", theme.MeshDetail);
                 GUILayout.EndVertical();
@@ -379,11 +409,14 @@ namespace ClothingFitPreview
             }
             if (!string.IsNullOrEmpty(sendPreviewNote)) GUILayout.Label(sendPreviewNote, theme.MeshDetail);
             int count = sendCounts[sendScope];
-            GUI.enabled = before && SendReady();
-            if (GUILayout.Button(new GUIContent("Send " + count + (count == 1 ? " texture" : " textures"),
-                "Review the list, then send the finished images to their real material slots. Save your card, outfit or Studio scene afterwards to keep them. Meshes that share a slot send one image together. Your project keeps its layers."), theme.PendingWrappedButton))
-                RunProjectCommand(delegate { ReviewMaterialEditorSend(sendScope); });
-            GUI.enabled = before;
+            if (!saveTilesShown) // By Claude (0.50.143): otherwise the Material Editor tile sends
+            {
+                GUI.enabled = before && SendReady();
+                if (GUILayout.Button(new GUIContent("Send " + count + (count == 1 ? " texture" : " textures"),
+                    "Review the list, then send the finished images to their real material slots. Save your card, outfit or Studio scene afterwards to keep them. Meshes that share a slot send one image together. Your project keeps its layers."), theme.PendingWrappedButton))
+                    RunProjectCommand(delegate { ReviewMaterialEditorSend(sendScope); });
+                GUI.enabled = before;
+            }
             GUILayout.BeginHorizontal();
             sendOnSave = GUILayout.Toggle(sendOnSave, new GUIContent(" Send when saving", sendOnSave ? theme.IconChipOn : theme.IconChipOff,
                 "After Save project, also send the textures changed since their last send. You still review the list before anything is sent. Starts off each game session."), theme.ToolChip(SendAccent), GUILayout.ExpandWidth(false));
@@ -394,14 +427,30 @@ namespace ClothingFitPreview
 
         private bool SendReady()
         {
-            return MaterialEditorApi.Set != null && MaterialEditorApi.Get != null && ProjectOpen && LoadedExportCount > 0 && !Busy && !gesture && sendCounts[sendScope] > 0;
+            return HasMaterialEditorApi && ProjectOpen && LoadedExportCount > 0 && !Busy && !gesture && sendCounts[sendScope] > 0;
         }
 
+        // By Claude (0.50.143): the tile shows the count and the chosen Material Editor scope.
         private string SendTileText()
         {
-            int count = sendCounts[sendScope];
+            return SendTileSummary(sendCounts[sendScope], sendScope, MultiMeshPainting);
+        }
+
+        internal static string SendTileSummary(int count, int scope, bool multi)
+        {
             if (count == 0) return "nothing to send";
-            return count + (sendScope == SendChanged ? " changed" : count == 1 ? " texture" : " textures");
+            string scopeName = scope == SendSelected ? (multi ? "selected meshes" : "this mesh") : scope == SendGarment ? "this garment" : scope == SendChanged ? "changed" : "all edited";
+            return count + (count == 1 ? " texture" : " textures") + " · " + scopeName;
+        }
+
+        internal static string SendRowLabel(string first, int meshes)
+        { return meshes > 1 ? first + "  ·  " + meshes + " meshes" : first; }
+
+        // The most urgent status of the meshes sharing one texture: changed, never sent, sent before, up to date.
+        internal static int SendRowStatus(IList<int> statuses)
+        {
+            foreach (int wanted in new[] { 1, 0, 3 }) if (statuses.Contains(wanted)) return wanted;
+            return statuses.Count > 0 ? statuses[0] : 2;
         }
 
         private static string SendStatusName(int status)
@@ -430,14 +479,21 @@ namespace ClothingFitPreview
             catch (Exception ex) { sendPreviewNote = ex.Message; return; }
             for (int scope = 0; scope < sendCounts.Length; scope++) sendCounts[scope] = FilterSendPlan(all, scope).Slots.Count;
             var shown = FilterSendPlan(all, sendScope);
-            var seen = new HashSet<string>();
+            // By Claude (0.50.143): one row per texture sent (a material slot). Meshes sharing it
+            // were listed once each and looked like duplicates; the row now counts them.
             foreach (var slotEntry in shown.Slots.Values)
+            {
+                var seen = new HashSet<string>(); var statuses = new List<int>(); string label = null;
                 foreach (var member in slotEntry.Members)
                 {
                     if (!seen.Add(member.ReceiptKey)) continue;
-                    if (sendRows.Count >= 8) { sendRowsMore++; continue; }
-                    sendRows.Add(new SendRow { Label = member.Texture.Info.Mesh + "  ·  " + (member.Image.Linked ? "overtex1" : member.Image.Label), Status = MaterialEditorSendStatus(member) });
+                    if (label == null) label = member.Texture.Info.Mesh + "  ·  " + (member.Image.Linked ? "overtex1" : member.Image.Label);
+                    statuses.Add(MaterialEditorSendStatus(member));
                 }
+                if (label == null) continue;
+                if (sendRows.Count >= 8) { sendRowsMore++; continue; }
+                sendRows.Add(new SendRow { Label = SendRowLabel(label, seen.Count), Status = SendRowStatus(statuses) });
+            }
             string skipped = sendScope == SendAll ? SendSkipped(all) : "";
             if (shown.Slots.Count == 0)
                 sendPreviewNote = sendScope == SendChanged ? "Nothing changed since the last send." :
@@ -563,7 +619,7 @@ namespace ClothingFitPreview
                 bool otherUvs = PaddingChip(theme, keepOtherUvSets, "Keep other UV sets clear",
                     "Protect areas used by other UV sets. The edge of the UV set you are painting has priority on its own slot and, when allowed, across meshes in the same garment.");
                 bool protect = PaddingChip(theme, protectSameGarmentUvs, "Protect other meshes in this garment",
-                    "On keeps padding out of texture pixels sampled by the other meshes of this garment or accessory. Off lets the active seam fill those pixels, so the other meshes can pick up color along the overlap. Separate items are always protected.");
+                    "When enabled, padding avoids pixels sampled by unchecked meshes on this garment or accessory. Checked pieces sharing one texture pad their edges together. When disabled, paint can extend into overlapping areas used by unchecked pieces.");
                 GUI.enabled = before;
                 if (PaddingWidths[pickedWidth] != paddingWidth || padAll != padAllMeshes || otherUvs != keepOtherUvSets || protect != protectSameGarmentUvs)
                 {

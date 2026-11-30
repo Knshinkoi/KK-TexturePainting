@@ -6,6 +6,7 @@ namespace ClothingFitPreview
     {
         private void ApplyFaceSelectionHits(List<TexturePaintSurface> meshes, List<long> hits, bool replace, bool remove)
         {
+            NoteFaceSelectionMethod(meshes, hits, replace, remove); // By Claude (0.50.113): which method lights up
             if (SelectingUvIslands)
             {
                 // Prepare the whole operation before clearing the old selection.

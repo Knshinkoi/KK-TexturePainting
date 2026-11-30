@@ -92,6 +92,7 @@ namespace ClothingFitPreview
                     float nextCoverage = before + (coverage - before) * mix;
                     float nextValue = nextCoverage > .000001f ? (beforeValue * before * (1 - mix) + value * coverage * mix) / nextCoverage : 0;
                     values[c] = Byte(nextValue); values[c + 4] = Byte(nextCoverage);
+                    if (layer.LockTransparency) KeepShape(values, c, old, local); // By Claude (0.50.77)
                     if (values[c] != oldValue || values[c + 4] != oldCoverage) changed = true;
                 }
                 if (changed) CommitLayerValues(layer, key, local, old, values, gx, gy, "blurring");

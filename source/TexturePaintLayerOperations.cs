@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace ClothingFitPreview
@@ -8,12 +8,14 @@ namespace ClothingFitPreview
         private sealed class ResolutionState
         {
             internal int Width, Height;
+            internal AtlasAxis AtlasX, AtlasY;
+            internal bool AtlasRepeats;
             internal byte[] Original, Selection;
         }
 
         internal int VisibleLayerCount
         {
-            get { int count = 0; foreach (var layer in Layers) if (layer.Visible) count++; return count; }
+            get { int count = 0; foreach (var layer in Layers) if (layer.Visible && !layer.IsMask) count++; return count; } // By Claude (0.50.109): masks are not layers here
         }
 
         internal void CombineVisibleLayers()
@@ -80,34 +82,32 @@ namespace ClothingFitPreview
 
         private sealed class VisibleTileStack
         {
-            private readonly byte[][] tiles=new byte[MaxLayers][];
-            private readonly float[] weights=new float[MaxLayers], saturations=new float[MaxLayers], brightnesses=new float[MaxLayers], contrasts=new float[MaxLayers]; // By Claude (0.43.71)
+            // By Claude (0.50.109): gathered with masks and clipping (GatherCompose); without them the
+            // weights are coverage x opacity, as before.
+            private readonly ComposeEntry[] entries=new ComposeEntry[MaxLayers];
+            private readonly float[] channelWeights=new float[MaxLayers*4];
             private int count;
+            private static bool Read(TexturePaintLayer layer,int key,out byte[] tile){return layer.Tiles.TryGetValue(key,out tile);}
 
             internal bool Gather(List<TexturePaintLayer> layers,int key,bool skipOriginal=false)
             {
-                count=0;
-                foreach(var layer in layers)
-                {
-                    byte[] tile;
-                    if(!layer.Visible || layer.Opacity<=0 || (skipOriginal && layer.IsOriginal) || !layer.Tiles.TryGetValue(key,out tile))continue;
-                    tiles[count]=tile; saturations[count]=layer.Saturation; brightnesses[count]=layer.Brightness; contrasts[count]=layer.Contrast;
-                    weights[count++]=layer.Opacity/255f;
-                }
+                for(int i=0;i<count;i++)entries[i]=default(ComposeEntry);
+                count=GatherCompose(layers,key,Read,entries,skipOriginal,null);
                 return count!=0;
             }
 
             internal LayerPaintPixel Sample(int at)
             {
                 var p=new LayerPaintPixel();
+                ComposeWeights(entries,count,at,channelWeights);
                 for(int i=0;i<count;i++)
                 {
-                    var tile=tiles[i];float w=weights[i];
-                    float r,g,b; Adjust(tile,at,saturations[i],brightnesses[i],contrasts[i],out r,out g,out b);
-                    p.Red.Add(r,tile[at+4]*w);
-                    p.Green.Add(g,tile[at+5]*w);
-                    p.Blue.Add(b,tile[at+6]*w);
-                    p.Alpha.Add(tile[at+3],tile[at+7]*w);
+                    var tile=entries[i].Tile;var layer=entries[i].Layer;
+                    float r,g,b; Adjust(tile,at,layer.Hue,layer.Saturation,layer.Brightness,layer.Contrast,out r,out g,out b);
+                    p.Red.Add(r,channelWeights[i*4]);
+                    p.Green.Add(g,channelWeights[i*4+1]);
+                    p.Blue.Add(b,channelWeights[i*4+2]);
+                    p.Alpha.Add(tile[at+3],channelWeights[i*4+3]);
                 }
                 return p;
             }
@@ -145,13 +145,27 @@ namespace ClothingFitPreview
         {
             int insertion = 0;
             TexturePaintLayer original = null;
+            // By Claude (0.50.109): a visible layer goes with its mask. A clipped layer whose base is hidden
+            // shows nothing, so it is kept rather than lost.
+            var remove = new bool[Layers.Count];
+            bool baseVisible = false;
+            for (int index = 0; index < Layers.Count; index++)
+            {
+                var layer = Layers[index];
+                if (layer.IsMask) { remove[index] = index > 0 && remove[index - 1]; continue; }
+                bool clipped = layer.ClipToBelow && !layer.IsOriginal;
+                if (!clipped) baseVisible = layer.Visible;
+                remove[index] = layer.Visible && (!clipped || baseVisible);
+            }
             for (int index = Layers.Count - 1; index >= 0; index--)
-                if (Layers[index].Visible) { insertion = index; if (Layers[index].IsOriginal) original = Layers[index]; Layers.RemoveAt(index); }
+                if (remove[index]) { insertion = index; if (Layers[index].IsOriginal) original = Layers[index]; Layers.RemoveAt(index); }
             // By Claude (0.37.0): combining over a visible Original texture layer bakes
             // the result into it; it keeps its name, lock state and bottom position.
             if (original != null)
             { merged.IsOriginal = true; merged.Name = original.Name; merged.Locked = original.Locked; merged.Differs = null; merged.ContentPixels = -1; }
             Layers.Insert(insertion, merged); ActiveLayer = insertion;
+            RemoveOrphanMasks(); ClearImpossibleClips(); // By Claude (0.50.109)
+            ActiveLayer = Math.Max(0, Math.Min(Layers.IndexOf(merged), Layers.Count - 1));
         }
 
         internal bool CanResize(bool doubleSize)
@@ -266,8 +280,8 @@ namespace ClothingFitPreview
             var change = new Change {
                 OldLayers = CopyLayers(), NewLayers = new List<TexturePaintLayer>(),
                 OldActive = ActiveLayer, NewActive = ActiveLayer,
-                OldResolution = new ResolutionState { Width = Width, Height = Height, Original = Original, Selection = ColorSelectionMask },
-                NewResolution = new ResolutionState { Width = width, Height = height, Original = ResizeBase(width, height), Selection = ResizeColorSelection(width,height) }
+                OldResolution = new ResolutionState { Width = Width, Height = Height, Original = Original, Selection = ColorSelectionMask, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
+                NewResolution = new ResolutionState { Width = width, Height = height, Original = ResizeBase(width, height), Selection = ResizeColorSelection(width,height), AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
             };
             foreach (var layer in Layers) change.NewLayers.Add(ResizeLayer(layer, width, height));
             change.Bytes = Original.LongLength + change.NewResolution.Original.LongLength + LayerBytes(change.OldLayers) + LayerBytes(change.NewLayers) + (ColorSelectionMask == null ? 0 : ColorSelectionMask.LongLength + change.NewResolution.Selection.LongLength);
@@ -279,6 +293,8 @@ namespace ClothingFitPreview
         {
             unchecked { ++ResolutionRevision; }
             Width = state.Width; Height = state.Height; Original = state.Original;
+            // Ordinary resolution changes keep the existing fraction occupied by the source.
+            atlasX=state.AtlasX; atlasY=state.AtlasY; atlasRepeats=state.AtlasRepeats;
             columns = (Width + TileSize - 1) / TileSize; Composite = Original;
             SetColorSelection(state.Selection);
             ClearStrokeTile(); dirtyTiles.Clear();
@@ -328,7 +344,8 @@ namespace ClothingFitPreview
 
         private TexturePaintLayer ResizeLayer(TexturePaintLayer layer, int width, int height)
         {
-            var result = new TexturePaintLayer(layer.Name) { Visible = layer.Visible, Locked = layer.Locked, Imported = layer.Imported, Opacity = layer.Opacity, Saturation = layer.Saturation, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, IsOriginal = layer.IsOriginal };
+            var result = new TexturePaintLayer(layer.Name) { Visible = layer.Visible, Locked = layer.Locked, Imported = layer.Imported, Baked = layer.Baked, Opacity = layer.Opacity, Saturation = layer.Saturation, Hue = layer.Hue, LockTransparency = layer.LockTransparency, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, IsOriginal = layer.IsOriginal, IsMask = layer.IsMask, MaskInverted = layer.MaskInverted, ClipToBelow = layer.ClipToBelow }; // By Claude (0.50.109): masks and clipping
+            result.LinkGroupId = layer.LinkGroupId; result.LinkGroupNumber = layer.LinkGroupNumber;
             int newColumns = (width + TileSize - 1) / TileSize;
             foreach (int key in ResizedTileKeys(layer, width, height))
             {

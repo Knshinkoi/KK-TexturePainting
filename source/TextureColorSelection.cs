@@ -98,11 +98,20 @@ namespace ClothingFitPreview
         internal bool HasColorRestriction { get { return ColorSelectionEnabled && ColorSelectionMask != null; } }
         internal void SetColorSelection(byte[] mask)
         {
+            SetCountedColorSelection(mask, -1);
+        }
+
+        private void SetCountedColorSelection(byte[] mask, int count)
+        {
             if (mask != null && mask.Length != Width * Height) throw new ArgumentException("The selection has different texture dimensions.");
             if (InStroke) throw new InvalidOperationException("Finish the current stroke before changing the color selection.");
-            ColorSelectionMask = mask; ColorSelectionCount = 0; estimateDirty = true;
+            if (count < 0)
+            {
+                count = 0;
+                if (mask != null) foreach (byte value in mask) if (value != 0) count++;
+            }
+            ColorSelectionMask = mask; ColorSelectionCount = count; estimateDirty = true;
             selectionDirtyX0 = selectionDirtyY0 = int.MaxValue; selectionDirtyX1 = selectionDirtyY1 = -1; // By Claude (0.47.2)
-            if (mask != null) foreach (byte value in mask) if (value != 0) ColorSelectionCount++;
             if (mask == null) SelectionByBrush = SelectionByColor = false;
         }
         // By Claude (0.43.18): Brush selection and Select by color share this pixel

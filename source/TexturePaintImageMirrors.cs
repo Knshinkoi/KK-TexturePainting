@@ -66,7 +66,8 @@ namespace ClothingFitPreview
         {
             get
             {
-                return document != null && !PaintAcrossCheckedMeshes && moveMirrorLines && (!UvEditing || uvMirrorEnabled) && (ImageMirrorX || ImageMirrorY);
+                // By Claude (0.50.129): also while several targets are checked; 2D strokes paint only the shown texture.
+                return document != null && moveMirrorLines && (!UvEditing || uvMirrorEnabled) && (ImageMirrorX || ImageMirrorY);
             }
         }
         private bool uvMirrorEnabled, moveMirrorLines;
@@ -158,10 +159,21 @@ namespace ClothingFitPreview
         }
         private static string TiledNumber(float value)
         { return value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture); }
+        // By Claude (0.50.129): what the 2D mirror reaches while several targets are checked.
+        internal static string MirrorScopeText(string shown, IList<string> sharers)
+        {
+            string text = " While several targets are checked, it mirrors your 2D strokes on " + shown + " only.";
+            if (sharers != null && sharers.Count > 0)
+                text += " The checked " + JoinNames(sharers) + (sharers.Count == 1 ? " uses" : " use") + " the same image and show" + (sharers.Count == 1 ? "s" : "") + " the mirrored paint too.";
+            return text + " Strokes on the model use the 3D mirror plane instead.";
+        }
+
         private void DrawImageMirrorOptions(UiTheme theme)
         {
-            if (document == null || PaintAcrossCheckedMeshes)
+            if (document == null)
                 return;
+            string reach = "";
+            if (PaintAcrossCheckedMeshes) { UpdateActionScope(); reach = MirrorScopeText(scopeName, scopeSharers); }
 
             if (UvEditing)
             {
@@ -170,10 +182,10 @@ namespace ClothingFitPreview
                     return;
             }
             if (!UvEditing)
-                GUILayout.Label(new GUIContent("2D mirror painting", "Mirror Paint, Eraser and Smear inside this image. These switches and positions are independent of UV mirroring and the 3D mirror plane."), theme.MeshDetail);
+                GUILayout.Label(new GUIContent("2D mirror painting", "Mirror Paint, Eraser and Smear inside this image. These switches and positions are independent of UV mirroring and the 3D mirror plane." + reach), theme.MeshDetail);
             GUILayout.BeginHorizontal();
-            bool x = GUILayout.Toggle(ImageMirrorX, new GUIContent("Left ↔ Right", "Mirror across a movable vertical line in the 2D image."), ImageMirrorX ? theme.PendingWrappedButton : theme.WrappedButton);
-            bool y = GUILayout.Toggle(ImageMirrorY, new GUIContent("Top ↕ Bottom", "Mirror across a movable horizontal line. Enable both axes for four-way mirroring."), ImageMirrorY ? theme.PendingWrappedButton : theme.WrappedButton);
+            bool x = GUILayout.Toggle(ImageMirrorX, new GUIContent("Left ↔ Right", "Mirror across a movable vertical line in the 2D image." + reach), ImageMirrorX ? theme.PendingWrappedButton : theme.WrappedButton);
+            bool y = GUILayout.Toggle(ImageMirrorY, new GUIContent("Top ↕ Bottom", "Mirror across a movable horizontal line. Enable both axes for four-way mirroring." + reach), ImageMirrorY ? theme.PendingWrappedButton : theme.WrappedButton);
             if (x != ImageMirrorX || y != ImageMirrorY)
             {
                 ImageMirrorX = x;
@@ -208,7 +220,7 @@ namespace ClothingFitPreview
         }
         private void HandleImageMirrorLines(Rect viewport, Rect image, Event e)
         {
-            if (document == null || PaintAcrossCheckedMeshes || !moveMirrorLines || UvEditing && !uvMirrorEnabled || !GUI.enabled || Busy || gesture)
+            if (document == null || !moveMirrorLines || UvEditing && !uvMirrorEnabled || !GUI.enabled || Busy || gesture)
                 return;
             int id = GUIUtility.GetControlID(0x43464d49, FocusType.Passive);
             if (e.type == EventType.MouseDown && e.button == 0 && viewport.Contains(e.mousePosition) && GUIUtility.hotControl == 0)
@@ -242,7 +254,7 @@ namespace ClothingFitPreview
         }
         private void DrawImageMirrorLines(Rect viewport, Rect image)
         {
-            if (document == null || PaintAcrossCheckedMeshes || UvEditing && !uvMirrorEnabled || Event.current.type != EventType.Repaint)
+            if (document == null || UvEditing && !uvMirrorEnabled || Event.current.type != EventType.Repaint)
                 return;
             GUI.BeginGroup(viewport);
             var c = ColorPreferences.Get("image-mirror-lines", new Color(.2f, .8f, 1f, .8f));
@@ -263,7 +275,7 @@ namespace ClothingFitPreview
         }
         private void AppendImageMirrors(List<PaintSample> samples, PaintSample original)
         {
-            if (document == null || PaintAcrossCheckedMeshes)
+            if (document == null) // By Claude (0.50.129): 2D strokes in multi-mesh painting reach only the shown texture
                 return;
             float aspect = document.Width / (float)document.Height;
             int first = Math.Max(0, samples.Count - 1);

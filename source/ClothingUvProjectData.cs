@@ -1,17 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
-using ExtensibleSaveFormat;
 using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    // By Claude (0.39.0). UV edits that belong to a painting project.
-    //  - A snapshot of the character's UV data is taken when a project opens, so
-    //    "Keep UV changes on character card" OFF can put it back when it closes.
-    //  - Project records copy single UV patches (one mesh, one UV channel) by
-    //    their full key: renderer path + mesh topology + channel. A record is only
-    //    applied to a mesh with the same path AND the same topology. Normals
-    //    also check their recorded baseline so they follow the original mesh.
     internal sealed class UvProjectRecord
     {
         internal string Key, Label;
@@ -25,89 +17,8 @@ namespace ClothingFitPreview
 
     internal enum UvRecordState { Ready, OtherMesh, Missing, Invalid }
 
-    internal sealed class UvCardSnapshot
-    {
-        internal int Generation, Outfit;
-        internal PluginData Current, Body, Face;
-        internal readonly Dictionary<int, PluginData> Stored = new Dictionary<int, PluginData>();
-    }
-
     public sealed partial class ClothingUvController
     {
-        internal UvCardSnapshot TakeSnapshot()
-        {
-            var snapshot = new UvCardSnapshot { Generation = LoadedGeneration, Outfit = ChaControl.fileStatus.coordinateType };
-            snapshot.Current = CopyLoadedPatches(GetClothesExtData(-1));
-            snapshot.Body = CopyLoadedPatches(GetBodyExtData());
-            snapshot.Face = CopyLoadedPatches(GetFaceExtData());
-            if (ChaControl.chaFile.coordinate != null)
-                for (int i = 0; i < ChaControl.chaFile.coordinate.Length; i++)
-                    if (ChaControl.chaFile.coordinate[i] != null)
-                        snapshot.Stored[i] = CopyLoadedPatches(GetClothesExtData(i));
-            return snapshot;
-        }
-
-        // False when the character was reloaded since the snapshot: its data then
-        // belongs to another card and must not be overwritten.
-        internal bool RestoreSnapshot(UvCardSnapshot snapshot) { return RestoreSnapshot(snapshot, true, true); }
-
-        // By Claude (0.49.3): put back only the UV edits, only the painted normals ("|N" entries),
-        // or both. What is not put back stays as it is now.
-        internal bool RestoreSnapshot(UvCardSnapshot snapshot, bool uv, bool normals)
-        {
-            if (snapshot == null || snapshot.Generation != LoadedGeneration) return false;
-            if (!uv && !normals) return true;
-            if (!uv || !normals)
-            {
-                foreach (var pair in snapshot.Stored)
-                    if (ChaControl.chaFile.coordinate != null && pair.Key < ChaControl.chaFile.coordinate.Length && ChaControl.chaFile.coordinate[pair.Key] != null)
-                        SetClothesExtData(MixPatches(GetClothesExtData(pair.Key), pair.Value, uv, normals), pair.Key);
-                int worn = ChaControl.fileStatus.coordinateType;
-                PluginData wornSaved;
-                if (worn == snapshot.Outfit || !snapshot.Stored.TryGetValue(worn, out wornSaved)) wornSaved = snapshot.Current;
-                SetClothesExtData(MixPatches(GetClothesExtData(-1), wornSaved, uv, normals), -1);
-                SetBodyExtData(MixPatches(GetBodyExtData(), snapshot.Body, uv, normals));
-                SetFaceExtData(MixPatches(GetFaceExtData(), snapshot.Face, uv, normals));
-                Invalidate();
-                return true;
-            }
-            foreach (var pair in snapshot.Stored)
-                if (ChaControl.chaFile.coordinate != null && pair.Key < ChaControl.chaFile.coordinate.Length && ChaControl.chaFile.coordinate[pair.Key] != null)
-                    SetClothesExtData(CopyLoadedPatches(pair.Value), pair.Key);
-            int outfit = ChaControl.fileStatus.coordinateType;
-            PluginData current;
-            if (outfit != snapshot.Outfit && snapshot.Stored.TryGetValue(outfit, out current)) SetClothesExtData(CopyLoadedPatches(current), -1);
-            else SetClothesExtData(CopyLoadedPatches(snapshot.Current), -1);
-            SetBodyExtData(CopyLoadedPatches(snapshot.Body));
-            SetFaceExtData(CopyLoadedPatches(snapshot.Face));
-            Invalidate();
-            return true;
-        }
-
-        // By Claude (0.49.3): the entries of 'now', except that the kinds being put back (UV edits,
-        // painted normals) come from 'saved'. Copies; neither input is changed.
-        internal static PluginData MixPatches(PluginData now, PluginData saved, bool uv, bool normals)
-        {
-            if ((now != null && now.version != Format) || (saved != null && saved.version != Format))
-                return CopyLoadedPatches(uv ? saved : now); // an unknown layout: keep it whole
-            var result = new PluginData { version = Format };
-            if (now != null)
-                foreach (var entry in now.data)
-                {
-                    bool isNormals = entry.Key.EndsWith("|N", StringComparison.Ordinal);
-                    var bytes = entry.Value as byte[];
-                    if (bytes != null && !(isNormals ? normals : uv)) result.data[entry.Key] = (byte[])bytes.Clone();
-                }
-            if (saved != null)
-                foreach (var entry in saved.data)
-                {
-                    bool isNormals = entry.Key.EndsWith("|N", StringComparison.Ordinal);
-                    var bytes = entry.Value as byte[];
-                    if (bytes != null && (isNormals ? normals : uv)) result.data[entry.Key] = (byte[])bytes.Clone();
-                }
-            return result.data.Count == 0 ? null : result;
-        }
-
         // The full key of one edited mesh channel, as Commit stores it.
         internal static string EditKey(ChaControl character, Renderer renderer, int channel)
         { return EditKey(character, renderer, channel.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
@@ -144,14 +55,9 @@ namespace ClothingFitPreview
         private static bool IsBodyKey(string key) { return key.StartsWith(BodyPartPrefix, StringComparison.Ordinal); }
         private static bool IsFaceKey(string key) { return key.StartsWith(FacePartPrefix, StringComparison.Ordinal); }
 
-        private PluginData DataForKey(string key)
-        {
-            return IsFaceKey(key) ? GetFaceExtData() : IsBodyKey(key) ? GetBodyExtData() : GetClothesExtData(-1);
-        }
-
         internal byte[] CurrentPatch(string key)
         {
-            byte[] patch = Patch(DataForKey(key), key);
+            byte[] patch = WorkingPatch(key);
             return patch == null ? null : (byte[])patch.Clone();
         }
 
@@ -255,39 +161,10 @@ namespace ClothingFitPreview
             return samePath ? UvRecordState.OtherMesh : UvRecordState.Missing;
         }
 
-        // Writes the record into the character's data (both copies for outfit
-        // items, like Commit). LateUpdate then rebuilds the affected meshes.
+        // Mesh/asset validation precedes staging records from an opened project.
         internal void ApplyRecord(UvProjectRecord record)
         {
-            if (IsFaceKey(record.Key) || IsBodyKey(record.Key))
-            {
-                var part = IsFaceKey(record.Key) ? CharacterUvPart.Face : CharacterUvPart.Body;
-                var data = GetPartData(part);
-                RememberLoadedPart(part, data);
-                SetPartData(part, WithPatch(data, record.Key, record.Patch == null ? null : (byte[])record.Patch.Clone()));
-            }
-            else
-            {
-                int outfit = ChaControl.fileStatus.coordinateType;
-                var current = GetClothesExtData(-1);
-                var stored = GetClothesExtData(outfit);
-                var bytes = record.Patch == null ? null : (byte[])record.Patch.Clone();
-                var nextCurrent = WithPatch(current, record.Key, bytes);
-                var nextStored = WithPatch(stored, record.Key, bytes);
-                RememberLoadedOutfit(outfit, current);
-                try
-                {
-                    SetClothesExtData(nextCurrent, -1);
-                    SetClothesExtData(nextStored, outfit);
-                }
-                catch
-                {
-                    SetClothesExtData(current, -1);
-                    SetClothesExtData(stored, outfit);
-                    throw;
-                }
-            }
-            Invalidate();
+            StageProjectPatch(record.Key, record.Patch, null, null);
         }
     }
 }

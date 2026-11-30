@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -40,13 +40,13 @@ namespace ClothingFitPreview
         // another mesh of the same item, or null when there is none.
         private DocumentEntry SharedMaterialEntry(Renderer piece,int index,Material material,string property,Texture input)
         {
-            if(!ProjectOpen || !character || !piece || !material || property==ClothingMaskProperty)return null;
+            if(!ProjectOpen || !PaintRoot || !piece || !material || property==ClothingMaskProperty)return null;
             foreach(var entry in documents.Values)
             {
                 var doc=entry.Document;
                 var other=entry.Renderer;
                 if(doc==null || doc.Property!=property || !other || (other==piece && entry.Slot==index) ||
-                    !other.transform.IsChildOf(character.transform))continue;
+                    !OwnsPaintTransform(other.transform))continue;
                 var otherMaterial=MultiOriginalMaterial(other,entry.Slot);
                 if(!otherMaterial || AssignedPaintTexture(otherMaterial,property)!=input)continue;
                 if(SameMaterialDestination(piece,material,other,otherMaterial))return entry;
@@ -76,13 +76,13 @@ namespace ClothingFitPreview
         // live previews and saving then see all of them from the start.
         private void AttachUnopenedSiblings(DocumentEntry entry,Material material,string property,Texture input)
         {
-            if(entry==null || entry.Document==null || !ProjectOpen || !character || !target || !material || !input ||
+            if(entry==null || entry.Document==null || !ProjectOpen || !PaintRoot || !target || !material || !input ||
                 property==ClothingMaskProperty || activeMaskBinding!=null)return;
             var owner=ProjectOwner(target);
             if(owner==null || !owner.Root || (owner.Character && owner.Slot<0))return;
             foreach(var other in owner.Root.GetComponentsInChildren<Renderer>(true))
             {
-                if(!other || !other.transform.IsChildOf(character.transform))continue;
+                if(!other || !OwnsPaintTransform(other.transform))continue;
                 int count=other.sharedMaterials.Length;
                 for(int i=0;i<count;i++)
                 {
@@ -106,14 +106,18 @@ namespace ClothingFitPreview
 
         private int SharedMeshCount(TexturePaintDocument doc,Renderer piece,int index)
         {
-            if(doc==null || !character)return 0;
+            if(doc==null || !PaintRoot)return 0;
             var seen=new HashSet<long>();
             foreach(var entry in documents.Values)
             {
                 if(entry.Document!=doc || !entry.Renderer || (entry.Renderer==piece && entry.Slot==index) ||
-                    !entry.Renderer.transform.IsChildOf(character.transform))continue;
+                    !OwnsPaintTransform(entry.Renderer.transform))continue;
                 seen.Add(((long)entry.Renderer.GetInstanceID()<<8)^entry.Slot);
             }
+            if(doc.Property==ClothingMaskProperty)
+                foreach(var named in namedTextures.Values)
+                    if(OtherEquippedMaskSlot(named,doc,piece,index))
+                        seen.Add(((long)named.Edit.Renderer.GetInstanceID()<<8)^named.Info.Slot);
             return seen.Count;
         }
 
@@ -128,12 +132,12 @@ namespace ClothingFitPreview
         // True when another mesh using this document now shows a different image.
         private bool SharedSourceDiverged(DocumentEntry watched,string property,Texture input)
         {
-            if(property==ClothingMaskProperty || !character)return false;
+            if(property==ClothingMaskProperty || !PaintRoot)return false;
             foreach(var entry in documents.Values)
             {
                 if(entry==watched || entry.Document!=watched.Document || !entry.Renderer ||
                     (entry.Renderer==watched.Renderer && entry.Slot==watched.Slot) ||
-                    !entry.Renderer.transform.IsChildOf(character.transform))continue;
+                    !OwnsPaintTransform(entry.Renderer.transform))continue;
                 if(AssignedPaintTexture(LookupOriginalMaskMaterial(entry.Renderer,entry.Slot),property)!=input)return true;
             }
             return false;

@@ -348,19 +348,30 @@ namespace ClothingFitPreview
         // and blue; transparency is never changed.
         internal static Dictionary<int, byte[]> Tiles(float[] image, int w, int h, Color32 color, float strength, Func<int, int, bool> allows)
         {
+            return ColorTiles(image, w, h, color, color, false, strength, allows);
+        }
+
+        internal static Dictionary<int, byte[]> GradientTiles(float[] image, int w, int h, Color32 first, Color32 last, float strength, Func<int, int, bool> allows)
+        {
+            return ColorTiles(image, w, h, first, last, true, strength, allows);
+        }
+
+        private static Dictionary<int, byte[]> ColorTiles(float[] image, int w, int h, Color32 first, Color32 last, bool gradient, float strength, Func<int, int, bool> allows)
+        {
             int size = TexturePaintDocument.TileSize, columns = (w + size - 1) / size;
             var tiles = new Dictionary<int, byte[]>();
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                 {
                     float o = image[y * w + x];
-                    if (o <= 0) continue;
-                    int cover = Mathf.Clamp(Mathf.RoundToInt(o * strength * 255), 0, 255);
+                    if (o < 0 || (!gradient && o == 0)) continue;
+                    int cover = Mathf.Clamp(Mathf.RoundToInt((gradient ? 1f : o) * strength * 255), 0, 255);
                     if (cover == 0 || (allows != null && !allows(x, y))) continue;
                     int key = y / size * columns + x / size;
                     byte[] tile;
                     if (!tiles.TryGetValue(key, out tile)) tiles[key] = tile = new byte[TexturePaintDocument.TileBytes];
                     int at = (y % size * size + x % size) * 8;
+                    Color32 color = gradient ? Color32.Lerp(first, last, o) : first;
                     tile[at] = color.r; tile[at + 1] = color.g; tile[at + 2] = color.b; tile[at + 3] = 255;
                     tile[at + 4] = tile[at + 5] = tile[at + 6] = (byte)cover;
                 }

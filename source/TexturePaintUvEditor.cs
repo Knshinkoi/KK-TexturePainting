@@ -8,6 +8,7 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool uvEditActive, uvPickIsland, uvSolo, uvFocus, uvColorsOpen;
+        private bool showUvsBeforeEditing, showUvsBeforeReopen;
         private UvHandleTool uvHandleTool;
         private Vector2 uvPivot, uvPivotScreen, uvPointerStart;
         private bool uvPrepareSingle;
@@ -27,7 +28,8 @@ namespace ClothingFitPreview
         private bool uvRepeat;
         private readonly HashSet<int> uvSelected = new HashSet<int>();
         private readonly List<int> uvOverlaps = new List<int>();
-        private readonly List<Vector2[]> uvUndo = new List<Vector2[]>(), uvRedo = new List<Vector2[]>();
+        // By Claude (0.50.123): entries are UV positions (Vector2[]) or a Copy texture step (UvCopyStep).
+        private readonly List<object> uvUndo = new List<object>(), uvRedo = new List<object>();
         private int uvActiveChannel { get { return ActivePaintUvChannel; } }
         internal bool UvEditing { get { return uvEditActive; } }
 
@@ -37,6 +39,11 @@ namespace ClothingFitPreview
         }
 
         private void BeginUvEditing()
+        {
+            OpenUvEditorWithGuide(true);
+        }
+
+        private void OpenUvEditorWithGuide(bool showUvs)
         {
             string reason;
             if (!ClothingUvController.CanEdit(character,target,out reason)) throw new InvalidOperationException(reason);
@@ -55,6 +62,8 @@ namespace ClothingFitPreview
             uvEditRenderer = target; uvEditSlot = slot; uvEditChannel = uvActiveChannel; uvEditMesh = mesh;
             uvSelected.Clear(); uvIsland = -1; uvMirrorPairs.Clear();uvMirrorPool.Clear();uvPickPair=false;
             BuildUvEditParts(mesh, uvs, faces);
+            showUvsBeforeEditing = inspectionShowUvs;
+            inspectionShowUvs = showUvs;
             uvEditActive = true; uvPickIsland = uvSolo = uvFocus = uvColorsOpen = false;
             uvHandleTool = UvHandleTool.Move;
             uvLineColor=ColorPreferences.Get("uv-edit-lines",new Color(.08f,.94f,1f));
@@ -74,7 +83,16 @@ namespace ClothingFitPreview
 
         internal void EndUvEditing()
         {
+            uvRoomReview = null; uvRoomReviewRequested = uvRoomApplyRequested = false; uvRoomNotice = null;
+            if (uvCopyReopen)
+            {
+                uvCopyReopen = false;
+                uvCopyKeep = null;
+                DropUvHistoryStash();
+            }
             if (!uvEditActive) return;
+            showUvsBeforeReopen = inspectionShowUvs;
+            inspectionShowUvs = showUvsBeforeEditing;
             CancelUvSpread(); FinishUvDrag(); if (uvColorsOpen) picker.Close();
             uvEditActive = false; uvEditMesh = null; uvEditRenderer = null; uvIslands = null;
             uvCursorPositions = null; uvCursorIslands = null;
@@ -109,29 +127,30 @@ namespace ClothingFitPreview
             var uvPart = uvCheckPart;
             bool bodyTarget = uvPart != CharacterUvPart.None;
             string hint = uvPart == CharacterUvPart.Face
-                ? "Move face UVs in this 2D view. This changes where this face mesh reads its textures, including makeup and overlays. Save the character card or Studio scene to keep the layout."
+                ? "Move face UVs in this 2D view to reposition textures, makeup and overlays."
                 : bodyTarget
-                ? "Move body UVs in this 2D view. This changes where this body mesh reads its textures, including skin overlays. Save the character card or Studio scene to keep the layout."
-                : "Move clothing UVs in this 2D view. This changes where this clothing mesh reads its textures. Save the card or coordinate to keep the layout with this outfit.";
-            bool available = !MultiMeshPainting && CanEditTarget && !Busy && !gesture && !makerFraming;
-            if (MultiMeshPainting) hint = "Turn off Paint across multiple meshes to edit the UV layout of one mesh.";
-            else if (!CanEditTarget) hint = "Choose a visible clothing, body or face mesh to edit its UV layout.";
+                ? "Move body UVs in this 2D view to reposition textures and skin overlays."
+                : "Move clothing UVs in this 2D view to reposition textures on the garment.";
+            // By Claude (0.50.121): also in multi-mesh painting, which pauses while the editor is open.
+            bool available = CanEditTarget && !Busy && !gesture && !makerFraming;
+            if (!CanEditTarget) hint = "Choose a visible clothing, body or face mesh to edit its UV layout.";
             else if (available && !uvEditActive)
             {
                 available = uvCheckAvailable;
                 if (!available) hint = uvCheckReason;
             }
+            if (available && MultiMeshPainting) hint += " Paint across multiple meshes pauses while you edit this mesh's UVs and turns back on when you close the editor.";
             bool previous = GUI.enabled;
             GUI.enabled = previous && (available || uvEditActive);
-            bool clicked = GUILayout.Button(new GUIContent(MultiMeshPainting ? "Open UV editor (Multi-mesh editing is on)" : uvEditActive ? "Close UV editor" : "Open UV editor",
-                uvEditActive ? (bodyTarget ? "Return to painting. Body and face UV edits are kept with this character." : "Return to painting. UV edits are kept with the current outfit.") : hint),
+            bool clicked = GUILayout.Button(new GUIContent(uvEditActive ? "Close UV editor" : "Open UV editor",
+                uvEditActive ? "Return to painting with this UV layout. Save the project to reopen it later, or send the UV changes to keep them on the character." : hint),
                 theme.UvEditorButton, GUILayout.Height(30));
             GUI.enabled = previous;
             if (clicked)
             {
                 if (!uvEditActive)
                 {
-                    try { BeginUvEditing(); }
+                    try { PauseMultiForUvEditing(); BeginUvEditing(); RefreshModelPictureAfterUvChange(); } // By Claude (0.50.121, 0.50.122)
                     catch (Exception ex) { EndUvEditing(); Message("UV editing: " + ex.Message); }
                 }
                 else CloseUvEditorAsked(); // By Claude (0.43.21): asks when moved UVs were not copied
@@ -142,11 +161,16 @@ namespace ClothingFitPreview
         {
             if (!uvEditActive) return;
             bool previous = GUI.enabled;
+            // By Claude (0.50.141): three cards in working order (1 Select, 2 Edit, 3 Fix the image),
+            // then the Make room review, the UV colors and Send UV changes to character as the last step.
+            theme.PrepareCardStyles();
             GUILayout.BeginVertical(theme.MeshPanel);
-            DrawKeepUvToggle();
+            GUILayout.BeginHorizontal(GUILayout.ExpandWidth(true));
+            BeginUvCard(theme.UvCard, theme.CardHeading, "1 · Select",
+                "Choose how clicks pick UVs: single vertices or whole islands.");
             int pick = GUILayout.Toolbar(uvPickIsland ? 1 : 0,new[] {
-                new GUIContent("Vertices","Click a vertex or drag a box from empty space to select points. Ctrl-drag adds and Shift-drag removes points. Backspace cancels a box. Drag a selected point to move it. Switch from Islands to pick only within that island."),
-                new GUIContent("Islands","Click a vertex to select its whole connected island. Other islands stay visible. Use Next overlapping island for islands at exactly the same spot.")});
+                new GUIContent("Vertices",theme.CardVertexIcon,"Click a vertex or drag a box from empty space to select points. Ctrl-drag adds and Shift-drag removes points. Backspace cancels a box. Drag a selected point to move it. Switch from Islands to pick only within that island."),
+                new GUIContent("Islands",theme.CardIslandIcon,"Click a vertex to select its whole connected island. Other islands stay visible. Use Next overlapping island for islands at exactly the same spot.")},theme.CardToggle); // By Claude (0.50.142): pink when chosen
             if ((pick == 1) != uvPickIsland)
             {
                 CancelUvSpread(); FinishUvDrag(); uvSelected.Clear(); uvPickIsland=pick==1;
@@ -156,47 +180,42 @@ namespace ClothingFitPreview
             }
             GUILayout.Label(uvIsland < 0 ? uvIslands.Vertices.Length+" UV islands · "+uvSelected.Count+" vertices selected" :
                 "Island "+(uvIsland+1)+" of "+uvIslands.Vertices.Length+" · "+uvSelected.Count+" vertices selected",theme.MeshDetail);
-            GUILayout.BeginHorizontal();
             bool solo=GUILayout.Toggle(uvSolo,new GUIContent("Show only selected island","Hide the other islands while you work. With this off, all islands remain visible."));
             if(solo!=uvSolo){uvSolo=solo;uvOverlayDirty=true;}
-            if(uvFocus && GUILayout.Button(new GUIContent("Pick vertices across all islands","Release the island focus so you can select a point from any visible island.")))
+            if(uvFocus && GUILayout.Button(new GUIContent("Pick vertices across all islands","Release the island focus so you can select a point from any visible island."),theme.CardButton))
             {uvFocus=false;uvSolo=false;uvOverlayDirty=true;}
-            GUI.enabled = previous && uvOverlaps.Count>1 && !UvSpreadActive;
-            if (GUILayout.Button(new GUIContent("Next overlapping island","Cycle through the islands with vertices at the last picked location.")))
-            {
-                int i=uvOverlaps.IndexOf(uvIsland); SelectUvIsland(uvOverlaps[(i+1)%uvOverlaps.Count]);
-                if(!uvPickIsland)
-                {
-                    uvFocus=true;
-                    foreach(int vertex in uvStacked) if(uvIslands.IslandOf[vertex]==uvIsland){ChooseStackedVertex(vertex);break;}
-                }
-            }
-            GUI.enabled=previous;GUILayout.EndHorizontal();
-            if(!uvPickIsland && StackCount()>1 &&
-                GUILayout.Button(new GUIContent("Next stacked vertex","Pick the next independent vertex at the last clicked point within this island. Only this point becomes selected.")))
-            {
-                int start=uvStacked.IndexOf(activeStackedVertex);
-                for(int step=1;step<=uvStacked.Count;step++)
-                {
-                    int v=uvStacked[(start+step)%uvStacked.Count];
-                    if(uvIslands.IslandOf[v]==uvIsland){ChooseStackedVertex(v);break;}
-                }
-            }
-            GUILayout.Label(uvFocus ? "Click or drag a selection box within the chosen island." : uvPickIsland ? "Click a vertex to select its island." : "Click a vertex or drag a box from empty space. Ctrl adds; Shift removes.",theme.MeshDetail);
+            GUI.enabled = previous && !UvSpreadActive && (uvPickIsland ? uvOverlaps.Count > 1 : StackCount() > 1);
+            GUIContent next = uvPickIsland ? NextOverlappingIsland : NextStackedVertex;
+            if (GUILayout.Button(new GUIContent(next.text, theme.CardStackIcon, next.tooltip), theme.CardButton)) CycleUvPick();
+            GUI.enabled=previous;
+            GUILayout.Label(uvFocus ? "Click or drag a selection box within the chosen island." : uvPickIsland ? "Click a vertex to select its island." : "Click a vertex or drag a box from empty space. Ctrl adds; Shift removes.",theme.CardNote);
+            GUILayout.EndVertical();
+
+            BeginUvCard(theme.UvCard, theme.CardHeading, "2 · Edit",
+                "Undo or redo UV changes, turn the selection by quarter turns (Rotate tool) or spread a collapsed island.");
             GUILayout.BeginHorizontal(); GUI.enabled=previous&&!UvSpreadActive&&uvMouseId==0;
             GUI.enabled=GUI.enabled&&uvUndo.Count!=0;
-            if(GUILayout.Button(new GUIContent("Undo UV edit   Ctrl+Z","Undo one UV change in this editing session.")))ApplyUvHistory(uvUndo,uvRedo);
+            if(GUILayout.Button(new GUIContent("Undo   Ctrl+Z",theme.CardUndoIcon,"Undo one UV change in this editing session. After Copy texture to moved UVs, the first Undo removes the copied texture from every texture it went to (the island stays moved); the next one undoes the move."),theme.CardButton))ApplyUvHistory(uvUndo,uvRedo);
             GUI.enabled=previous&&!UvSpreadActive&&uvMouseId==0&&uvRedo.Count!=0;
-            if(GUILayout.Button(new GUIContent("Redo UV edit   Ctrl+Y","Restore the last UV change you undid.")))ApplyUvHistory(uvRedo,uvUndo);
+            if(GUILayout.Button(new GUIContent("Redo   Ctrl+Y",theme.CardRedoIcon,"Restore the last UV change or texture copy you undid."),theme.CardButton))ApplyUvHistory(uvRedo,uvUndo);
             GUI.enabled=previous; GUILayout.EndHorizontal();
-            DrawUvTextureCopy(theme); // By Claude (0.43.21)
             if(uvHandleTool==UvHandleTool.Rotate)
             {
                 GUILayout.BeginHorizontal();GUI.enabled=previous&&uvSelected.Count>1&&!UvSpreadActive;
-                if(GUILayout.Button(new GUIContent("−90°","Rotate the selected UVs clockwise by one quarter turn in the texture.")))QuarterTurn(-1);
-                if(GUILayout.Button(new GUIContent("+90°","Rotate the selected UVs counterclockwise by one quarter turn in the texture.")))QuarterTurn(1);
+                if(GUILayout.Button(new GUIContent("−90°","Rotate the selected UVs clockwise by one quarter turn in the texture."),theme.CardButton))QuarterTurn(-1);
+                if(GUILayout.Button(new GUIContent("+90°","Rotate the selected UVs counterclockwise by one quarter turn in the texture."),theme.CardButton))QuarterTurn(1);
                 GUI.enabled=previous;GUILayout.EndHorizontal();
             }
+            DrawUvSpreadOptions(theme);
+            GUILayout.EndVertical();
+
+            BeginUvCard(theme.UvCardImage, theme.CardHeadingImage, "3 · Fix the image",
+                "These buttons change the texture image too, not only the UVs: they copy or move the painted look along with the island.");
+            DrawUvTextureCopy(theme); // By Claude (0.43.21)
+            DrawUvIslandRoom(theme);
+            GUILayout.EndVertical();
+            GUILayout.EndHorizontal();
+            DrawUvIslandRoomReview(theme);
             if(uvColorsOpen)
             {
                 Color line=picker.Draw("uv-edit-lines","UV lines",uvLineColor,theme,"UV lines");
@@ -212,12 +231,23 @@ namespace ClothingFitPreview
                     if(otherLine!=uvOtherLineColor || otherPoint!=uvOtherPointColor){uvOverlayDirty=true;ClearInspectionUvCaches();uvOtherLineColor=otherLine;uvOtherPointColor=otherPoint;}
                 }
             }
-            DrawUvSpreadOptions(theme);
+            DrawMeshSendPointer(false, theme); // By Claude (0.50.143): the Send button lives in Save and export only
             GUILayout.EndVertical();
+        }
+
+        // By Claude (0.50.141): one of the three option cards. 0.50.142: a minimum width alone also capped
+        // each card at that width (the cards stayed narrow and squashed). The same minimum and a large
+        // maximum let the three cards share the panel width equally, and still shrink with the window.
+        private static readonly GUILayoutOption[] UvCardSize = { GUILayout.MinWidth(150), GUILayout.MaxWidth(10000), GUILayout.ExpandWidth(true) };
+        private static void BeginUvCard(GUIStyle card, GUIStyle heading, string title, string hint)
+        {
+            GUILayout.BeginVertical(card, UvCardSize);
+            GUILayout.Label(new GUIContent(title, hint), heading);
         }
 
         private void SelectUvIsland(int island)
         {
+            if (uvIsland!=island) { uvRoomReview=null; uvRoomNotice=null; }
             uvIsland=island; uvSelected.Clear();
             if(uvPickIsland)foreach(int v in uvIslands.Vertices[island])uvSelected.Add(v);
             uvOverlayDirty=true;
@@ -239,22 +269,57 @@ namespace ClothingFitPreview
             return n;
         }
 
+        private static readonly GUIContent NextOverlappingIsland = new GUIContent("Next overlapping island", "Click a point shared by two or more islands, then press here to select the next island at that spot.");
+        private static readonly GUIContent NextStackedVertex = new GUIContent("Next stacked vertex", "Click a point where two or more separate vertices of this island line up, then press here to select the next one.");
+
+        private void CycleUvPick()
+        {
+            if (uvPickIsland)
+            {
+                int current = uvOverlaps.IndexOf(uvIsland);
+                SelectUvIsland(uvOverlaps[(current + 1) % uvOverlaps.Count]);
+                return;
+            }
+            int start = uvStacked.IndexOf(activeStackedVertex);
+            for (int step = 1; step <= uvStacked.Count; step++)
+            {
+                int vertex = uvStacked[(start + step) % uvStacked.Count];
+                if (uvIslands.IslandOf[vertex] == uvIsland) { ChooseStackedVertex(vertex); break; }
+            }
+        }
+
         private void ChooseStackedVertex(int vertex)
         {
             activeStackedVertex=vertex;uvSelected.Clear();uvIslands.SelectCorner(uvSelected,vertex,true);uvOverlayDirty=true;
         }
 
-        private void ApplyUvHistory(List<Vector2[]> from, List<Vector2[]> to)
+        private void ApplyUvHistory(List<object> from, List<object> to)
         {
+            if (from.Count == 0) return;
+            var roomStep = from[from.Count-1] as RoomStep;
+            if (roomStep != null)
+            {
+                if (!MoveRoomStep(roomStep, from == uvRedo)) return;
+                from.RemoveAt(from.Count-1); to.Add(roomStep); return;
+            }
+            var step = from[from.Count-1] as UvCopyStep; // By Claude (0.50.123)
+            if (step != null)
+            {
+                if (!MoveUvCopyStep(step, from == uvRedo)) return;
+                from.RemoveAt(from.Count-1); to.Add(step);
+                return;
+            }
             var prior = uvPositions;
-            if (!CommitUvPositions(from[from.Count-1])) return;
+            if (!CommitUvPositions((Vector2[])from[from.Count-1])) return;
             from.RemoveAt(from.Count-1); PushUvUndo(to,prior);
         }
-        private static void PushUvUndo(List<Vector2[]> list, Vector2[] values)
+        private static void PushUvUndo(List<object> list, Vector2[] values)
         {
             // Cap history by bytes as well as count for unusually large meshes.
+            // By Claude (0.50.123): a Copy texture step is never dropped by this cap.
             int cap = Math.Max(1,Math.Min(12,(4*1024*1024)/Math.Max(8,values.Length*8)));
-            if (list.Count >= cap) list.RemoveAt(0);
+            int positions = 0; foreach (var entry in list) if (entry is Vector2[]) positions++;
+            if (positions >= cap) { int first = list.FindIndex(entry => entry is Vector2[]); if (first >= 0) list.RemoveAt(first); }
             list.Add(values);
         }
 
@@ -264,11 +329,14 @@ namespace ClothingFitPreview
             {
                 if (!UvTargetCurrent() || Busy || gesture || !CanEditTarget)
                     throw new InvalidOperationException("The mesh changed or is busy. Open the UV editor again.");
+                PrepareModelHandover(); // By Claude (0.50.122): the model keeps a padded picture through the change
                 CommitUvParts(next);
+                uvRoomReview=null; uvRoomNotice=null;
                 uvPositions = next; uvOverlayDirty = true;
                 uvOverlaps.Clear();uvStacked.Clear();activeStackedVertex=-1;
                 ClearInspectionUvCaches(); ClearTextureGeometryCaches(); InvalidateGpuSeams(); ReleaseGpuTargets();
                 CaptureSurface();
+                RefreshModelPictureAfterUvChange(); // By Claude (0.50.122)
                 return true;
             }
             catch (Exception ex) { EndUvEditing(); Message("UV editing: "+ex.Message); return false; }

@@ -10,6 +10,8 @@ namespace ClothingFitPreview
         private readonly Dictionary<long,List<int>> chartCells=new Dictionary<long,List<int>>();
         private readonly HashSet<int> overlapChecked=new HashSet<int>();
         private float chartCellSize,chartOrientation,chartEpsilon,chartReach;
+        internal float SmearChartCellSize { get { return chartCellSize; } }
+        internal float SmearChartReach { get { return chartReach; } }
 
         // Grow one shared chart in surface-distance order. A candidate cannot
         // damage an already usable part of the impression. Closure faces that
@@ -88,6 +90,31 @@ namespace ClothingFitPreview
         }
 
         private static long ChartKey(int x,int y) { return ((long)x<<32)^(uint)y; }
+
+        internal bool TryFindChartFace(Vector2 point, out int face, out Vector3 bary)
+        {
+            face = -1;
+            bary = Vector3.zero;
+            if (chartCellSize <= 0 || Mathf.Abs(point.x) > chartReach || Mathf.Abs(point.y) > chartReach) return false;
+            int x = Mathf.FloorToInt(point.x / chartCellSize), y = Mathf.FloorToInt(point.y / chartCellSize);
+            List<int> candidates;
+            if (!chartCells.TryGetValue(ChartKey(x, y), out candidates)) return false;
+            float best = -.00001f;
+            foreach (int id in candidates)
+            {
+                MappedFace triangle = mapped[id];
+                Vector2 ab = triangle.B - triangle.A, ac = triangle.C - triangle.A, d = point - triangle.A;
+                float area = Cross(ab, ac);
+                if (Mathf.Abs(area) < 1e-20f) continue;
+                float v = Cross(d, ac) / area, w = Cross(ab, d) / area, u = 1f - v - w;
+                float inside = Mathf.Min(u, Mathf.Min(v, w));
+                if (inside <= best) continue;
+                best = inside;
+                face = id;
+                bary = new Vector3(u, v, w);
+            }
+            return face >= 0;
+        }
         private void CellBounds(MappedFace face,out int x0,out int y0,out int x1,out int y1)
         {
             // Clamp grid coordinates, not artwork. Outlying bounds share the

@@ -235,7 +235,11 @@ namespace ClothingFitPreview
             internal int Width, Height;
             internal byte[] Alpha, Selection;
             internal float[] Image;
+            internal bool TwoPointOmbre;
             internal byte[] Rgba; // By Claude (0.50.5): Pattern border As painted (straight colors per pixel)
+            // By Claude (0.50.120): 1 where the pieces' faces cover the pixel (before the 4 px edge spread).
+            // The layer keeps only these, so edge padding can fill the pixels past the UV edges.
+            internal byte[] Inside;
             internal readonly List<BakePiece> Pieces = new List<BakePiece>();
         }
 
@@ -297,11 +301,13 @@ namespace ClothingFitPreview
             new GUIContent("Top light", "A pretend light from the direction you choose: surfaces facing it get lighter, surfaces facing away get darker."),
             new GUIContent("Thickness glow", "A light, tinted glow where nothing is behind the cloth (frills, loose sleeves, skirt edges), as if light shines through it."),
             new GUIContent("Hem fade", "A soft band along the garment's open edges (hems, sleeve ends, the neck) that fades out away from them."),
-            new GUIContent("Ombre", "A smooth color fade over the whole garment, top to bottom, front to back or side to side, flowing across the seams."),
+            new GUIContent("Ombre", "Fade along the garment, or choose two points and colors on the model. The gradient runs across checked pieces."),
             new GUIContent("Dust", "A soft dusty layer on surfaces that face up, like shoulders and the tops of folds."),
             new GUIContent("Wet", "A darker band from the bottom of the garment upward with a soft edge, like fabric that soaked up water."),
             new GUIContent("Gloss accents", "Place a painted shine on a curved surface like leather, vinyl or metal. Choose the center on the model, then preview the highlight."),
-            new GUIContent("Pattern border", "A repeating ornament band (scrollwork, Greek key, rope, your own pictures) along an edge, a selection outline, the UV seams or a drawn path. It follows the cloth across seams and around corners.") // By Claude (0.50.5)
+            new GUIContent("Pattern border", "A repeating ornament band (scrollwork, Greek key, rope, your own pictures) along an edge, a selection outline, the UV seams or a drawn path. It follows the cloth across seams and around corners."),
+            new GUIContent("Bake relief", "Make the edge of a painted or selected shape catch the light. Save the raised or sunken edge on a normal map."),
+            new GUIContent("Noise", "Add a layer of grain to the open texture. You can cover the mesh, a selection, or just the paint on a layer.")
         };
         private static readonly int[] AoRays = { 32, 64, 128 };
         private static readonly GUIContent[] AoQualityContent = {
@@ -313,6 +319,7 @@ namespace ClothingFitPreview
         // The Eyedropper also sets the color of the chosen bake effect.
         private void UseBakeColor(Color selected)
         {
+            if (bakeEffect >= BakeReliefTile) return;
             selected.a = 1;
             int effect = Mathf.Clamp(bakeEffect, 0, bakeColors.Length - 1);
             bakeColors[effect] = selected;
@@ -328,7 +335,7 @@ namespace ClothingFitPreview
             if (!panel)
             {
                 bool open = GUILayout.Toggle(bakeOpen, new GUIContent(" Bake effects…", theme.IconBake,
-                    "Add effects worked out from the garment's shape as a new layer: shading in the folds, highlights on the edges, stitching along the seams. Good for clothes with flat coloring. Undo removes the layer."), theme.LayerGroupButtonEffects);
+                    "Preview shading, highlights, stitching, relief or noise. Keep the result on a separate layer."), theme.LayerGroupButtonEffects);
                 if (open != bakeOpen) OpenLayerPanel(open ? 2 : 0);
                 return;
             }
@@ -338,7 +345,7 @@ namespace ClothingFitPreview
             GUILayout.BeginVertical(theme.MeshPanel);
             if (bakeJob != null)
             {
-                if (bakeJob.FormShading && bakeOpen) MarkFormLightGuideVisible();
+                if (HasBakeLightGuide && bakeOpen) MarkFormLightGuideVisible();
                 GUILayout.Label("Baking " + bakeJob.Name + "… " + Mathf.RoundToInt(bakeJob.Progress * 100) + "%", theme.MeshDetail);
                 GUI.enabled = before;
                 theme.PrepareBakeStyles();
@@ -347,6 +354,16 @@ namespace ClothingFitPreview
                 return;
             }
             DrawBakeEffectChoice(theme);
+            if (bakeEffect == BakeReliefTile || bakeEffect == BakeNoiseTile)
+            {
+                UiExplanations.BakeControls=true;
+                try { if (bakeEffect == BakeReliefTile) DrawLayerRelief(theme); else DrawNoiseBake(theme); }
+                finally { UiExplanations.BakeControls=false; GUI.enabled=before; }
+                if (bakeStatusTile == bakeEffect && !String.IsNullOrEmpty(bakeStatusText))
+                    GUILayout.Label(bakeStatusText,theme.MeshDetail);
+                GUILayout.EndVertical();
+                return;
+            }
             if (bakeEffect == BakeShading)
             {
                 DrawShadingMode(theme);
@@ -399,37 +416,44 @@ namespace ClothingFitPreview
             }
             else DrawMoreBakeSettings(theme); // By Claude (0.43.92)
             int effect = bakeEffect;
-            DrawVisibleBakeEdges(effect);
+            bool twoPoint = effect == BakeOmbre && ombreTwoPoints;
+            Vector3 gradientAxis; float gradientMin, gradientMax;
+            if (!twoPoint) DrawVisibleBakeEdges(effect);
             DrawBakeColorOptions(theme, effect); // By Claude (0.43.94): one color, or from the texture
             string why = document.IsNormalMap ? "Effects are baked into color textures. Choose the Main texture (or another color texture) first." :
                 surface == null || surface.Positions == null ? "Click the garment once so its shape is read, then bake." :
                 effect == BakeShading && formShading && !FormSourceSelected ? "Choose at least one shading source." :
+                twoPoint && !TryOmbreAxis(out gradientAxis, out gradientMin, out gradientMax) ? "Pick two different points on the model before previewing." :
                 effect == BakeGloss && !GlossPlaced ? "Use Place highlight and click the model before previewing." :
                 effect == BakePattern && patternNone && patternPiping == 0 ? "With No pattern, choose On the line or Both sides under Lines: the lines are all that is baked." : // By Claude (0.50.8)
                 effect == BakePattern && patternFollow == 1 && document.ColorSelectionMask == null ? "Make a pixel selection first (Select area: Select by color or Brush selection); the border follows its outline." :
                 effect == BakePattern && patternFollow == 3 && paintPath.Points.Count < 2 ? "Draw a path on the model with the Path tool (Z) first; the border follows it." :
                 effect == BakeStitches && stitchFollow == 1 && document.ColorSelectionMask == null ? "Make a pixel selection first (Select area: Select by color or Brush selection); the stitches follow its outline." : null;
             string area;
-            if (effect == BakeShading && formShading)
+            if (twoPoint)
+                area = "The gradient spans both points across the selected areas, or across the painting targets when no area is selected.";
+            else if (effect == BakeShading && formShading)
                 area = PaintAcrossCheckedMeshes ? "Uses selected areas on checked meshes, or all checked meshes if nothing is selected." :
                     "Uses the selected faces and any enabled pixel selection. With no selection, the whole surface can be shaded.";
             else
             {
                 bool selected = surface != null && surface.SelectedFaces.Count > 0;
                 int sharing = PaintAcrossCheckedMeshes ? 0 : SharedMeshCount(document, target, slot);
-                string reach = PaintAcrossCheckedMeshes ? "All " + multiTargets.Count + " checked meshes get it (one layer per texture, one Undo)." :
+                string reach = PaintAcrossCheckedMeshes ? (HasMultiFormSelection()
+                        ? "Only the checked meshes with a selection get it, inside their selections (one layer per texture, one Undo). Checked meshes with nothing selected are left out."
+                        : "All " + multiTargets.Count + " checked meshes get it (one layer per texture, one Undo).") :
                     sharing > 0 ? "This texture is shared with " + sharing + (sharing == 1 ? " other mesh" : " other meshes") + ": all of them get it in one layer." :
                     "The whole garment piece gets it.";
                 area = reach + (selected ? " Only the selected faces of this mesh get it." : "") +
                     (document.ColorSelectionMask != null ? " The pixel selection limits it too." : "");
             }
-            GUILayout.Label(new GUIContent("Uses the current pose. See-through parts are left out. The Eyedropper also sets this color. " + area,
+            GUILayout.Label(new GUIContent("Uses the current pose. See-through parts are left out. " + (twoPoint ? "" : "The Eyedropper also sets this color. ") + area,
                 "Effects that follow surfaces or edges use the outside of matching front and back copies that share texture pixels. You can still select one side or work on a lining with its own texture area."), theme.MeshDetail);
             if (why != null) GUILayout.Label(why, theme.MeshDetail);
-            bakeAsSelection = GUILayout.Toggle(bakeAsSelection, new GUIContent("Make a selection instead of a layer",
-                "Turn the effect into a selected area (where it is at least half strong) instead of paint, so you can paint, tint, blur or fill it with any tool. It replaces the current selected area. Undo restores it."));
+            if (!twoPoint) bakeAsSelection = GUILayout.Toggle(bakeAsSelection, new GUIContent("Make a selection instead of a layer",
+                "Turn the effect into a selected area (where it is at least half strong) instead of paint, so you can paint, tint, blur or fill it with any tool. It replaces the current selected area, keeping only the part inside it. Undo restores it."));
             // By Claude (0.43.93): layers are previewed first (Preview / Update preview / Keep as layer / Discard).
-            if (!bakeAsSelection)
+            if (twoPoint || !bakeAsSelection)
             {
                 DrawBakePreviewButtons(theme, effect, why == null && !Busy && !gesture && (bakePreview != null || document.Layers.Count < TexturePaintDocument.MaxLayers), before);
                 GUILayout.EndVertical();
@@ -447,7 +471,17 @@ namespace ClothingFitPreview
 
         // By Claude (0.43.92): effects in two rows, ordered by use.
         private const int BakeCavity = 3, BakeTopLight = 4, BakeGlow = 5, BakeHem = 6, BakeOmbre = 7, BakeDust = 8, BakeWet = 9, BakeGloss = 10;
-        private static readonly int[][] BakeRows = { new[] { BakeShading, BakeEdges, BakeCavity, BakeTopLight, BakeGlow, BakeGloss }, new[] { BakeStitches, BakeHem, BakeOmbre, BakeDust, BakeWet, BakePattern } };
+        private const int BakeReliefTile = 12, BakeNoiseTile = 13;
+        private int bakeStatusTile;
+        private string bakeStatusText;
+
+        private void ReportBakeStatus(int tile,string text)
+        {
+            bakeStatusTile=tile;
+            bakeStatusText=text;
+            Message(text);
+        }
+        private static readonly int[][] BakeRows = { new[] { BakeShading, BakeEdges, BakeCavity, BakeTopLight, BakeGlow, BakeGloss, BakeReliefTile }, new[] { BakeStitches, BakeHem, BakeOmbre, BakeDust, BakeWet, BakePattern, BakeNoiseTile } };
         private bool bakeAsSelection;
         private float dirtWidthMm = 4f, dirtStrength = 100f, dirtSoften = 1f;
         private float lightAround = 0f, lightHeight = 50f, lightStrength = 60f, lightSoften = 2f;
@@ -481,15 +515,26 @@ namespace ClothingFitPreview
                 float w = area.width / row.Length;
                 for (int i = 0; i < row.Length; i++)
                 {
-                    int id = row[i], k = r * 6 + i;
+                    int id = row[i], k = i == 6 ? 12 + r : r * 6 + i;
                     bool on = id == bakeEffect;
                     var tile = new Rect(area.x + i * w, area.y, w, area.height);
-                    var content = new GUIContent(BakeEffectContent[id].text, on ? theme.BakeEffectIconsOn[k % 12] : theme.BakeEffectIcons[k % 12], BakeEffectContent[id].tooltip);
-                    if (GUI.Button(tile, UiExplanations.Content(content), on ? theme.BakeEffectTilesOn[i % 6] : theme.BakeEffectTiles[i % 6]) && !on)
+                    bool enabledBefore = GUI.enabled;
+                    bool switchingTextureBake = id >= BakeReliefTile || bakeEffect >= BakeReliefTile;
+                    bool ready = on || !switchingTextureBake || (bakePreview == null && !Busy);
+                    var content = new GUIContent(BakeEffectContent[id].text, on ? theme.BakeEffectIconsOn[k] : theme.BakeEffectIcons[k],
+                        ready ? BakeEffectContent[id].tooltip : "Finish the current bake and keep or discard its preview first.");
+                    GUI.enabled = enabledBefore && ready;
+                    if (GUI.Button(tile, UiExplanations.Content(content), on ? theme.BakeEffectTilesOn[i] : theme.BakeEffectTiles[i]) && !on)
                     {
+                        if (bakeEffect == BakeReliefTile) EndReliefEffect();
+                        bakeStatusText=null;
+                        CancelOmbrePick();
                         bakeEffect = id;
+                        if (bakeEffect == BakeReliefTile) BeginReliefEffect();
                         if (bakeEffect != BakeGloss) glossPickTarget = null;
                     }
+                    GUI.enabled = enabledBefore;
+                    if (id == BakeReliefTile || id == BakeNoiseTile) UiExplanations.HintRect(tile,content.tooltip,true);
                 }
             }
         }
@@ -500,8 +545,30 @@ namespace ClothingFitPreview
             return effect == BakeCavity && taperedInk ? "Tapered ink" : BakeEffectContent[effect].text;
         }
 
+        private readonly bool[] bakeNormalMap = new bool[BakeEffectContent.Length];
+        private readonly bool[] bakeDetailNormalMap = new bool[BakeEffectContent.Length];
+
+        private static bool UsesSurfaceNormalMaps(int effect)
+        {
+            return effect == BakeTopLight || effect == BakeDust || effect == BakeGloss;
+        }
+
+        private FormNormalCapture BakeNormalCapture(int effect, bool form)
+        {
+            bool main = form ? formNormalMap : UsesSurfaceNormalMaps(effect) && bakeNormalMap[effect];
+            bool detail = form ? formDetailNormalMap : UsesSurfaceNormalMaps(effect) && bakeDetailNormalMap[effect];
+            return main || detail ? new FormNormalCapture { Main = main, Detail = detail } : null;
+        }
+
         private void DrawMoreBakeSettings(UiTheme theme)
         {
+            if (UsesSurfaceNormalMaps(bakeEffect))
+            {
+                GUILayout.BeginHorizontal();
+                bakeNormalMap[bakeEffect] = GUILayout.Toggle(bakeNormalMap[bakeEffect], new GUIContent("Normal map", "Include the surface direction from each material's normal map in this effect."));
+                bakeDetailNormalMap[bakeEffect] = GUILayout.Toggle(bakeDetailNormalMap[bakeEffect], new GUIContent("Detail normal map", "Include the fine surface direction from each material's detail normal map."));
+                GUILayout.EndHorizontal();
+            }
             if (bakeEffect == BakeCavity)
             {
                 DrawInkSettings(theme);
@@ -517,6 +584,7 @@ namespace ClothingFitPreview
             {
                 lightAround = Mathf.Round(PaintSlider("Light from", lightAround, -180, 180, "°", "Where the light comes from, around the character: 0 is the front, 90 the character's left side, -90 the right side, 180 behind.", theme, false));
                 lightHeight = Mathf.Round(PaintSlider("Light height", lightHeight, -90, 90, "°", "How high the light is: 90 straight above, 0 level with the garment, negative from below.", theme, false));
+                DrawFormLightGuideToggle(theme);
                 lightStrength = Mathf.Round(PaintSlider("Strength", lightStrength, 10, 200, "%", "How strong the light and shade are.", theme, false));
                 lightSoften = Mathf.Round(PaintSlider("Soften", lightSoften, 0, 16, " px", "Blur the result a little in the texture.", theme, false));
                 if (!bakeFromTexture[BakeTopLight]) BakeShadeColor = picker.Draw(BakeShadeColorId, "Shade color", BakeShadeColor, theme, "Display color");
@@ -534,14 +602,7 @@ namespace ClothingFitPreview
                 hemStrength = Mathf.Round(PaintSlider("Strength", hemStrength, 10, 200, "%", "How strong the band is at the edge.", theme, false));
                 hemSoften = Mathf.Round(PaintSlider("Soften", hemSoften, 0, 16, " px", "Blur the band a little in the texture.", theme, false));
             }
-            else if (bakeEffect == BakeOmbre)
-            {
-                ombreAxis = GUILayout.Toolbar(Mathf.Clamp(ombreAxis, 0, 2), OmbreAxisContent, theme.BakeSetting);
-                ombreStart = Mathf.Round(PaintSlider("Fade starts at", ombreStart, 0, 100, "%", "Where the color starts to appear, from the start of the direction (0%) to its end (100%).", theme, false));
-                ombreEnd = Mathf.Round(PaintSlider("Full color at", ombreEnd, 0, 100, "%", "Where the color reaches full strength.", theme, false));
-                ombreStrength = Mathf.Round(PaintSlider("Strength", ombreStrength, 10, 100, "%", "How strong the color is where it is full.", theme, false));
-                ombreFlip = GUILayout.Toggle(ombreFlip, new GUIContent("Reverse the direction", "Put the color at the start of the direction instead (for example at the top instead of the bottom)."));
-            }
+            else if (bakeEffect == BakeOmbre) DrawOmbreSettings(theme);
             else if (bakeEffect == BakeDust)
             {
                 dustSpread = Mathf.Round(PaintSlider("Spread", dustSpread, 0, 100, "%", "How far from facing straight up a surface may turn and still gather dust. Low: only flat tops. High: slopes too.", theme, false));
@@ -606,13 +667,13 @@ namespace ClothingFitPreview
             internal bool TaperedInk;
             internal float AxisMin, AxisMax, Lowest;
             internal float DirtWidth, GlowDepth, HemWidth, OmbreStart, OmbreEnd, DustSpread, WetHeight, WetEdge;
-            internal bool OmbreFlip;
+            internal bool OmbreFlip, TwoPointOmbre;
             internal int Rays;
         }
 
         private BakeFrame MakeBakeFrame(List<BakePiece> pieces, int effect)
         {
-            Transform frame = character ? character.transform : null;
+            Transform frame = PaintRoot;
             var f = new BakeFrame
             {
                 Up = frame ? frame.up : Vector3.up, Forward = frame ? frame.forward : Vector3.forward, Right = frame ? frame.right : Vector3.right,
@@ -622,14 +683,22 @@ namespace ClothingFitPreview
                 Rays = AoRays[Mathf.Clamp(aoQuality, 0, 2)]
             };
             f.GlossView = frame ? frame.TransformDirection(glossViewLocal) : glossViewLocal;
-            f.GlossLight = frame ? frame.TransformDirection(glossLightLocal) : glossLightLocal;
+            f.GlossLight = BakeWorldLight(BakeGloss);
             f.GlossAngle = glossWidth * Mathf.Deg2Rad;
             f.TaperedInk = taperedInk;
             f.InkThreshold = Mathf.Cos(inkCreaseAngle * Mathf.Deg2Rad);
             f.InkTaper = inkTaperMm / 1000f;
             bool form = effect == BakeShading && formShading;
-            f.Light = form ? FormLightDirection() : BakeLightDirection(f.Up, f.Forward, f.Right, lightAround, lightHeight);
+            f.Light = BakeWorldLight(form ? BakeShading : BakeTopLight);
             if (form) return f;
+            if (effect == BakeOmbre && ombreTwoPoints)
+            {
+                if (!TryOmbreAxis(out f.Axis, out f.AxisMin, out f.AxisMax))
+                    throw new InvalidOperationException("Choose two different points on the current painting targets.");
+                f.TwoPointOmbre = true;
+                f.OmbreStart = 0; f.OmbreEnd = 1; f.OmbreFlip = false;
+                return f;
+            }
             f.Axis = ombreAxis == 0 ? -f.Up : ombreAxis == 1 ? -f.Forward : f.Right;
             f.AxisMin = float.MaxValue; f.AxisMax = float.MinValue; f.Lowest = float.MaxValue;
             foreach (var piece in pieces)
@@ -711,7 +780,9 @@ namespace ClothingFitPreview
             {
                 CaptureSurface();
                 CaptureMultiSurfaces();
-                bool onlySelected = selectedAreasOnly && HasMultiFormSelection();
+                // By Claude (0.50.113): every effect, like Form shading, leaves out the checked meshes with
+                // nothing selected while any checked mesh has a selection.
+                bool onlySelected = HasMultiFormSelection();
                 foreach (var item in multiTargets)
                 {
                     if (!BakeableMultiTarget(item)) continue;
@@ -732,7 +803,7 @@ namespace ClothingFitPreview
                 foreach (var entry in documents.Values)
                 {
                     if (entry.Document != document || !RendererVisibleWithoutEditingFocus(entry.Renderer)) continue;
-                    if (!character || !entry.Renderer.transform.IsChildOf(character.transform) || !first(entry.Renderer, entry.Slot)) continue;
+                    if (!OwnsPaintTransform(entry.Renderer.transform) || !first(entry.Renderer, entry.Slot)) continue;
                     var shared = new TexturePaintSurface();
                     Material material;
                     try
@@ -782,7 +853,7 @@ namespace ClothingFitPreview
                 }
                 catch (Exception) { piece.Normals = null; } // falls back to the triangles' own facing
             if (formCapture != null)
-                piece.FormMaps = CaptureFormNormalSources(piece, data, material, formNormalMap, formDetailNormalMap, formCapture);
+                piece.FormMaps = CaptureFormNormalSources(piece, data, material, formCapture.Main, formCapture.Detail, formCapture);
             try { piece.Cutout = ResolvePaintCutout(renderer, pieceSlot, ClothingUvController.MeshForRenderer(renderer), material, from.UvChannel == 0 ? from.UV : null, true); }
             catch (Exception) { piece.Cutout = null; } // no transparency information: everything counts as visible
             return piece;
@@ -920,22 +991,24 @@ namespace ClothingFitPreview
         private void StartBakeEffect(int effect)
         {
             if (bakeJob != null || document == null || !target) return;
-            var replaces = bakeAsSelection ? null : bakePreview;
+            bool twoPoint = effect == BakeOmbre && ombreTwoPoints;
+            bool asSelection = bakeAsSelection && !twoPoint;
+            var replaces = asSelection ? null : bakePreview;
             if (replaces != null && !BakePreviewReplaceable())
                 throw new InvalidOperationException("the preview changed. Review the layers before baking again.");
             glossPickTarget = null;
             bool form = effect == BakeShading && formShading;
             if (form && !FormSourceSelected) throw new InvalidOperationException("choose at least one shading source");
             float formWidth = formWidthMm / 1000f, formTaper = formTaperMm / 1000f;
-            var formCapture = form && (formNormalMap || formDetailNormalMap) ? new FormNormalCapture() : null;
-            List<BakePiece> pieces = CollectBakePieces(BakeNeedsNormals(effect), form, formCapture);
+            var formCapture = BakeNormalCapture(effect, form);
+            List<BakePiece> pieces = CollectBakePieces(BakeNeedsNormals(effect), form || twoPoint, formCapture);
             if (form && !formMeshShape)
             {
                 pieces.RemoveAll(piece => piece.FormMaps == null);
                 if (pieces.Count == 0) throw new InvalidOperationException("none of the surfaces being baked has a selected normal map");
                 foreach (var piece in pieces) piece.IncludeFormMesh = false;
             }
-            var visibilityCapture = FollowVisibleBakeEdges(effect) ? new BakeVisibilityCapture() : null;
+            var visibilityCapture = twoPoint || FollowVisibleBakeEdges(effect) ? new BakeVisibilityCapture() : null;
             if (visibilityCapture != null)
                 foreach (var piece in pieces) piece.VisibleEdges = CaptureBakeVisibility(piece, visibilityCapture);
             bool visibleEdges = visibilityCapture != null && pieces.Exists(piece => piece.VisibleEdges != null);
@@ -945,7 +1018,7 @@ namespace ClothingFitPreview
             PatternJob patternJob = effect == BakePattern ? MakePatternJob(pieces) : null; // By Claude (0.50.5)
             float strength = BakeStrengthFor(effect);
             var job = new BakeJob { Color = bakeColors[effect], Strength = strength, Name = BakeLayerNames[effect], Multi = PaintAcrossCheckedMeshes, IgnoreSelectionLimit = form || follow == 1,
-                Signed = effect == BakeTopLight, AsSelection = bakeAsSelection, ShadeColor = BakeShadeColor, Effect = effect, Key = BakeGeometryKey(effect),
+                Signed = effect == BakeTopLight, AsSelection = asSelection, ShadeColor = BakeShadeColor, Effect = effect, Key = BakeGeometryKey(effect),
                 Replaces = replaces, ViewedDocument = document, VisibleEdges = visibleEdges };
             job.FormShading = form;
             if (form) job.Name = "Form shading";
@@ -962,14 +1035,15 @@ namespace ClothingFitPreview
                     var doc = piece.Document;
                     if (!job.AsSelection && !BakeLayerAvailable(replaces, doc)) continue;
                     if (follow == 1 && doc.ColorSelectionMask == null) continue; // Selection edge: only textures with a selection
-                    texture = new BakeTexture { Document = doc, Width = doc.Width, Height = doc.Height };
+                    texture = new BakeTexture { Document = doc, Width = doc.Width, Height = doc.Height, TwoPointOmbre = twoPoint };
                     bool limitFormPixels = form && HasPartialPixelSelection(doc);
                     job.Textures.Add(texture);
-                    int workspacePerPixel = effect == BakePattern ? 20 : 12;
+                    int workspacePerPixel = effect == BakePattern ? 20 : 13; // By Claude (0.50.120): +1 for Inside
                     if (visibleEdges) workspacePerPixel++;
                     if (limitFormPixels) workspacePerPixel += formTaper > 0f ? 3 : 1;
                     bytes += (long)doc.Width * doc.Height * workspacePerPixel;
                 }
+                if (piece.FormMaps != null) bytes += (long)(piece.Triangles.Length / 3) * 40;
                 texture.Pieces.Add(piece);
                 job.Meshes++; job.Faces += piece.FaceCount;
             }
@@ -1009,7 +1083,7 @@ namespace ClothingFitPreview
                 {
                     Func<bool> cancel = delegate { return job.Cancel; };
                     if (prepareSides) PrepareBakeSurfaceSides(job, orientation, frame.TaperedInk, cancel);
-                    if (job.VisibleEdges && (effect == BakeOmbre || effect == BakeWet)) ApplyVisibleBakeRange(job, frame, cancel);
+                    if (job.VisibleEdges && !frame.TwoPointOmbre && (effect == BakeOmbre || effect == BakeWet)) ApplyVisibleBakeRange(job, frame, cancel);
                     if (effect == BakePattern) { BakePatternTextures(job, patternJob, cancel); job.Progress = 1; return; } // By Claude (0.50.5)
                     int total = 0, done = 0;
                     foreach (var texture in job.Textures) total += texture.Pieces.Count;
@@ -1042,11 +1116,11 @@ namespace ClothingFitPreview
                             {
                                 pad &= !piece.HasFaceSelection && piece.Cutout == null;
                                 part = RasterizeFormShading(piece, texture, frame.Light, formWidth, formTaper, pixelTaper, cancel, progress);
-                                piece.FormMaps = null; // The preview keeps the baked mask and can release the normal snapshots.
                             }
-                            else if (job.VisibleEdges)
+                            else if (job.VisibleEdges || frame.TwoPointOmbre)
                                 part = RasterizeVisibleBakePiece(piece, frame, effect, width, w, h, visibility, cancel, progress);
-                            else if (effect == BakeGloss) part = RasterizeGloss(piece, frame, w, h, cancel);
+                            else if (effect == BakeGloss || piece.FormMaps != null && UsesSurfaceNormalMaps(effect))
+                                part = RasterizeSurfaceLight(piece, frame, effect, w, h, cancel);
                             else if (effect == BakeCavity && frame.TaperedInk) part = RasterizeInk(piece, frame, w, h, cancel);
                             else
                             {
@@ -1066,11 +1140,18 @@ namespace ClothingFitPreview
                                 part = AmbientOcclusionBake.Rasterize(piece.UV, piece.Triangles, piece.Faces, vertex, w, h, piece.Scale, piece.Offset, piece.Repeat);
                             }
                             if (job.Cancel) throw new OperationCanceledException();
+                            piece.FormMaps = null;
                             if (image == null) image = part;
                             else for (int i = 0; i < image.Length; i++) if (part[i] > image[i]) image[i] = part[i];
                             done++;
                         }
+                        texture.Inside = BakeInsideMask(image); // By Claude (0.50.120): before the edge spread below
                         if (form) AmbientOcclusionBake.FinishCancellable(image, w, h, pad ? 4 : 0, soften, cancel);
+                        else if (frame.TwoPointOmbre)
+                        {
+                            bool restricted = texture.Pieces.Exists(piece => piece.HasFaceSelection);
+                            AmbientOcclusionBake.FinishVisible(image, w, h, restricted ? 0 : 4, 0, cancel, visibility);
+                        }
                         else if (job.VisibleEdges) AmbientOcclusionBake.FinishVisible(image, w, h, 4, soften, cancel, visibility);
                         else if (effect != BakeStitches) AmbientOcclusionBake.Finish(image, w, h, 4, soften);
                         if (form) texture.Selection = null; // The selection is already reflected in the cached image.
@@ -1133,8 +1214,18 @@ namespace ClothingFitPreview
             {
                 if (texture.Image != null) bytes += texture.Image.LongLength * sizeof(float);
                 if (texture.Rgba != null) bytes += texture.Rgba.LongLength;
+                if (texture.Inside != null) bytes += texture.Inside.LongLength; // By Claude (0.50.120)
             }
             return bytes;
+        }
+
+        // By Claude (0.50.120): the pixels the faces cover (the bake image marks the rest with -1).
+        internal static byte[] BakeInsideMask(float[] image)
+        {
+            if (image == null) return null;
+            var inside = new byte[image.Length];
+            for (int i = 0; i < image.Length; i++) if (image[i] >= 0) inside[i] = 1;
+            return inside;
         }
 
         // Finish in the panel update, even when its Layers section is collapsed.
@@ -1173,6 +1264,8 @@ namespace ClothingFitPreview
                 var doc = texture.Document;
                 if (texture.Image == null || doc.Width != texture.Width || doc.Height != texture.Height || !BakeDocumentOpen(doc) || doc.InStroke) continue;
                 byte[] mask = BakeSelectionMask(texture.Image, job.Strength, job.Signed);
+                // By Claude (0.50.113): the new selection stays inside the selected area that limits painting.
+                if (mask != null && doc.HasColorRestriction && !KeepInsidePixelSelection(mask, doc.ColorSelectionMask)) continue;
                 if (mask == null && doc.ColorSelectionMask == null) continue;
                 foreach (byte b in mask ?? new byte[0]) if (b != 0) total++;
                 docs.Add(doc);
@@ -1193,6 +1286,20 @@ namespace ClothingFitPreview
             colorSourcePixels = colorPreviousMask = null; colorSelectionPending = false;
             colorDisplayDirty = true; colorDisplayRefreshAt = 0;
             Message("Selected where \"" + job.Name + "\" is at least half strong: " + total.ToString("N0") + " texture pixels" + (docs.Count > 1 ? " on " + docs.Count + " textures" : "") + ". Undo restores the earlier selection.");
+        }
+
+        // By Claude (0.50.113): keeps only the pixels that are also in the current selected area.
+        // False when nothing is left (the earlier selection is then kept as it is).
+        internal static bool KeepInsidePixelSelection(byte[] mask, byte[] selection)
+        {
+            if (selection == null || selection.Length != mask.Length) return true;
+            bool any = false;
+            for (int i = 0; i < mask.Length; i++)
+            {
+                if (selection[i] == 0) mask[i] = 0;
+                else if (mask[i] != 0) any = true;
+            }
+            return any;
         }
 
         // The document is still one of the open texture edits.

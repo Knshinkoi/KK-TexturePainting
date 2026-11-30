@@ -61,7 +61,7 @@ namespace ClothingFitPreview
             internal Texture Main, Overlay;
             internal int MainId, OverlayId, Width, Height, OverlayWidth, OverlayHeight;
             internal string Name, MaskKey;
-            internal bool HasSlot;
+            internal bool HasSlot, MaskSplit;
             // Nonzero for a garment image that the game repaints in place.
             internal int GeneratorState;
             internal Vector2 Scale, Offset, OverlayScale, OverlayOffset;
@@ -89,7 +89,7 @@ namespace ClothingFitPreview
             { return OverlayId==other.OverlayId && OverlayWidth==other.OverlayWidth && OverlayHeight==other.OverlayHeight; }
             internal bool SameSlot(PaintSourceState other)
             {
-                return Material == other.Material && Shader == other.Shader && HasSlot == other.HasSlot && MaskKey == other.MaskKey &&
+                return Material == other.Material && Shader == other.Shader && HasSlot == other.HasSlot && MaskKey == other.MaskKey && MaskSplit == other.MaskSplit &&
                     Scale == other.Scale && Offset == other.Offset && OverlayScale == other.OverlayScale && OverlayOffset == other.OverlayOffset &&
                     SameImage(other) && SameOverlay(other);
             }
@@ -99,6 +99,13 @@ namespace ClothingFitPreview
         {
             foreach(var e in documents.Values)
                 if(e.Document==working && e.Slot==index && e.Renderer==piece)return e;
+            if(working!=null && working.Property==ClothingMaskProperty)
+                foreach(var record in namedTextures.Values)
+                {
+                    DocumentEntry owner;
+                    if(record.Edit.Document==working && record.Edit.Renderer==piece && record.Info.Slot==index &&
+                        documents.TryGetValue(record.RuntimeKey,out owner) && owner.Document==working) return owner;
+                }
             return null;
         }
 
@@ -109,12 +116,15 @@ namespace ClothingFitPreview
         {
             if(IsOverlayProperty(working.Property)){nextSourceCheck=0;return;} // skin overlays come from the Skin Overlay Mod, not the material
             var entry=WatchedEntry(piece,index,working);
-            if(entry!=null && !entry.SourceObserved)
+            if(entry!=null && !entry.SourceObserved && entry.Renderer==piece && entry.Slot==index)
             {
                 entry.SourceObserved=true;
                 entry.LastSource=ReadPaintSource(material,working.Property,input,true);
-                if(working.Property==ClothingMaskProperty && activeMaskBinding!=null && piece==target && slot==index)
-                {entry.ObservedMask=activeMaskBinding;entry.LastSource.MaskKey=activeMaskBinding.Key;}
+                if(working.Property==ClothingMaskProperty)
+                {
+                    var sourceMask=piece==target && slot==index && activeMaskBinding!=null ? activeMaskBinding : MultiMaskBinding(piece,index,material);
+                    if(sourceMask!=null){entry.ObservedMask=sourceMask;entry.LastSource.MaskKey=sourceMask.Key;}
+                }
                 entry.ExpectedMaterialName=material?CleanMultiMaterialName(material.name):null;
             }
             if(working==document)
@@ -145,9 +155,10 @@ namespace ClothingFitPreview
             bool updateView=false, updateGroup=false;
             resizedNote=null;
             blockedSource=null;paintSourceNotice=null;
+            var refreshedMasks=new HashSet<TexturePaintDocument>();
             foreach(var entry in documents.Values)
             {
-                if(entry.Document==null || !entry.Renderer || !character || !entry.Renderer.transform.IsChildOf(character.transform))continue;
+                if(entry.Document==null || !entry.Renderer || !OwnsPaintTransform(entry.Renderer.transform))continue;
                 if(IsOverlayProperty(entry.Document.Property))continue;
                 bool viewed=entry.Document==document && entry.Renderer==target && entry.Slot==slot;
                 var original=LookupOriginalMaskMaterial(entry.Renderer,entry.Slot);
@@ -164,7 +175,11 @@ namespace ClothingFitPreview
                     entry.ObservedMask=mask;hasSlot=mask!=null && mask.CanEdit;input=mask==null?null:mask.Mask;
                 }
                 var next=ReadPaintSource(original,property,input,hasSlot);
-                if(mask!=null)next.MaskKey=mask.Key;
+                if(mask!=null)
+                {
+                    next.MaskKey=mask.Key;
+                    next.MaskSplit=MaskAliasesDiverged(entry.Document,entry.Renderer,entry.Slot,original,mask);
+                }
                 var old=entry.LastSource;
                 bool first=!entry.SourceObserved;
                 bool sameSlot=!first && old.SameSlot(next);
@@ -172,7 +187,7 @@ namespace ClothingFitPreview
                 if(sameSlot && !repainted)
                 {
                     entry.LastSource.GeneratorState=next.GeneratorState;
-                    if(viewed && entry.SourceError!=null){blockedSource=document;paintSourceNotice=entry.SourceError;}
+                    if((viewed || (property==ClothingMaskProperty && document==entry.Document)) && entry.SourceError!=null){blockedSource=document;paintSourceNotice=entry.SourceError;}
                     continue;
                 }
                 // By Claude (0.36.0): the game repaints garment colors into the same image.
@@ -189,17 +204,18 @@ namespace ClothingFitPreview
                     if (entry.ExpectedMaterialName==null)entry.ExpectedMaterialName=actualName;
                     if(entry.ExpectedMaterialName!=actualName)
                         throw new InvalidOperationException("A different material now occupies this slot. Your layers were kept. Restore the original material or save and close these edits.");
-                    if(mask!=null && mask.EditIdentity!=entry.Document.Identity)
+                    if(mask!=null && !CurrentMaskForDocument(entry.Document,entry.Renderer,entry.Slot,mask))
                         throw new InvalidOperationException("The garment now uses a different Color mask source. Your layers were kept. Choose its current Color mask target.");
                     bool recovering=entry.SourceError!=null;
                     bool mainChanged=(!first && (!old.SameImage(next) || repainted)) || (recovering && (next.Main || entry.MissingImageBlocked));
                     bool overlayChanged=entry.Document.Companion!=null && ((!first && !old.SameOverlay(next)) || recovering);
-                    if(!first && multiTargets.Exists(delegate(MultiPaintTarget item){return item.Document==entry.Document && (item.Renderer!=entry.Renderer || item.Slot!=entry.Slot) &&
+                    if(!first && mask==null && multiTargets.Exists(delegate(MultiPaintTarget item){return item.Document==entry.Document && (item.Renderer!=entry.Renderer || item.Slot!=entry.Slot) &&
                         AssignedPaintTexture(LookupOriginalMaskMaterial(item.Renderer,item.Slot),property)!=next.Main;})) // By Claude (0.43.6): compare the painted slot, not always Main
                         throw new InvalidOperationException("These materials no longer share one image. Your layers were kept. Choose their painting targets separately.");
-                    if(!first && SharedSourceDiverged(entry,property,input))
+                    if(next.MaskSplit || (!first && mask==null && SharedSourceDiverged(entry,property,input)))
                         throw new InvalidOperationException("Meshes that shared this material's image now show different images. Your layers were kept. Restore the material or save and close these edits.");
                     bool newSize=false,ignored;
+                    if(mask!=null && refreshedMasks.Contains(entry.Document)) mainChanged=false;
                     byte[] mainPixels=mainChanged?ReplacementBase(entry.Document,next.Main,true,out newSize):null;
                     byte[] overlayPixels=overlayChanged?ReplacementBase(entry.Document.Companion,next.Overlay,false,out ignored):null;
                     if(mainPixels!=null && newSize)
@@ -217,12 +233,13 @@ namespace ClothingFitPreview
                     }
                     else if(mainPixels!=null)entry.Document.RefreshBase(mainPixels);
                     if(overlayPixels!=null)entry.Document.Companion.RefreshBase(overlayPixels);
+                    if(mask!=null && mainChanged) refreshedMasks.Add(entry.Document);
                     if(property=="_MainTex")entry.MainSource=next.Main;
                     if(viewed && mask!=null && activeMaskBinding!=null && mask.Key==activeMaskBinding.Key)activeMaskBinding=mask;
                     entry.SourceError=null;entry.MissingImageBlocked=false;
                     if(!first)
                     {
-                        updateView|=viewed;
+                        updateView|=viewed || (mask!=null && document==entry.Document);
                         if(MultiMeshPainting)foreach(var it in multiTargets)
                             if(it.Document==entry.Document)updateGroup=true;
                     }
@@ -233,7 +250,7 @@ namespace ClothingFitPreview
                     if(viewed || (MultiMeshPainting && multiTargets.Exists(delegate(MultiPaintTarget i){return i.Document==entry.Document;})))
                     { StopEditing();Message("Painting paused. "+entry.SourceError); }
                 }
-                if(viewed && entry.SourceError!=null){blockedSource=document;paintSourceNotice=entry.SourceError;}
+                if((viewed || (property==ClothingMaskProperty && document==entry.Document)) && entry.SourceError!=null){blockedSource=document;paintSourceNotice=entry.SourceError;}
             }
             if(MultiMeshPainting)
                 foreach(var item in multiTargets)
@@ -254,12 +271,14 @@ namespace ClothingFitPreview
                             var current=LookupOriginalMaskMaterial(it.Renderer,it.Slot);
                             // By Claude (0.43.5): checked meshes may paint a mask instead of Main texture.
                             bool main=it.Property=="_MainTex";
-                            var image=AssignedPaintTexture(current,it.Property);
+                            var maskBinding=it.Property==ClothingMaskProperty ? MultiMaskBinding(it.Renderer,it.Slot,current) : null;
+                            if(it.Property==ClothingMaskProperty && !CurrentMaskForDocument(it.Document,it.Renderer,it.Slot,maskBinding))continue;
+                            var image=maskBinding==null ? AssignedPaintTexture(current,it.Property) : maskBinding.Mask;
                             var observed=WatchedEntry(it.Renderer,it.Slot,it.Document);
                             bool compatible=image ? image.width==it.Document.Width && image.height==it.Document.Height : !main;
                             bool accepted=observed!=null && observed.SourceError==null && (!main || observed.LastSource.Main==image);
                             if((image || !main) && current && (compatible || accepted))
-                            { it.Original=current;it.Source=image; }
+                            { it.Original=current;it.Source=image;if(maskBinding!=null)it.Mask=maskBinding; }
                         }
                     }
                     if(resizedNote!=null)RefreshResizedPreviews();
@@ -287,6 +306,7 @@ namespace ClothingFitPreview
             {
                 // Consult the receipt before reading a differently sized image.
                 if(IsMaterialEditorHandoff(doc,texture,null))return null;
+                if(doc.AtlasExpanded)return ReadWorkingBase(doc,texture);
                 if(!followSize || texture.width>4096 || texture.height>4096)
                     throw new InvalidOperationException("The assigned "+doc.Property+" is "+texture.width+" × "+texture.height+" pixels. Your edits use "+doc.Width+" × "+doc.Height+". Save and close these edits to start at the new size.");
                 newSize=true;

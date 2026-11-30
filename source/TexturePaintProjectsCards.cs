@@ -14,7 +14,15 @@ namespace ClothingFitPreview
     // action bar. Matching and opening keep using the existing project code.
     internal sealed partial class TexturePaintingPanel
     {
-        private sealed class ProjectSummary { internal int Ready, Choice, Total, Garments; internal DateTime Saved; }
+        [Flags]
+        private enum ProjectKind { Unspecified = 0, Character = 1, Item = 2 }
+        private static readonly string[] ProjectFilterNames = { "All", "Characters", "Items" };
+        private bool showProjectSearch, drawProjectSearch, focusProjectSearch;
+        private readonly List<TextureProject> visibleProjects = new List<TextureProject>();
+        private List<TextureProject> filteredProjectList;
+        private int projectTypeChoice;
+        private ProjectKind projectFilter;
+        private sealed class ProjectSummary { internal ProjectKind Kind; internal bool HasSelections; internal int Ready, Choice, Total; internal DateTime Saved; internal string Character, LibraryPath; internal Guid Folder; }
         private readonly Dictionary<string,ProjectSummary> projectSummaries = new Dictionary<string,ProjectSummary>(StringComparer.OrdinalIgnoreCase);
         private string projectSearch = "", projectSearchApplied = "";
         private readonly HashSet<string> excludedGarments = new HashSet<string>(StringComparer.Ordinal);
@@ -32,6 +40,14 @@ namespace ClothingFitPreview
 
         private static DateTime ProjectSavedTime(TextureProject project)
         {
+            if (project.IsSaved)
+                try
+                {
+                    DateTime time=TextureProjectStore.SavedIndexTime(project);
+                    if (time.Year > 1601) return time;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             DateTime newest = DateTime.MinValue;
             foreach (var e in project.Entries) { DateTime t = ProjectEntrySaved(project, e); if (t > newest) newest = t; }
             if (newest == DateTime.MinValue)
@@ -51,11 +67,27 @@ namespace ClothingFitPreview
 
         private static string GarmentGroupId(List<TextureProjectEntry> entries) { return entries[0].Key; }
 
-        private static int CountGarments(TextureProject project)
+        private static ProjectKind EntryKind(TextureProjectEntry entry)
         {
-            var keys = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in project.Entries) keys.Add(e.ItemKey + "|" + e.ItemSlot + "|" + e.Garment);
-            return keys.Count;
+            if (entry == null) return ProjectKind.Unspecified;
+            return (entry.ItemKey ?? "").StartsWith("studio-item:", StringComparison.Ordinal)
+                ? ProjectKind.Item : ProjectKind.Character;
+        }
+
+        private static ProjectKind SavedProjectKind(TextureProject project)
+        {
+            ProjectKind kind = project.CreatedFor == null ? ProjectKind.Unspecified :
+                (project.CreatedForItem ? ProjectKind.Item : ProjectKind.Character);
+            foreach (var entry in project.Entries) kind |= EntryKind(entry);
+            if (project.Checklist != null)
+                foreach (var row in project.Checklist.Rows) kind |= EntryKind(row.Info);
+            return kind;
+        }
+
+        private static bool ProjectMatches(string name, ProjectKind kind, ProjectKind filter, string query)
+        {
+            return (filter == ProjectKind.Unspecified || (kind & filter) != 0)
+                && (query.Length == 0 || name.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0);
         }
 
         // By Claude (0.50.48): parts of a garment that share one painted texture are saved as separate
@@ -86,33 +118,47 @@ namespace ClothingFitPreview
         {
             projectSummaries.Clear();
             if (savedProjects == null) return;
-            if (character) RefreshTargets();
+            if (PaintRoot) RefreshTargets();
             foreach (var project in savedProjects)
             {
-                var s = new ProjectSummary { Total = CountTextures(project.Entries), Garments = CountGarments(project), Saved = ProjectSavedTime(project) };
-                if (character)
+                var s = new ProjectSummary { HasSelections = project.SelectionPayload != Guid.Empty, Kind = SavedProjectKind(project), Total = CountTextures(project.Entries), Saved = ProjectSavedTime(project) };
+                s.Character = LibraryCharacter(project);
+                SetSummaryFolder(project,s);
+                if (PaintRoot)
                 {
                     // By Claude (0.50.48): one count per saved texture, however many parts share it.
                     var layouts = ReadProjectUvLayouts(project);
                     var ready = new HashSet<string>(StringComparer.Ordinal); var choice = new HashSet<string>(StringComparer.Ordinal);
+                    var characterSlots = new Dictionary<string,TextureProjectEntry>(StringComparer.Ordinal);
+                    var competing = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var e in project.Entries)
                     {
                         string state;
-                        try { FindProjectTargetsOnLayout(e, out state, layouts); }
-                        catch (Exception) { state = "Missing"; }
+                        List<Renderer> matches;
+                        try { matches = FindProjectTargetsOnLayout(e, out state, layouts); }
+                        catch (Exception) { continue; }
+                        if (state == "Equipped" && IsFaceOrBodyTexture(e))
+                        {
+                            string slotKey = InspectedTextureSlot(e, matches[0]);
+                            TextureProjectEntry first;
+                            if (characterSlots.TryGetValue(slotKey, out first))
+                            {
+                                competing.Add(TextureKey(first));
+                                competing.Add(TextureKey(e));
+                            }
+                            else characterSlots.Add(slotKey, e);
+                        }
                         if (state == "Equipped") ready.Add(TextureKey(e));
-                        else if (state == "Choose accessory" || state == "Confirm character") choice.Add(TextureKey(e));
+                        else if (ProjectMatchNeedsChoice(state)) choice.Add(TextureKey(e));
                     }
+                    ready.ExceptWith(competing);
+                    choice.UnionWith(competing);
                     choice.ExceptWith(ready);
                     s.Ready = ready.Count; s.Choice = choice.Count;
                 }
                 projectSummaries[project.Folder] = s;
             }
-            savedProjects.Sort(delegate(TextureProject a, TextureProject b)
-            {
-                int byTime = projectSummaries[b.Folder].Saved.CompareTo(projectSummaries[a.Folder].Saved);
-                return byTime != 0 ? byTime : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
-            });
+            filteredProjectList=null;
         }
 
         // A small picture of a document for the Projects inspector, written when the project is saved.
@@ -122,7 +168,7 @@ namespace ClothingFitPreview
             doc.RecomposeRegion(0, 0, doc.Width, doc.Height);
             byte[] source = doc.Composite;
             if (source == null || source.Length < doc.Width * doc.Height * 4) return null;
-            const int Side = 64;
+            const int Side = InventoryPreviewSide; // By Claude (0.50.152): 240 px for the hover preview (was 64)
             float scale = Mathf.Min(1f, (float)Side / Mathf.Max(doc.Width, doc.Height));
             int w = Mathf.Max(1, Mathf.RoundToInt(doc.Width * scale)), h = Mathf.Max(1, Mathf.RoundToInt(doc.Height * scale));
             var rgba = new byte[w * h * 4];
@@ -171,60 +217,126 @@ namespace ClothingFitPreview
 
         // ---------------------------------------------------------------- project list
 
+        private void UpdateProjectFilter()
+        {
+            drawProjectSearch = showProjectSearch;
+            string query = drawProjectSearch ? projectSearch.Trim() : "";
+            var filter = (ProjectKind)projectTypeChoice;
+            int order=ProjectBrowserOrder.Value;
+            if (filteredProjectList == savedProjects && query == projectSearchApplied && projectFilter == filter &&
+                order == appliedLibraryOrder && appliedLibraryFolder == libraryFolder) return;
+            if (projectSearchApplied!=query || projectFilter!=filter) { selectedLibraryFolders.Clear(); CancelProjectDrag(); }
+            appliedLibraryOrder=order;
+            appliedLibraryFolder=libraryFolder;
+            filteredProjectList = savedProjects;
+            projectSearchApplied = query;
+            projectFilter = filter;
+            visibleProjects.Clear();
+            if (savedProjects == null) return;
+            foreach (var item in savedProjects)
+            {
+                ProjectSummary summary;
+                if (!projectSummaries.TryGetValue(item.Folder, out summary)) continue;
+                bool inFolder = summary.Folder == libraryFolder || (libraryFolder == Guid.Empty && query.Length > 0);
+                if (inFolder && ProjectMatches(item.Name, summary.Kind, filter, query)) visibleProjects.Add(item);
+                else
+                {
+                    selectedProjectFolders.Remove(item.Folder);
+                    if (SameProject(item, renameProject)) renameProject = null;
+                }
+            }
+            visibleProjects.Sort(CompareLibraryProjects);
+            if (inspected != null && !visibleProjects.Exists(item => SameProject(item, inspected)))
+                InspectProject(visibleProjects.Find(item => selectedProjectFolders.Contains(item.Folder)) ??
+                    (visibleProjects.Count == 0 ? null : visibleProjects[0]));
+        }
+
         private void DrawProjectList(UiTheme theme)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label("Projects", theme.ProjectTitle);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button(new GUIContent("Refresh", "Read the saved projects again and check them against the clothes the character wears now."), GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(new GUIContent("Refresh", "Read the saved projects again and check which textures match the current target."), GUILayout.ExpandWidth(false)))
                 RunProjectCommand(RefreshProjectList);
             GUILayout.EndHorizontal();
-            GUILayout.Label(new GUIContent("Find project", "Type part of a project name to narrow the list."), theme.ProjectSmall);
-            projectSearch = GUILayout.TextField(projectSearch ?? "", 70);
-            // The filter changes the list only at the next Layout event, so typing never breaks the layout.
-            if (Event.current.type == EventType.Layout) projectSearchApplied = (projectSearch ?? "").Trim();
             GUILayout.Label(new GUIContent("Project name", "Name a new painting project. Its first save writes it to disk."), theme.ProjectSmall);
             proposedName = GUILayout.TextField(proposedName, 70);
             bool currentEnabled = GUI.enabled;
-            GUI.enabled = currentEnabled && character && proposedName.Trim().Length > 0;
+            GUI.enabled = currentEnabled && PaintRoot && proposedName.Trim().Length > 0;
             if (GUILayout.Button(new GUIContent("Create project", "Open this named project in Work."), theme.ProjectCreate))
             {
                 string name = proposedName.Trim();
                 RunProjectCommand(delegate { SwitchAfterSaveChoice(delegate { CreateNamedProject(name); EnterProjectWork(); }); });
             }
             GUI.enabled = currentEnabled;
-            if (!character) GUILayout.Label("Load a character in Maker or select one in Studio.", theme.MeshDetail);
-            if (savedProjects == null) return;
-            GUILayout.Label(new GUIContent("Newest first", "Projects are listed by their last save, newest at the top."), theme.ProjectSmall);
-            GUILayout.Label("Ctrl-click to select projects for deletion.", theme.ProjectSmall);
-            int shown = 0;
-            foreach (var item in savedProjects)
+            if (!PaintRoot) GUILayout.Label("Load a character in Maker or select a character or item in Studio.", theme.MeshDetail);
+            if (Event.current.type == EventType.Layout) UpdateProjectFilter();
+            if (GUILayout.Button(new GUIContent(drawProjectSearch ? "Hide search" : "Search…", "Find saved projects by name.")))
             {
-                if (projectSearchApplied.Length > 0 && item.Name.IndexOf(projectSearchApplied, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
-                shown++;
+                showProjectSearch = !drawProjectSearch;
+                focusProjectSearch = showProjectSearch;
+                if (!showProjectSearch) { projectSearch = ""; GUI.FocusControl(null); }
+            }
+            if (drawProjectSearch)
+            {
+                GUILayout.Label("Find project", theme.ProjectSmall);
+                GUI.SetNextControlName("KKTP.ProjectSearch");
+                projectSearch = GUILayout.TextField(projectSearch, 70);
+                if (focusProjectSearch && Event.current.type == EventType.Repaint)
+                { GUI.FocusControl("KKTP.ProjectSearch"); focusProjectSearch = false; }
+            }
+            projectTypeChoice = GUILayout.Toolbar(projectTypeChoice, ProjectFilterNames);
+            if (savedProjects == null) return;
+            hoveredDropFolder=null;
+            DrawLibraryControls(theme);
+            HandleProjectDrag();
+            if (draggingProjects) GUILayout.Label("Drop on a folder  ·  Backspace or right-click cancels", DragHintStyle(theme)); // By Claude (0.50.96)
+            else GUILayout.Label(visibleProjects.Count + (visibleProjects.Count == 1 ? " project" : " projects") + "  ·  Ctrl-click to select multiple", theme.ProjectSmall); // By Claude (0.50.151): the drag hint is now above the folders
+            foreach (var item in visibleProjects)
+            {
                 ProjectSummary s;
-                if (!projectSummaries.TryGetValue(item.Folder, out s)) s = new ProjectSummary { Total = item.Entries.Count, Garments = CountGarments(item), Saved = ProjectSavedTime(item) };
+                if (!projectSummaries.TryGetValue(item.Folder, out s)) continue;
                 bool open = SameProject(item, ActiveProject);
-                string detail = (s.Total == 0 ? "no textures" : s.Garments + (s.Garments == 1 ? " garment" : " garments")) + "  ·  " + FriendlyDate(s.Saved, false) + (open ? "  ·  open in Work" : "");
+                string type = s.Kind == ProjectKind.Item ? "Item" : s.Kind == ProjectKind.Character ? "Character"
+                    : s.Kind == ProjectKind.Unspecified ? "Unspecified" : "Character + item";
+                string detail = type + "  ·  " + FriendlyDate(s.Saved, false) + (open ? "  ·  open in Work" : "");
+                if ((appliedLibraryOrder / 2)==2) detail=LibraryCharacterLabel(s)+"  ·  "+FriendlyDate(s.Saved,false)+(open?"  ·  open in Work":"");
+                if (library!=null && libraryFolder==Guid.Empty && projectSearchApplied.Length!=0 && s.Folder!=Guid.Empty)
+                    detail=s.LibraryPath+"\n"+detail;
                 bool ctrl = Event.current.control;
                 bool marked = selectedProjectFolders.Contains(item.Folder);
                 string label = item.Name + "\n" + detail + (marked ? "  ·  selected" : "");
+                bool pressing=Event.current.type==EventType.MouseDown && Event.current.button==0;
+                int previousHot=GUIUtility.hotControl;
                 if (GUILayout.Button(new GUIContent(label, ProjectListHint(s) + " Ctrl-click to add or remove a project from the selection."),
                     marked || SameProject(item, inspected) ? theme.ProjectSelectedRow : theme.ProjectRow))
                     SelectProjectRow(item, ctrl);
-                DrawProjectRowIcon(theme.ProjectFolderIcon);
+                if (pressing && GUI.enabled && GUIUtility.hotControl!=previousHot && GUIUtility.hotControl!=0)
+                    BeginProjectDrag(item);
+                if (Event.current.type == EventType.Repaint)
+                {
+                    Rect row = GUILayoutUtility.GetLastRect();
+                    Color before = GUI.color;
+                    GUI.color = before * (s.Kind == ProjectKind.Item ? new Color(.40f,.88f,.81f) :
+                        s.Kind == ProjectKind.Character ? new Color(.78f,.70f,1f) : Color.white);
+                    GUI.DrawTexture(new Rect(row.x + 1, row.y + 2, 3, row.height - 4), Texture2D.whiteTexture);
+                    DrawProjectRowIcon(s.Kind == ProjectKind.Item ? theme.ProjectItemIcon :
+                        s.Kind == ProjectKind.Character ? theme.ProjectCharacterIcon : theme.ProjectFolderIcon);
+                    GUI.color = before;
+                    if (IsDraggedProject(item)) FadeDraggedRow(row, theme); // By Claude (0.50.96)
+                }
                 DrawListBadge(theme, s);
             }
             DrawProjectListActions(theme);
             if (savedProjects.Count == 0) GUILayout.Label("Your saved projects will appear here.", theme.MeshDetail);
-            else if (shown == 0) GUILayout.Label("No project name contains “" + projectSearchApplied + "”.", theme.MeshDetail);
+            else if (visibleProjects.Count == 0) GUILayout.Label("No matching projects.", theme.MeshDetail);
         }
 
         private string ProjectListHint(ProjectSummary s)
         {
-            if (s.Total == 0) return "This project has no saved textures yet. Select it to see more.";
-            if (!character) return "Select this project to inspect its last save. Load a character to see which textures fit.";
-            return "Select this project to inspect its last save. The badge counts the saved textures that match what the character wears now: " +
+            if (s.Total == 0) return s.HasSelections ? "Open this project and choose a matching mesh to use its saved selections." : "This project has no saved textures yet. Select it to see more.";
+            if (!PaintRoot) return "Select this project to inspect its last save. Select a painting target to see which textures fit.";
+            return "Select this project to inspect its last save. The badge counts the saved textures that match the current target: " +
                 s.Ready + " of " + s.Total + " ready" + (s.Choice > 0 ? ", " + s.Choice + " need a choice" : "") + ".";
         }
 
@@ -233,41 +345,53 @@ namespace ClothingFitPreview
             if (Event.current.type != EventType.Repaint) return;
             Rect row = GUILayoutUtility.GetLastRect();
             GUIStyle style; string text;
-            if (s.Total == 0) { style = theme.ProjectPillMuted; text = "empty"; }
-            else if (!character) { style = theme.ProjectPillMuted; text = s.Total.ToString(CultureInfo.InvariantCulture); }
+            if (s.Total == 0) { style = theme.ProjectPillMuted; text = s.HasSelections ? "selections" : "empty"; }
+            else if (!PaintRoot) { style = theme.ProjectPillMuted; text = s.Total.ToString(CultureInfo.InvariantCulture); }
             else
             {
                 text = s.Ready + "/" + s.Total;
                 style = s.Ready == s.Total ? theme.ProjectPillGood : s.Ready + s.Choice > 0 ? theme.ProjectPillWarn : theme.ProjectPillBad;
             }
             Vector2 size = style.CalcSize(new GUIContent(text));
-            GUI.Label(new Rect(row.xMax - size.x - 8, row.y + 6, size.x, size.y), text, style);
+            ScaledWindowControls.Label(new Rect(row.xMax - size.x - 8, row.y + 6, size.x, size.y), text, style);
         }
 
         // ---------------------------------------------------------------- inspector
 
-        private static string StateLabel(string state)
+        private static bool ProjectMatchNeedsChoice(string state)
         {
+            return state == "Choose accessory" || state == "Confirm character" || state == "Choose texture";
+        }
+
+        private string StateLabel(string state)
+        {
+            if (studioItem != null && state == "Equipped") return "Matched";
+            if (studioItem != null && state == "Missing") return "Missing";
             switch (state)
             {
                 case "Equipped": return "Equipped";
                 case "Missing": return "Not worn";
                 case "Mesh changed": return "Mesh changed";
                 case "Choose accessory": return "Choose one";
+                case "Choose texture": return "Choose version";
                 case "Confirm character": return "Other character";
                 default: return state ?? "Unavailable";
             }
         }
 
-        private static string StateHint(string state)
+        private string StateHint(string state)
         {
+            if (studioItem != null && state == "Equipped") return "This saved texture matches the selected Studio item.";
+            if (studioItem != null && state == "Missing") return "This saved texture belongs to a different target. It stays in the project.";
+            if (studioItem != null && state == "Mesh changed") return "The Studio item matches, but its mesh, material or UV layout has changed.";
             switch (state)
             {
                 case "Equipped": return "The character wears this item and its saved textures fit it. They open with any matching UV edits saved in the project.";
                 case "Missing": return "The character doesn't wear this item now. Its saved textures stay in the project and are skipped when opening.";
                 case "Mesh changed": return "The character wears this item, but its mesh, material or UV layout is different from when it was saved (for example after changing the uncensor). The saved texture can't be placed on it and is skipped.";
                 case "Choose accessory": return "More than one worn item matches this saved texture. Choose which one it opens on below.";
-                case "Confirm character": return "This body or face texture was saved on another character. Tick it below to load it on this character anyway.";
+                case "Choose texture": return "More than one saved version fits this texture. Choose which version to open below.";
+                case "Confirm character": return "The project could not confirm that this is the original character. Tick the texture below to load it on this character anyway.";
                 case "Left out": return "You unticked this garment, so its textures won't open this time. They stay in the project.";
                 default: return "This saved texture can't be checked right now.";
             }
@@ -317,6 +441,7 @@ namespace ClothingFitPreview
                 if (!excludedGarments.Remove(pendingGarmentToggle)) excludedGarments.Add(pendingGarmentToggle);
                 pendingGarmentToggle = null;
             }
+            ApplyPendingSectionToggle(); // By Claude (0.50.152)
         }
 
         private void DrawInventoryCards(UiTheme theme, float width)
@@ -335,7 +460,9 @@ namespace ClothingFitPreview
             GUILayout.Label(inspected.Name, theme.ProjectTitle);
             GUILayout.FlexibleSpace();
             if (current) GUILayout.Label(new GUIContent("Open in Work", "This project is open in Work. This view shows its last save and is read-only."), theme.ProjectPillGood, GUILayout.ExpandWidth(false));
-            GUILayout.Label("saved " + FriendlyDate(ProjectSavedTime(inspected), true), theme.ProjectSmall, GUILayout.ExpandWidth(false));
+            ProjectSummary displayed;
+            DateTime savedAt = projectSummaries.TryGetValue(inspected.Folder,out displayed) ? displayed.Saved : DateTime.MinValue;
+            GUILayout.Label("saved " + FriendlyDate(savedAt, true), theme.ProjectSmall, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
             // By Claude (0.50.48): a texture shared by several parts counts once, with its layers once.
             int layers = 0, textures = 0; var counted = new HashSet<string>(StringComparer.Ordinal);
@@ -346,8 +473,10 @@ namespace ClothingFitPreview
                 "The character (and uncensor, when known) these textures were saved on. A texture saved on someone else says so on its own line. A texture used by several parts of a garment counts once."), theme.ProjectSmall);
             if (current && ProjectDirty) GUILayout.Label("Work has newer unsaved changes; this shows the last save.", theme.ProjectAttention);
             DrawReadinessBar(theme, current);
-            if (inspected.Entries.Count == 0) GUILayout.Label("No saved texture edits yet.", theme.MeshDetail);
-            foreach (var entries in garmentGroups) DrawGarmentCard(theme, entries, current, origin);
+            if (inspected.SelectionPayload != Guid.Empty)
+                GUILayout.Label("Saved selections are available in Paint tools → Select when you open a matching texture or mesh.", theme.MeshDetail);
+            else if (inspected.Entries.Count == 0) GUILayout.Label("No saved texture edits yet.", theme.MeshDetail);
+            DrawInventorySections(theme, current, origin); // By Claude (0.50.152): grouped by Character / Clothes / Accessories / Item
             DrawInventoryActions(theme, current);
         }
 
@@ -371,7 +500,7 @@ namespace ClothingFitPreview
             {
                 if (chosenMatches.ContainsKey(e.Key)) opens = true;
                 string s; inspectedStatus.TryGetValue(e.Key, out s);
-                if (state == null || s == "Choose accessory" || s == "Confirm character" || (s == "Equipped" && state != "Choose accessory" && state != "Confirm character")) state = s;
+                if (state == null || ProjectMatchNeedsChoice(s) || (s == "Equipped" && !ProjectMatchNeedsChoice(state))) state = s;
             }
             return state;
         }
@@ -389,14 +518,14 @@ namespace ClothingFitPreview
                     bool opens; string state = SharedState(parts, out opens);
                     if (excluded) left++;
                     else if (opens) ready++;
-                    else if (state == "Choose accessory" || state == "Confirm character") choice++;
+                    else if (ProjectMatchNeedsChoice(state)) choice++;
                     else if (state == "Mesh changed") changed++;
                     else notWorn++;
                 }
             }
             if (total == 0) return;
             string text; GUIStyle style;
-            if (!character) { text = "Load a character in Maker or select one in Studio to check which textures fit."; style = theme.ProjectReadyWarn; }
+            if (!PaintRoot) { text = "Load a character in Maker or select a character or item in Studio to check which textures fit."; style = theme.ProjectReadyWarn; }
             else if (ready == total) { text = "✓  All " + total + " textures are ready to open"; style = theme.ProjectReadyGood; }
             else
             {
@@ -410,108 +539,10 @@ namespace ClothingFitPreview
                 if (choice > 0) style = theme.ProjectReadyWarn;
             }
             if (inspectedUvNote.Length != 0) text += "\n" + inspectedUvNote + (inspectedUvOther > 0 ? " (" + inspectedUvOther + " made for a different mesh are skipped)" : "");
-            GUILayout.Label(new GUIContent(text, "What will happen when you open this project with the character as it is now. Textures that don't open stay in the project."), style);
+            GUILayout.Label(new GUIContent(text, "What will happen when you open this project with the current target. Textures that don't open stay in the project."), style);
         }
 
-        private void DrawGarmentCard(UiTheme theme, List<TextureProjectEntry> entries, bool current, string origin)
-        {
-            var first = entries[0];
-            string id = GarmentGroupId(entries);
-            bool excluded = excludedGarments.Contains(id);
-            bool loadable = false; string state = null; bool mixed = false;
-            foreach (var e in entries)
-            {
-                string s; if (!inspectedStatus.TryGetValue(e.Key, out s)) s = "Unavailable";
-                if (state == null) state = s; else if (s != state) mixed = true;
-                if (inspectedMatches.ContainsKey(e.Key) && inspectedMatches[e.Key].Count > 0) loadable = true;
-            }
-            string shownState = excluded ? "Left out" : mixed ? "Check textures" : state;
-            bool needsChoice = !current && !excluded && (state == "Choose accessory" || state == "Confirm character" || mixed);
-            GUILayout.BeginVertical(needsChoice ? theme.ProjectGarmentCardWarn : theme.ProjectGarmentCard);
-            GUILayout.BeginHorizontal();
-            if (!current)
-            {
-                bool before = GUI.enabled; GUI.enabled = before && loadable;
-                bool include = GUILayout.Toggle(loadable && !excluded, new GUIContent("", loadable
-                    ? "Ticked garments open with the project. Untick to leave this garment out this time: it stays closed in Work, including in the multi-mesh checklist, until you tick or choose it there yourself. Its saved textures stay in the project."
-                    : "Nothing of this garment can open with the character as it is now."), GUILayout.Width(20));
-                // Applied at the next Layout event: the card's choices below appear or disappear with it.
-                if (loadable && include == excluded) pendingGarmentToggle = id;
-                GUI.enabled = before;
-            }
-            Texture2D icon = first.IsAccessory ? theme.ProjectAccessoryIcon : first.IsCharacter ? theme.ProjectCharacterIcon : theme.ProjectGarmentIcon;
-            GUILayout.Label(icon, GUIStyle.none, GUILayout.Width(20), GUILayout.Height(20));
-            string garmentCard = "garment:" + id;
-            bool selected = inventoryRemoval.Contains(garmentCard);
-            bool ctrl = Event.current.control;
-            if (GUILayout.Button(new GUIContent(first.Garment, current ? first.Garment : "Select all saved edits in this garment. Ctrl-click to select several garment or texture cards for removal."),
-                selected ? theme.ProjectChipSelected : theme.ProjectStrong, GUILayout.ExpandWidth(false)) && !current)
-                ToggleInventoryRemoval(garmentCard, ctrl);
-            string where = first.IsAccessory ? "Accessory slot " + (first.ItemSlot + 1) : first.IsCharacter ? "Character" : "";
-            if (where.Length > 0) GUILayout.Label(where, theme.ProjectSmall, GUILayout.ExpandWidth(false));
-            GUILayout.FlexibleSpace();
-            GUILayout.Label(new GUIContent(shownState == "Check textures" ? "Check textures" : StateLabel(shownState),
-                shownState == "Check textures" ? "Its saved textures are in different states. Each texture shows its own below." : StateHint(shownState)),
-                excluded ? theme.ProjectPillMuted : mixed ? theme.ProjectPillWarn : StateStyle(theme, shownState), GUILayout.ExpandWidth(false));
-            GUILayout.EndHorizontal();
-            DrawTextureChips(theme, entries, current, mixed);
-            var noted = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var e in entries) DrawEntryNotes(theme, e, current, excluded, origin, noted.Add(TextureKey(e)));
-            GUILayout.EndVertical();
-        }
-
-        private void DrawTextureChips(UiTheme theme, List<TextureProjectEntry> entries, bool current, bool mixed)
-        {
-            const float ChipWidth = 210f, ChipHeight = 46f;
-            int perRow = Mathf.Max(1, Mathf.FloorToInt((projectInspectorWidth - 60f) / (ChipWidth + 6f)));
-            // By Claude (0.50.48): one chip per saved texture; parts that share it are listed in the hover.
-            var textures = SharedTextures(entries);
-            var labels = new Dictionary<string,int>(StringComparer.Ordinal);
-            foreach (var parts in textures) { int n; labels.TryGetValue(parts[0].TextureLabel, out n); labels[parts[0].TextureLabel] = n + 1; }
-            for (int i = 0; i < textures.Count; i += perRow)
-            {
-                GUILayout.BeginHorizontal();
-                GUILayout.Space(24);
-                for (int j = i; j < Mathf.Min(textures.Count, i + perRow); j++)
-                {
-                    var parts = textures[j]; var e = parts[0];
-                    bool opens; string state = SharedState(parts, out opens) ?? "Unavailable";
-                    // Part names only where two textures of one garment share a texture type (the hover always has them).
-                    string title = e.TextureLabel + (parts.Count > 1 ? " · " + parts.Count + " parts" : labels[e.TextureLabel] > 1 ? " · " + e.Mesh : "");
-                    string second = e.LayerCount + (e.LayerCount == 1 ? " layer" : " layers") + (mixed ? "  ·  " + StateLabel(state) : "");
-                    string origin; inspectedOrigins.TryGetValue(e.Key, out origin);
-                    var lines = new List<string>();
-                    foreach (var part in parts)
-                    {
-                        string partState; inspectedStatus.TryGetValue(part.Key, out partState);
-                        lines.Add("Part " + part.Mesh + "  ·  material slot " + (part.Slot + 1) + "  ·  " + part.Material + (parts.Count > 1 && mixed ? "  ·  " + StateLabel(partState) : ""));
-                    }
-                    string hint = e.Garment + " → " + e.TextureLabel + (parts.Count > 1 ? "\nOne painted texture used by " + parts.Count + " parts of this garment:" : "") +
-                        "\n" + String.Join("\n", lines.ToArray()) + (String.IsNullOrEmpty(origin) ? "" : "\nMade for " + origin) +
-                        (current ? "" : "\nClick to select this texture for Remove selected. Ctrl-click to select several cards" + (parts.Count > 1 ? " (all its parts)." : "."));
-                    string textureCard = TextureKey(e);
-                    bool selected = inventoryRemoval.Contains(textureCard);
-                    bool ctrl = Event.current.control;
-                    if (GUILayout.Button(new GUIContent(title + "\n" + second, hint), selected ? theme.ProjectChipSelected : theme.ProjectChip,
-                        GUILayout.Width(ChipWidth), GUILayout.Height(ChipHeight)) && !current)
-                        ToggleInventoryRemoval(textureCard, ctrl);
-                    if (Event.current.type == EventType.Repaint)
-                    {
-                        Rect chip = GUILayoutUtility.GetLastRect();
-                        Rect box = new Rect(chip.x + 6, chip.y + 5, 36, 36);
-                        Color before = GUI.color;
-                        GUI.color = new Color(.05f, .08f, .13f, 1f); GUI.DrawTexture(box, Texture2D.whiteTexture);
-                        GUI.color = before;
-                        var preview = ProjectPreview(inspected, e);
-                        if (preview) GUI.DrawTexture(box, preview, ScaleMode.ScaleToFit, true);
-                        else GUI.Label(box, "—", theme.ProjectSmall);
-                    }
-                    GUILayout.Space(6);
-                }
-                GUILayout.FlexibleSpace();
-                GUILayout.EndHorizontal();
-            }
-        }
+        // By Claude (0.50.152): garment cards and texture chips replaced by TexturePaintInventorySections.cs.
 
         private void DrawEntryNotes(UiTheme theme, TextureProjectEntry entry, bool current, bool excluded, string origin, bool firstPart)
         {
@@ -526,9 +557,10 @@ namespace ClothingFitPreview
                 GUILayout.Label(new GUIContent("      " + versions + " saved versions of " + entry.TextureLabel + " on " + entry.Mesh + ". Open only one; you can remove the others.",
                     "This project has more than one saved texture of this type for the same part, usually made in different sessions or for different characters. Use the dates in the hover to tell them apart. New saves keep only one version."), theme.ProjectAttention);
             string state; if (!inspectedStatus.TryGetValue(entry.Key, out state)) return;
-            if (current || excluded || (state != "Choose accessory" && state != "Confirm character")) return;
+            if (current || excluded || !ProjectMatchNeedsChoice(state)) return;
             GUILayout.Label(state == "Choose accessory" ? "      " + entry.TextureLabel + " (" + entry.Mesh + "): more than one worn item matches. Open it on:"
-                : "      " + entry.TextureLabel + " (" + entry.Mesh + ") was saved on another character. Load it on this character anyway:", theme.ProjectAttention);
+                : state == "Choose texture" ? "      " + entry.TextureLabel + " (" + entry.Mesh + "): choose which saved version to open."
+                : "      " + entry.TextureLabel + " (" + entry.Mesh + "): confirm before loading it on this character.", theme.ProjectAttention);
             Renderer choice; chosenMatches.TryGetValue(entry.Key, out choice);
             foreach (var piece in inspectedMatches[entry.Key])
             {
@@ -538,7 +570,7 @@ namespace ClothingFitPreview
                 bool picked = GUILayout.Toggle(choice == piece, new GUIContent(label, "Open this saved texture on this item. Hover to highlight a visible accessory on the character."));
                 if (entry.IsAccessory && !projectHighlightUnavailable && Event.current.type == EventType.Repaint && GUILayoutUtility.GetLastRect().Contains(Event.current.mousePosition))
                     HoveredProjectAccessory = piece;
-                if (picked && choice != piece) chosenMatches[entry.Key] = piece;
+                if (picked && choice != piece) ChooseInspectedMatch(entry, piece);
                 if (!picked && choice == piece) chosenMatches.Remove(entry.Key);
                 GUILayout.EndHorizontal();
             }
@@ -557,7 +589,7 @@ namespace ClothingFitPreview
                 return;
             }
             int opening = OpeningCount();
-            bool before = GUI.enabled; GUI.enabled = before && character;
+            bool before = GUI.enabled; GUI.enabled = before && PaintRoot;
             string openText = inspected.Entries.Count == 0 ? "Open " + inspected.Name : "Open " + opening + (opening == 1 ? " texture" : " textures");
             if (GUILayout.Button(new GUIContent(openText, "Open this project in Work with the ticked garments' matching textures. Everything else stays in the saved project. You can save unsaved changes before switching."),
                 theme.ProjectAction, GUILayout.ExpandWidth(false)))

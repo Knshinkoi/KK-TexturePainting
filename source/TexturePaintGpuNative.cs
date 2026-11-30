@@ -5,11 +5,23 @@ using System.Text;
 using UnityEngine;
 namespace ClothingFitPreview
 {
-    internal static class TexturePaintGpuNative
+    internal static partial class TexturePaintGpuNative
     {
         internal const uint FlatCanvasFlag = 256u;
+        internal const uint LiningFlag = 4194304u, LiningSharesPrimaryFlag = 8388608u;
+        internal static bool SupportsLining { get; private set; }
         internal const uint StableRoundFlag = 524288u;
         internal static bool SupportsStableRound { get; private set; }
+        // By Claude (0.50.77): helper 2026-11-25a (stroke quality 14): layer hue in LayerInfo.visible
+        // bits 16-31 and Lock transparency (Flags 1048576).
+        internal static bool SupportsHeal { get; private set; }
+        internal static bool SupportsCloneLayerAndHealBlend { get; private set; }
+        internal const uint HealFlag = 16777216u;
+        internal static bool SupportsClone { get; private set; }
+        internal static bool SupportsLayerHue { get; private set; }
+        internal static bool SupportsLayerMasks { get; private set; } // By Claude (0.50.109): stroke quality 20
+        internal const uint CloneFlag = 2097152u;
+        internal const uint LockTransparencyFlag = 1048576u;
         internal const uint SurfaceDistanceFlag = 4096u;
         internal const uint DistanceRoundFlag = 8192u, FlexibleImageFlag = 16384u;
         [StructLayout(LayoutKind.Sequential,Pack=4)]
@@ -72,6 +84,7 @@ namespace ClothingFitPreview
         internal static bool SupportsForeignBlockers { get; private set; }
         // By Claude (0.48.0): helper 2026-11-18a (stroke quality 10) runs Brush selection on the GPU.
         internal static bool SupportsGpuSelection { get; private set; }
+        internal static bool SupportsMultiSelection { get; private set; }
         // By Claude (0.48.1): helper 2026-11-18b (stroke quality 11) also draws the selection's picture.
         internal static bool SupportsGpuSelectionPicture { get; private set; }
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int LookCall(int id,int style,uint outline,uint fill,int fillAlpha,int tintAlpha,int period,int gridLine);
@@ -119,10 +132,12 @@ namespace ClothingFitPreview
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr EventCall();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void StatusCall(int id,out StatusInfo status);
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int CopyCall(int id,IntPtr keys,int capacity,IntPtr bytes,int byteCapacity);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SeamMapCall(int id,IntPtr pairs,int count,int layerPriority);
         private sealed class Bindings
         {
             internal CreateCall Create; internal ResetCall Reset; internal IdCall Begin,Release;
             internal PairCall AcknowledgeRelease;
+            internal SeamMapCall PrioritySeams;
             internal PairCall Commit,Cancel,CancellationResult,InspectionMode; internal BufferCall Geometry,Seams,TransparencyBase,PixelSelection,Error;
             internal AlphaGeometryCall AlphaGeometry;
             internal ShapeCall Shape, ColorShape;internal DabCall Dab;internal EventCall Event;
@@ -146,10 +161,27 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("The Texture Painting files are from different builds. Install both plugin files from the same build.");
             multiMeshVersion=GetProcAddress(loaded,"CFMP_GetMultiMeshVersion")!=IntPtr.Zero
                 ? Bind<VersionCall>("CFMP_GetMultiMeshVersion")() : 0;
+            SupportsGroupedSmear = GetProcAddress(loaded,"CFMP_GetGroupedSmearVersion") != IntPtr.Zero &&
+                Bind<VersionCall>("CFMP_GetGroupedSmearVersion")() == 1 &&
+                GetProcAddress(loaded,"CFMP_GroupedSmearDab") != IntPtr.Zero;
+            if (SupportsGroupedSmear)
+            {
+                if (Marshal.SizeOf(typeof(GroupedSmearGroup)) != 24 || Marshal.SizeOf(typeof(GroupedSmearTap)) != 24)
+                    throw new InvalidOperationException("The grouped Smear packet has an incompatible layout.");
+                groupedSmear = Bind<GroupedSmearCall>("CFMP_GroupedSmearDab");
+            }
+            LoadSmearLookup();
+            LoadBrushBox();
             SupportsAlphaGeometry=GetProcAddress(loaded,"CFMP_SetAlphaGeometry")!=IntPtr.Zero;
             int strokeQuality=GetProcAddress(loaded,"CFMP_GetStrokeQualityVersion")!=IntPtr.Zero ? Bind<VersionCall>("CFMP_GetStrokeQualityVersion")() : 0;
             SupportsStrokeQuality=strokeQuality>=1;
             SupportsStableRound=strokeQuality>=13;
+            SupportsHeal=strokeQuality>=18;
+            SupportsCloneLayerAndHealBlend=strokeQuality>=19;
+            SupportsLining=strokeQuality>=17;
+            SupportsLayerHue=strokeQuality>=14;
+            SupportsLayerMasks=strokeQuality>=20;
+            SupportsClone=strokeQuality>=16 && GetProcAddress(loaded,"CFMP_SetCloneSource")!=IntPtr.Zero;
             SupportsForeignBlockers=strokeQuality>=2;
             SupportsRefit=strokeQuality>=3 && GetProcAddress(loaded,"CFMP_RefitGeometry")!=IntPtr.Zero;
             SupportsAlphaRefit=strokeQuality>=4 && GetProcAddress(loaded,"CFMP_RefitAlphaGeometry")!=IntPtr.Zero; // By Claude (0.43.45)
@@ -158,13 +190,15 @@ namespace ClothingFitPreview
             SupportsLayerAdjustments=strokeQuality>=8; // By Claude (0.43.71): helper 2026-11-16b
             SupportsBlendModes=strokeQuality>=9;
             SupportsGpuSelection=strokeQuality>=10 && GetProcAddress(loaded,"CFMP_SelectDab")!=IntPtr.Zero; // By Claude (0.48.0): helper 2026-11-18a
+            SupportsMultiSelection=SupportsGpuSelection && GetProcAddress(loaded,"CFMP_GetMultiSelectionVersion")!=IntPtr.Zero &&
+                Bind<VersionCall>("CFMP_GetMultiSelectionVersion")()>=1;
             SupportsGpuSelectionPicture=SupportsGpuSelection && strokeQuality>=11 && GetProcAddress(loaded,"CFMP_SetSelectionLook")!=IntPtr.Zero; // By Claude (0.48.1): helper 2026-11-18b
             SupportsSelectionPictureMask=SupportsGpuSelectionPicture && strokeQuality>=12 && GetProcAddress(loaded,"CFMP_SetSelectionLookMasked")!=IntPtr.Zero && GetProcAddress(loaded,"CFMP_SetTexelMask")!=IntPtr.Zero; // By Claude (0.49.5) // By Claude (0.43.95): helper 2026-11-17a (older helpers show blend modes as Normal on the GPU preview)
             SupportsSurfaceDistance=GetProcAddress(loaded,"CFMP_GetSurfaceWrapVersion")!=IntPtr.Zero &&
                 Bind<VersionCall>("CFMP_GetSurfaceWrapVersion")()>=1;
             SupportsCoverageWrap=GetProcAddress(loaded,"CFMP_GetSurfaceWrapVersion")!=IntPtr.Zero &&
                 Bind<VersionCall>("CFMP_GetSurfaceWrapVersion")()>=2;
-            bindings=new Bindings {AcknowledgeRelease=GetProcAddress(loaded,"CFMP_AcknowledgeRelease")!=IntPtr.Zero ? Bind<PairCall>("CFMP_AcknowledgeRelease") : null,Create=Bind<CreateCall>("CFMP_Create"),Reset=Bind<ResetCall>("CFMP_Reset"),Geometry=Bind<BufferCall>("CFMP_SetGeometry"),PixelSelection=Bind<BufferCall>("CFMP_SetPixelSelection"),Shape=Bind<ShapeCall>("CFMP_SetShape"),ColorShape=Bind<ShapeCall>("CFMP_SetColorShape"),Seams=Bind<BufferCall>("CFMP_SetSeamMap"),TransparencyBase=Bind<BufferCall>("CFMP_SetTransparencyBase"),Begin=Bind<IdCall>("CFMP_BeginStroke"),Dab=Bind<DabCall>("CFMP_Dab"),Commit=Bind<PairCall>("CFMP_CommitStroke"),Cancel=Bind<PairCall>("CFMP_CancelStroke"),CancellationResult=Bind<PairCall>("CFMP_GetCancellationResult"),Release=Bind<IdCall>("CFMP_Release"),Event=Bind<EventCall>("CFMP_GetRenderEventFunc"),InspectionMode=Bind<PairCall>("CFMP_SetInspectionMode"),Inspection=Bind<PointerCall>("CFMP_GetInspectionTexture"),Preview=Bind<PointerCall>("CFMP_GetPreviewTexture"),Transparency=Bind<PointerCall>("CFMP_GetTransparencyTexture"),Status=Bind<StatusCall>("CFMP_GetStatus"),Copy=Bind<CopyCall>("CFMP_CopyChangedTiles"),Error=Bind<BufferCall>("CFMP_GetError")};
+            bindings=new Bindings {PrioritySeams=GetProcAddress(loaded,"CFMP_SetSeamMapWithLayerPriority")!=IntPtr.Zero ? Bind<SeamMapCall>("CFMP_SetSeamMapWithLayerPriority") : null,AcknowledgeRelease=GetProcAddress(loaded,"CFMP_AcknowledgeRelease")!=IntPtr.Zero ? Bind<PairCall>("CFMP_AcknowledgeRelease") : null,Create=Bind<CreateCall>("CFMP_Create"),Reset=Bind<ResetCall>("CFMP_Reset"),Geometry=Bind<BufferCall>("CFMP_SetGeometry"),PixelSelection=Bind<BufferCall>("CFMP_SetPixelSelection"),Shape=Bind<ShapeCall>("CFMP_SetShape"),ColorShape=Bind<ShapeCall>("CFMP_SetColorShape"),Seams=Bind<BufferCall>("CFMP_SetSeamMap"),TransparencyBase=Bind<BufferCall>("CFMP_SetTransparencyBase"),Begin=Bind<IdCall>("CFMP_BeginStroke"),Dab=Bind<DabCall>("CFMP_Dab"),Commit=Bind<PairCall>("CFMP_CommitStroke"),Cancel=Bind<PairCall>("CFMP_CancelStroke"),CancellationResult=Bind<PairCall>("CFMP_GetCancellationResult"),Release=Bind<IdCall>("CFMP_Release"),Event=Bind<EventCall>("CFMP_GetRenderEventFunc"),InspectionMode=Bind<PairCall>("CFMP_SetInspectionMode"),Inspection=Bind<PointerCall>("CFMP_GetInspectionTexture"),Preview=Bind<PointerCall>("CFMP_GetPreviewTexture"),Transparency=Bind<PointerCall>("CFMP_GetTransparencyTexture"),Status=Bind<StatusCall>("CFMP_GetStatus"),Copy=Bind<CopyCall>("CFMP_CopyChangedTiles"),Error=Bind<BufferCall>("CFMP_GetError")};
         }
         internal sealed class Pin:IDisposable
         {
@@ -217,9 +251,39 @@ namespace ClothingFitPreview
                 throw new ArgumentException("Invalid color brush dimensions.");
             using(var p=new Pin(rgba))return Api.ColorShape(id,p.Pointer,width,height);
         }
-        internal static int SetSeams(int id,uint[] pairs){using(var p=new Pin(pairs))return Api.Seams(id,p.Pointer,pairs==null?0:pairs.Length/2);}
+        internal static int SetSeams(int id,uint[] pairs){return SetSeams(id,pairs,false);}
+        internal static int SetSeams(int id,uint[] pairs,bool layerPriority)
+        {
+            var api=Api;
+            if(layerPriority && api.PrioritySeams==null) throw new InvalidOperationException("Install the GPU helper supplied with Texture Painting to preview moved UV edges.");
+            int count=pairs==null?0:pairs.Length/2;
+            using(var p=new Pin(pairs))
+                return api.PrioritySeams!=null ? api.PrioritySeams(id,p.Pointer,count,layerPriority?1:0) : api.Seams(id,p.Pointer,count);
+        }
         internal static int SetPixelSelection(int id,byte[] mask){using(var pin=new Pin(mask))return Api.PixelSelection(id,pin.Pointer,mask==null?0:mask.Length);}
         internal static bool SupportsGpuBlur { get; private set; }
+        internal static bool SupportsGroupedSmear { get; private set; }
+        [StructLayout(LayoutKind.Sequential, Pack=4)]
+        internal struct GroupedSmearGroup
+        {
+            internal int Destination, Source, First, Count, Channels, LockTransparency;
+        }
+        [StructLayout(LayoutKind.Sequential, Pack=4)]
+        internal struct GroupedSmearTap
+        {
+            internal uint DestinationPixel;
+            internal float SourceX, SourceY, Strength;
+            internal uint ValidTaps, Repeat;
+        }
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int GroupedSmearCall(IntPtr contexts, int contextCount, IntPtr groups, int groupCount, IntPtr taps, int tapCount);
+        private static GroupedSmearCall groupedSmear;
+        internal static int GroupedSmearDab(int[] contexts, GroupedSmearGroup[] groups, int groupCount, GroupedSmearTap[] taps, int tapCount)
+        {
+            if (!SupportsGroupedSmear) throw new NotSupportedException("This GPU helper cannot smear across checked meshes.");
+            using (var ids = new Pin(contexts)) using (var batches = new Pin(groups)) using (var pixels = new Pin(taps))
+                return groupedSmear(ids.Pointer, contexts.Length, batches.Pointer, groupCount, pixels.Pointer, tapCount);
+        }
         internal static bool SupportsSignedRelief { get; private set; } // By Claude (0.43.69)
         internal static bool SupportsLayerAdjustments { get; private set; } // By Claude (0.43.71)
         internal static bool SupportsBlendModes { get; private set; } // By Claude (0.43.95)
@@ -234,6 +298,17 @@ namespace ClothingFitPreview
         }
         internal static int SetTransparencyBase(int id,byte[] rgba){using(var p=new Pin(rgba))return Api.TransparencyBase(id,p.Pointer,rgba==null?0:rgba.Length);}
         internal static int Begin(int id){return Api.Begin(id);}
+        [StructLayout(LayoutKind.Sequential,Pack=4)]
+        internal struct CloneFace { internal Vector2 A,B,C; internal int Document,Repeat; }
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int CloneSourceCall(int id,IntPtr view,IntPtr faces,int count,IntPtr donors,int sources);
+        private static CloneSourceCall cloneSource;
+        internal static int SetCloneSource(int id,Vector4[] view,CloneFace[] faces,int[] donors)
+        {
+            if(cloneSource==null)cloneSource=Bind<CloneSourceCall>("CFMP_SetCloneSource");
+            using(var v=new Pin(view))using(var f=new Pin(faces))using(var d=new Pin(donors))
+                return cloneSource(id,v.Pointer,f.Pointer,faces==null?0:faces.Length,d.Pointer,donors.Length);
+        }
         internal static int Dab(int id,Triangle[] triangles,int count,ref Parameters parameters)
         {
             if((parameters.Flags&(DistanceRoundFlag|FlexibleImageFlag))!=0 && !SupportsCoverageWrap)

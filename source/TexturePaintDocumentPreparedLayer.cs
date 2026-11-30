@@ -58,7 +58,7 @@ namespace ClothingFitPreview
             var change = MakeBakeLayerChange(previous, layer);
             if (Companion != null)
             {
-                var linked = layer == null ? null : new TexturePaintLayer(name) { Blend = blend };
+                var linked = layer == null ? null : layer.EmptyCompanion();
                 change.Linked = Companion.MakeBakeLayerChange(replacing ? previous.Linked : null, linked);
             }
             if (added > 0 && MemoryAllowance != null && !MemoryAllowance(added))
@@ -120,7 +120,7 @@ namespace ClothingFitPreview
                 {
                     var empty = new List<TexturePaintLayer>();
                     foreach (var layer in added)
-                        empty.Add(new TexturePaintLayer(layer.Name) { Visible = layer.Visible, Locked = layer.Locked, Opacity = layer.Opacity, Saturation = layer.Saturation, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast });
+                        empty.Add(layer.EmptyCompanion());
                     Companion.AddPreparedLayers(empty);
                 }
             });
@@ -141,6 +141,7 @@ namespace ClothingFitPreview
                 for (int k = order.Count - 1; k >= 0; k--) Layers.RemoveAt(order[k]);
                 if (Layers.Count == 0) Layers.Add(new TexturePaintLayer("Layer 1"));
                 ActiveLayer = Math.Min(ActiveLayer, Layers.Count - 1);
+                RemoveOrphanMasks(); ClearImpossibleClips(); // By Claude (0.50.109)
                 if (Companion != null) Companion.RemoveLayers(order);
             });
         }

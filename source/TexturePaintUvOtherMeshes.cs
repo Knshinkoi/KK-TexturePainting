@@ -26,12 +26,12 @@ namespace ClothingFitPreview
         private List<SharedUvTarget> SharedUvTargets()
         {
             var list = new List<SharedUvTarget>();
-            if (document == null || !target || !character || mode == ClothingMaskMode) return list;
+            if (document == null || !target || !PaintRoot || mode == ClothingMaskMode) return list;
             var seen = new HashSet<long>();
             foreach (var entry in documents.Values)
             {
                 if (entry.Document != document || !entry.Renderer || (entry.Renderer == target && entry.Slot == slot) ||
-                    !entry.Renderer.transform.IsChildOf(character.transform)) continue;
+                    !OwnsPaintTransform(entry.Renderer.transform)) continue;
                 if (seen.Add(((long)entry.Renderer.GetInstanceID() << 8) ^ entry.Slot))
                     list.Add(new SharedUvTarget { Renderer = entry.Renderer, Slot = entry.Slot });
             }
@@ -39,7 +39,7 @@ namespace ClothingFitPreview
                 foreach (var item in multiTargets)
                 {
                     if (item.Document != document || !item.Renderer || (item.Renderer == target && item.Slot == slot) ||
-                        !item.Renderer.transform.IsChildOf(character.transform)) continue;
+                        !OwnsPaintTransform(item.Renderer.transform)) continue;
                     if (seen.Add(((long)item.Renderer.GetInstanceID() << 8) ^ item.Slot))
                         list.Add(new SharedUvTarget { Renderer = item.Renderer, Slot = item.Slot });
                 }
@@ -78,7 +78,7 @@ namespace ClothingFitPreview
             bool colors = uvColorsOpen;
             KeepUvCopyTracking(); // By Claude (0.43.21): moved UVs still need their copy
             EndUvEditing();
-            try { BeginUvEditing(); uvColorsOpen = colors; }
+            try { OpenUvEditorWithGuide(showUvsBeforeReopen); uvColorsOpen = colors; }
             catch (Exception ex) { EndUvEditing(); Message("UV editing: " + ex.Message); }
         }
 

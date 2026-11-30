@@ -11,6 +11,9 @@ namespace ClothingFitPreview
     {
         private static class MaterialEditorApi
         {
+            internal static readonly Type SceneType = Type.GetType("KK_Plugins.MaterialEditor.SceneController, KK_MaterialEditor", false);
+            internal static readonly MethodInfo ItemSet = SceneType == null ? null : SceneType.GetMethod("SetMaterialTexture", new[] { typeof(int), typeof(Material), typeof(string), typeof(byte[]) });
+            internal static readonly MethodInfo ItemGet = SceneType == null ? null : SceneType.GetMethod("GetMaterialTexture", new[] { typeof(int), typeof(Material), typeof(string) });
             internal static readonly Type Controller=Type.GetType("KK_Plugins.MaterialEditor.MaterialEditorCharaController, KK_MaterialEditor",false);
             internal static readonly Type Kind=Controller==null?null:Controller.GetNestedType("ObjectType");
             internal static readonly MethodInfo Set=Kind==null?null:Controller.GetMethod("SetMaterialTexture",new[]{typeof(int),Kind,typeof(Material),typeof(string),typeof(byte[]),typeof(GameObject)});
@@ -50,6 +53,21 @@ namespace ClothingFitPreview
             internal int Coordinate;
         }
 
+
+        private bool HasMaterialEditorApi
+        {
+            get { return studioItem != null ? MaterialEditorApi.ItemSet != null && MaterialEditorApi.ItemGet != null :
+                MaterialEditorApi.Set != null && MaterialEditorApi.Get != null; }
+        }
+
+        private Component sceneMaterialController;
+        private Component SendController()
+        {
+            if (!HasMaterialEditorApi) return null;
+            if (studioItem == null) return character ? character.GetComponent(MaterialEditorApi.Controller) : null;
+            if (!sceneMaterialController) sceneMaterialController = UnityEngine.Object.FindObjectOfType(MaterialEditorApi.SceneType) as Component;
+            return sceneMaterialController;
+        }
 
         private SendPlan pendingMaterialEditorSend;
 
@@ -100,9 +118,8 @@ namespace ClothingFitPreview
 
         private SendPlan PlanAllMaterialEditorSends()
         {
-            if(!ProjectOpen || !character || projectUniform!=character.fileStatus.coordinateType ||
-               MaterialEditorApi.Set==null || MaterialEditorApi.Get==null || !character.GetComponent(MaterialEditorApi.Controller))
-                throw new InvalidOperationException("Material Editor or the project's character is unavailable.");
+            if(!ProjectOpen || !PaintRoot || (character && projectUniform!=character.fileStatus.coordinateType) || !SendController())
+                throw new InvalidOperationException("Material Editor or the painting target is unavailable.");
             var plan=new SendPlan{Project=activeProject,Coordinate=projectUniform};
             foreach(var image in ProjectExportRows())
             foreach(var source in image.Sources)
@@ -130,7 +147,8 @@ namespace ClothingFitPreview
                 string kind;
                 int itemSlot=owner.Slot;
                 GameObject root=owner.Root.gameObject;
-                if(owner.Accessory)kind="Accessory";
+                if(studioItem != null){kind="Studio item";itemSlot=studioItem.itemInfo.dicKey;}
+                else if(owner.Accessory)kind="Accessory";
                 else if(owner.Character && itemSlot>=0)kind="Hair";
                 else if(owner.Character){kind="Character";itemSlot=0;root=character.gameObject;}
                 else
@@ -145,7 +163,7 @@ namespace ClothingFitPreview
                 SendSlot destination;
                 if(!plan.Slots.TryGetValue(key,out destination))
                 {
-                    destination=new SendSlot{Key=key,Property=property,Name=name,Slot=itemSlot,Kind=Enum.Parse(MaterialEditorApi.Kind,kind),
+                    destination=new SendSlot{Key=key,Property=property,Name=name,Slot=itemSlot,Kind=studioItem != null ? null : Enum.Parse(MaterialEditorApi.Kind,kind),
                         Root=root,Material=material,Existing=existing};
                     plan.Slots.Add(key,destination);
                     if(existing)plan.Replaced++;
@@ -167,6 +185,15 @@ namespace ClothingFitPreview
             {
                 // A Character record is applied to the whole character hierarchy, including
                 // garments. Refuse an ambiguous body material rather than writing into an item.
+                if (studioItem != null)
+                {
+                    foreach (var r in group.Root.GetComponentsInChildren<Renderer>(true))
+                        if (!OwnsPaintTransform(r.transform))
+                            foreach (var m in r.sharedMaterials)
+                                if (m && m.HasProperty(group.Property) && FormattedSendMaterial(m.name) == group.Name)
+                                    throw new InvalidOperationException("A child Studio object also uses " + group.Name + ". Unparent it before sending, or export this texture.");
+                    continue;
+                }
                 if(group.Root!=character.gameObject)continue;
                 foreach(var renderer in group.Root.GetComponentsInChildren<Renderer>(true))
                 {
@@ -283,7 +310,7 @@ namespace ClothingFitPreview
             StopEditing();
             var plan=PlanMaterialEditorSend(reviewed.Scope);
             if(!SameSendPlan(reviewed,plan))throw new InvalidOperationException("The equipped targets or textures changed. Review the send again.");
-            var controller=character.GetComponent(MaterialEditorApi.Controller);
+            var controller=SendController();
             int sent=0;
             bool preflight=true;
             Texture2D scratch=null;
@@ -307,6 +334,11 @@ namespace ClothingFitPreview
                         throw new IOException("The destination material is no longer available.");
                     var arguments=new object[]{group.Slot,group.Kind,material,prop,group.Root};
                     byte[] readback=MaterialEditorImageTransfer.AssignAndVerify(scratch,delegate {
+                        if (studioItem != null)
+                        {
+                            MaterialEditorApi.ItemSet.Invoke(controller, new object[] { group.Slot, material, prop, png });
+                            return MaterialEditorApi.ItemGet.Invoke(controller, new object[] { group.Slot, material, prop }) as Texture;
+                        }
                         MaterialEditorApi.Set.Invoke(controller,new object[]{group.Slot,group.Kind,material,prop,png,group.Root});
                         return MaterialEditorApi.Get.Invoke(controller,arguments) as Texture;
                     },delegate(Texture applied) {

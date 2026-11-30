@@ -66,13 +66,12 @@ namespace ClothingFitPreview
             Mesh source = active.TryGetValue(renderer,out owned) && owned.Copy == visible ? owned.Source : visible;
             string path = RendererKey(ChaControl,ChaControl.objClothes[slot].transform,renderer,part);
             string key = path+PaintingMeshIdentity.Topology(source)+"|"+channel;
-            var current = GetClothesExtData(-1);
-            RememberLoadedOutfit(outfit,current);
+            RememberLoadedOutfit(outfit, GetClothesExtData(-1));
             var loaded = loadedOutfits[outfit];
             if (loaded != null && loaded.version != Format)
                 throw new InvalidOperationException("This saved UV layout uses a different version.");
             Vector2[] values = channel == 0 ? source.uv : source.uv2;
-            if (!ClothingUvPatch.TryLoadedLayout(values,Patch(current,key),Patch(loaded,key),out values))
+            if (!ClothingUvPatch.TryLoadedLayout(values,WorkingPatch(key),Patch(loaded,key),out values))
                 throw new InvalidOperationException("This garment no longer matches the UV layout in the loaded card.");
             return values;
         }
@@ -81,13 +80,12 @@ namespace ClothingFitPreview
         {
             Mesh source = SourceForEdit(renderer);
             string key = PartRendererKey(ChaControl,renderer,part)+PaintingMeshIdentity.Topology(source)+"|"+channel;
-            var current = GetPartData(part);
-            RememberLoadedPart(part,current);
+            RememberLoadedPart(part, GetPartData(part));
             var loaded = loadedParts[part];
             if (loaded != null && loaded.version != Format)
                 throw new InvalidOperationException("This saved UV layout uses a different version.");
             Vector2[] values = channel == 0 ? source.uv : source.uv2;
-            if (!ClothingUvPatch.TryLoadedLayout(values,Patch(current,key),Patch(loaded,key),out values))
+            if (!ClothingUvPatch.TryLoadedLayout(values,WorkingPatch(key),Patch(loaded,key),out values))
                 throw new InvalidOperationException("This "+(part==CharacterUvPart.Face?"face":"body")+" no longer matches the UV layout in the loaded card.");
             return values;
         }

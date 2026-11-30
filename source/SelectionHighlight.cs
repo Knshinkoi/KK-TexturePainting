@@ -5,6 +5,9 @@ using UnityEngine;
 namespace ClothingFitPreview
 {
     // Private draw-only meshes. Never replaces a user's mesh/materials or creates scene renderers.
+    // By Claude (0.50.150): which color the model light uses (see SelectionHighlight.TintColor).
+    internal enum HighlightTint { Point, StackFlash, Mesh, Material }
+
     internal sealed class SelectionHighlight:IDisposable
     {
         private sealed class Surface
@@ -15,6 +18,7 @@ namespace ClothingFitPreview
             internal float NextBake;
             internal readonly BrushGeometryStamp Stamp = new BrushGeometryStamp();
             internal bool Wanted;
+            internal readonly HashSet<int> Slots = new HashSet<int>(); // By Claude (0.50.116): empty = use the shared slot
             internal void Release(){if(Baked)UnityEngine.Object.Destroy(Baked);Baked=null;Colors=null;}
         }
         private readonly List<Surface> surfaces=new List<Surface>();
@@ -27,6 +31,27 @@ namespace ClothingFitPreview
         private Matrix4x4 lastViewProjection;
         private Exception renderFailure;
         private int highlightedSlot=-1;
+        private float drawnAlpha=.42f; // By Claude (0.50.116): lowered while a highlight fades out
+        // By Claude (0.50.149): the layer stack light that appears and fades is orange, like the selected layer row
+        // (UiLayersTheme orange 232,147,44).
+        // By Claude (0.50.150): a mesh row lights blue and a material slot row lavender, in Work and in Painting
+        // targets, like the blue mesh list and the lavender material list. Whole items (garment tiles, Body, Hair,
+        // Accessories, Projects accessories) stay green. Blue and lavender are brighter and a little stronger than
+        // the UI colors so they show on dark garments.
+        internal static readonly Color PointGreen=new Color(.15f,1,.08f),StackFlashOrange=new Color(232/255f,147/255f,44/255f),
+            MeshBlue=new Color(.30f,.62f,1f),MaterialLavender=new Color(.76f,.54f,1f);
+        internal const float PointAlpha=.42f,MeshMaterialAlpha=.52f;
+        private HighlightTint drawnTint=HighlightTint.Point;
+        internal static Color TintColor(HighlightTint tint)
+        {
+            switch(tint)
+            {
+                case HighlightTint.StackFlash: return new Color(StackFlashOrange.r,StackFlashOrange.g,StackFlashOrange.b,PointAlpha);
+                case HighlightTint.Mesh: return new Color(MeshBlue.r,MeshBlue.g,MeshBlue.b,MeshMaterialAlpha);
+                case HighlightTint.Material: return new Color(MaterialLavender.r,MaterialLavender.g,MaterialLavender.b,MeshMaterialAlpha);
+                default: return new Color(PointGreen.r,PointGreen.g,PointGreen.b,PointAlpha);
+            }
+        }
         internal SelectionHighlight()
         {
             Shader shader=Shader.Find("Hidden/Internal-Colored");if(!shader)throw new InvalidOperationException("Overlay shader missing.");
@@ -41,11 +66,16 @@ namespace ClothingFitPreview
             var filter=renderer is MeshRenderer?renderer.GetComponent<MeshFilter>():null;
             return filter?filter.sharedMesh:null;
         }
-        internal void Set(IEnumerable<Renderer> selected,int materialSlot=-1)
+        // By Claude (0.50.116): slots gives each renderer its own material slots (others use materialSlot);
+        // strength (0-1) scales the green for a fade.
+        internal void Set(IEnumerable<Renderer> selected,int materialSlot=-1,Dictionary<Renderer,List<int>> slots=null,float strength=1f,HighlightTint tint=HighlightTint.Point)
         {
             if(disposed)return;
             if(renderFailure!=null)throw new InvalidOperationException("Could not draw the selected mesh highlight.",renderFailure);
             highlightedSlot=materialSlot;
+            Color color=TintColor(tint); // By Claude (0.50.150)
+            float alpha=color.a*Mathf.Clamp01(strength);
+            if(material&&(alpha!=drawnAlpha||tint!=drawnTint)){material.SetColor("_Color",new Color(color.r,color.g,color.b,alpha));drawnAlpha=alpha;drawnTint=tint;}
             foreach(var s in surfaces)s.Wanted=false;
             foreach(var r in selected)
             {
@@ -55,6 +85,9 @@ namespace ClothingFitPreview
                 if(!byRenderer.TryGetValue(r,out found)){found=new Surface{Renderer=r,Source=source};surfaces.Add(found);byRenderer.Add(r,found);}
                 else if(found.Source!=source){found.Release();found.Source=source;found.NextBake=0;}
                 found.Wanted=true;
+                found.Slots.Clear();
+                List<int> own;
+                if(slots!=null&&slots.TryGetValue(r,out own))foreach(int slotIndex in own)found.Slots.Add(slotIndex);
             }
             for(int i=surfaces.Count-1;i>=0;i--)if(!surfaces[i].Wanted){var s=surfaces[i];s.Release();byRenderer.Remove(s.Renderer);surfaces.RemoveAt(i);}
             if(!viewCamera||!viewCamera.enabled||viewCamera.targetTexture||Time.realtimeSinceStartup>=nextCameraRefresh)
@@ -111,7 +144,11 @@ namespace ClothingFitPreview
                     // BakeMesh includes hierarchy scale (including accessory scale/shear).
                     // Match Fitter.BakeWorld: apply only the renderer's world rotation/translation.
                     var matrix=skin?Matrix4x4.TRS(r.transform.position,r.transform.rotation,Vector3.one):r.localToWorldMatrix;
-                    if(highlightedSlot<0)
+                    if(s.Slots.Count>0)
+                    {
+                        foreach(int submesh in s.Slots)if(submesh>=0&&submesh<s.Baked.subMeshCount)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
+                    }
+                    else if(highlightedSlot<0)
                         for(int submesh=0;submesh<s.Baked.subMeshCount;submesh++)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
                     else if(highlightedSlot<s.Baked.subMeshCount)
                         Graphics.DrawMeshNow(s.Baked,matrix,highlightedSlot);

@@ -14,6 +14,7 @@ namespace ClothingFitPreview
         internal bool PadAll = true, OtherUvSets = true;
         internal bool ProtectSameGarment;
         internal Transform Owner;
+        internal Func<Transform,bool> OwnsTransform;
         internal Func<Renderer,Transform> GarmentRoot;
     }
 
@@ -57,6 +58,12 @@ namespace ClothingFitPreview
         // gutter pixels are never sources, so the result equals Apply(original, composite, pairs).
         internal static byte[] ApplyInto(byte[] original, byte[] composite, uint[] pairs, byte[] target, int width, int x0, int y0, int x1, int y1)
         {
+            return ApplyIntoRanked(original, composite, pairs, target, width, x0, y0, x1, y1, null, null);
+        }
+
+        internal static byte[] ApplyIntoRanked(byte[] original, byte[] composite, uint[] pairs, byte[] target, int width,
+            int x0, int y0, int x1, int y1, Func<int,uint> sourceRanks, Func<int,uint> destinationRanks)
+        {
             if (original == null || composite == null || original.Length != composite.Length || composite.Length % 4 != 0 ||
                 pairs == null || pairs.Length % 2 != 0 || width <= 0) throw new ArgumentException("Invalid seam padding data.");
             int height = composite.Length / 4 / width;
@@ -65,15 +72,34 @@ namespace ClothingFitPreview
             if (x0 == 0 && y0 == 0 && x1 == width && y1 == height) Buffer.BlockCopy(composite, 0, target, 0, composite.Length);
             else if (x1 > x0) for (int y = y0; y < y1; y++) Buffer.BlockCopy(composite, (y * width + x0) * 4, target, (y * width + x0) * 4, (x1 - x0) * 4);
             int pixels = composite.Length / 4;
+            bool partialAtlas = sourceRanks != null && (x0 > 0 || y0 > 0 || x1 < width || y1 < height);
             for (int i = 0; i < pairs.Length; i += 2)
             {
                 if (pairs[i] >= pixels || pairs[i + 1] >= pixels) throw new ArgumentException("Seam padding addresses pixels outside the texture.");
-                int destination = (int)pairs[i] * 4, source = (int)pairs[i + 1] * 4;
-                for (int channel = 0; channel < 4; channel++)
-                    target[destination + channel] = composite[source + channel] != original[source + channel] && composite[destination + channel] == original[destination + channel]
-                        ? composite[source + channel] : composite[destination + channel];
+                int dstPixel = (int)pairs[i], srcPixel = (int)pairs[i + 1];
+                if (partialAtlas && !InRegion(dstPixel, width, x0, y0, x1, y1) && !InRegion(srcPixel, width, x0, y0, x1, y1)) continue;
+                int destination = dstPixel * 4, source = srcPixel * 4;
+                uint donor = 0, gutter = 0;
+                if (sourceRanks != null)
+                {
+                    donor = sourceRanks(srcPixel);
+                    gutter = destinationRanks(dstPixel);
+                }
+                for (int channel = 0; channel < 4; channel++, donor >>= 8, gutter >>= 8)
+                {
+                    uint from = donor & 255u, to = gutter & 255u;
+                    bool extend = from > to || (from == 0 && to == 0 &&
+                        composite[source + channel] != original[source + channel] && composite[destination + channel] == original[destination + channel]);
+                    target[destination + channel] = extend ? composite[source + channel] : composite[destination + channel];
+                }
             }
             return target;
+        }
+
+        private static bool InRegion(int pixel, int width, int x0, int y0, int x1, int y1)
+        {
+            int x = pixel % width, y = pixel / width;
+            return x >= x0 && x < x1 && y >= y0 && y < y1;
         }
 
         internal static byte[] Apply(byte[] original, byte[] composite, uint[] pairs)
@@ -144,6 +170,15 @@ namespace ClothingFitPreview
             TexturePaintSurface paintingSurface, TexturePaintSeamOptions options, out string note,
             Dictionary<Renderer,Dictionary<int,Material>> selectedSlots, Func<Renderer,int,Material> originalMaterial)
         {
+            return BuildWithSharedLayouts(target, slot, material, property, width, height, paintingSurface, options,
+                out note, selectedSlots, originalMaterial, null);
+        }
+
+        internal static uint[] BuildWithSharedLayouts(Renderer target, int slot, Material material, string property, int width, int height,
+            TexturePaintSurface paintingSurface, TexturePaintSeamOptions options, out string note,
+            Dictionary<Renderer,Dictionary<int,Material>> selectedSlots, Func<Renderer,int,Material> originalMaterial,
+            Func<Renderer,int,TexturePaintSurface> selectedLayout)
+        {
             try
             {
                 if (!target || !material || paintingSurface == null) throw new InvalidOperationException("no painting surface");
@@ -151,21 +186,39 @@ namespace ClothingFitPreview
                     throw new InvalidOperationException("linked overtex1 uses a special UV mapping");
                 int count = ValidateImage(width, height);
                 bool[] primary = new bool[count], blocked = new bool[count]; long work = 0;
-                Transform garment = options.ProtectSameGarment || options.GarmentRoot == null ? null : options.GarmentRoot(target);
-                bool[] targetFootprint = options.OtherUvSets || garment ? new bool[count] : null;
+                Transform targetGarment = options.GarmentRoot == null ? null : options.GarmentRoot(target);
+                Transform garment = options.ProtectSameGarment ? null : targetGarment;
+                bool groupCanOwnEdges = selectedLayout != null && selectedSlots != null && targetGarment;
+                bool[] targetFootprint = options.OtherUvSets || garment || groupCanOwnEdges ? new bool[count] : null;
                 Texture texture = material.HasProperty(property) ? material.GetTexture(property) : null;
                 if (texture && texture.wrapMode != TextureWrapMode.Repeat && texture.wrapMode != TextureWrapMode.Clamp)
                     throw new InvalidOperationException("unsupported texture wrapping");
                 bool repeat = paintingSurface.Repeat;
-                for (int t = 0; t < paintingSurface.Triangles.Length; t += 3)
-                {
-                    Vector2 a = Mapped(paintingSurface.UV[paintingSurface.Triangles[t]], paintingSurface.Scale, paintingSurface.Offset);
-                    Vector2 b = Mapped(paintingSurface.UV[paintingSurface.Triangles[t + 1]], paintingSurface.Scale, paintingSurface.Offset);
-                    Vector2 c = Mapped(paintingSurface.UV[paintingSurface.Triangles[t + 2]], paintingSurface.Scale, paintingSurface.Offset);
-                    CoverCenters(primary, width, height, a.x, a.y, b.x, b.y, c.x, c.y, repeat, ref work);
-                    if (targetFootprint != null)
-                        CoverTriangle(targetFootprint, width, height, a.x, a.y, b.x, b.y, c.x, c.y, repeat, ref work);
-                }
+                CoverPaintingLayout(paintingSurface, width, height, primary, targetFootprint, ref work);
+                Dictionary<Renderer,Dictionary<int,TexturePaintSurface>> sharedOwners = null;
+                if (groupCanOwnEdges && texture)
+                    foreach (var slotsByRenderer in selectedSlots)
+                    {
+                        var renderer = slotsByRenderer.Key;
+                        if (!renderer || options.GarmentRoot(renderer) != targetGarment) continue;
+                        foreach (var part in slotsByRenderer.Value)
+                        {
+                            if (renderer == target && part.Key == slot) continue;
+                            var ownerMaterial = part.Value;
+                            if (!ownerMaterial || !ownerMaterial.HasProperty(property) || ownerMaterial.GetTexture(property) != texture) continue;
+                            var layout = selectedLayout(renderer, part.Key);
+                            if (layout == null || layout.UV == null || layout.Triangles == null ||
+                                layout.SourceFaces != null || layout.Repeat != repeat) continue;
+                            // A checked document is painted on all of these pieces. Reserve each
+                            // piece's active UV centers and the texels its edges filter through.
+                            CoverPaintingLayout(layout, width, height, primary, targetFootprint, ref work);
+                            if (sharedOwners == null) sharedOwners = new Dictionary<Renderer,Dictionary<int,TexturePaintSurface>>();
+                            Dictionary<int,TexturePaintSurface> slots;
+                            if (!sharedOwners.TryGetValue(renderer, out slots))
+                                sharedOwners.Add(renderer, slots = new Dictionary<int,TexturePaintSurface>());
+                            slots.Add(part.Key, layout);
+                        }
+                    }
 
                 int activeUv = paintingSurface.UvChannel;
                 if (options.OtherUvSets)
@@ -182,14 +235,16 @@ namespace ClothingFitPreview
                     if (user && user.gameObject.scene.IsValid() && (selectedSlots == null || !selectedSlots.ContainsKey(user))) renderers.Add(user);
                 if (!renderers.Contains(target)) renderers.Add(target);
                 var protectedSlots = new List<SeamSlot>();
-                bool shareSeam = false;
+                bool shareSeam = sharedOwners != null;
                 foreach (Renderer renderer in renderers)
                 {
                     if (!renderer) continue;
                     Dictionary<int,Material> groupSlots = null;
                     if (selectedSlots != null) selectedSlots.TryGetValue(renderer,out groupSlots);
+                    Dictionary<int,TexturePaintSurface> ownerSlots = null;
+                    if (sharedOwners != null) sharedOwners.TryGetValue(renderer, out ownerSlots);
                     // Meshes of the character that use the texture pad too (when chosen).
-                    bool ownMesh = options.PadAll && options.Owner && renderer.transform.IsChildOf(options.Owner);
+                    bool ownMesh = options.PadAll && options.Owner && (options.OwnsTransform != null ? options.OwnsTransform(renderer.transform) : renderer.transform.IsChildOf(options.Owner));
                     Material[] materials = renderer.sharedMaterials;
                     for (int m = 0; m < materials.Length; m++)
                     {
@@ -199,7 +254,14 @@ namespace ClothingFitPreview
                         Material user = groupMember ? groupMaterial : originalMaterial == null ? materials[m] : originalMaterial(renderer, m);
                         if (!user || !texture || !user.HasProperty(property) || user.GetTexture(property) != texture) continue;
                         bool padded = groupMember || ownMesh;
-                        if (garment && renderer != target && options.GarmentRoot(renderer) == garment)
+                        TexturePaintSurface ownerLayout;
+                        if (ownerSlots != null && ownerSlots.TryGetValue(m, out ownerLayout))
+                        {
+                            if (options.OtherUvSets)
+                                CoverSlotUvs(renderer, m, user, property, ownerLayout.UvChannel, width, height, repeat,
+                                    true, true, false, primary, blocked, null, ref work);
+                        }
+                        else if (garment && renderer != target && options.GarmentRoot(renderer) == garment)
                         {
                             // The active edge owns its filtering pixels. Sibling texels can
                             // still donate to gutters outside that edge, if padding scope allows.
@@ -220,12 +282,12 @@ namespace ClothingFitPreview
 
                 // Very many UV edges at a wide padding: try narrower before giving up.
                 int used = Math.Max(1, Math.Min(16, options.Width));
-                int[] mapSource = null; ushort[] mapDistance = null; // By Claude (0.48.2): shared by the narrower retries
-                uint[] result = MapWithSeamPriority(primary, blocked, width, height, repeat, used, ref mapSource, ref mapDistance, seamPriority);
+                int[] mapSource = null; // By Claude (0.48.2): shared by the narrower retries
+                uint[] result = MapWithSeamPriority(primary, blocked, width, height, repeat, used, ref mapSource, seamPriority);
                 while (result == null && used > 2)
                 {
                     used /= 2;
-                    result = MapWithSeamPriority(primary, blocked, width, height, repeat, used, ref mapSource, ref mapDistance, seamPriority);
+                    result = MapWithSeamPriority(primary, blocked, width, height, repeat, used, ref mapSource, seamPriority);
                 }
                 if (result == null) throw new InvalidOperationException("too many UV edges");
                 note = "Padding ready: " + (result.Length / 2) + " pixels, " + used + " px wide" +
@@ -234,6 +296,20 @@ namespace ClothingFitPreview
             }
             catch (Exception ex) { note = "Padding skipped: " + ex.Message + ". Painting is unaffected."; return new uint[0]; }
         }
+        private static void CoverPaintingLayout(TexturePaintSurface layout, int width, int height,
+            bool[] primary, bool[] footprint, ref long work)
+        {
+            for (int t = 0; t < layout.Triangles.Length; t += 3)
+            {
+                Vector2 a = Mapped(layout.UV[layout.Triangles[t]], layout.Scale, layout.Offset);
+                Vector2 b = Mapped(layout.UV[layout.Triangles[t + 1]], layout.Scale, layout.Offset);
+                Vector2 c = Mapped(layout.UV[layout.Triangles[t + 2]], layout.Scale, layout.Offset);
+                CoverCenters(primary, width, height, a.x, a.y, b.x, b.y, c.x, c.y, layout.Repeat, ref work);
+                if (footprint != null)
+                    CoverTriangle(footprint, width, height, a.x, a.y, b.x, b.y, c.x, c.y, layout.Repeat, ref work);
+            }
+        }
+
         private struct SeamSlot
         {
             internal readonly Renderer Renderer;

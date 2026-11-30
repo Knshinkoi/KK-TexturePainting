@@ -12,26 +12,36 @@ namespace ClothingFitPreview
                     delegate(System.Collections.IEnumerator routine) { StartCoroutine(routine); });
         }
 
+        private ChaControl PaintingSelection(out Studio.OCIItem item)
+        {
+            var selected = Character(out item);
+            texturePainting.ResolveStudioSelection(ref selected, ref item);
+            return selected;
+        }
+
         private void DrawTexturePainting()
         {
             EnsureTexturePaintingPanel();
             texturePainting.BeginWorkHoverRepaint();
             // Painting retains its own character, target and pending-job guards.
             // There is no other tool with a competing preview in this edition.
-            texturePainting.Draw(theme, Character(), true, window.width);
+            Studio.OCIItem item;
+            texturePainting.Draw(theme, PaintingSelection(out item), true, window.width, item);
         }
 
         private void TickTexturePainting()
         {
-            if (texturePainting != null)
-                texturePainting.Tick(Character(), visible);
+            if (texturePainting == null) return;
+            Studio.OCIItem item;
+            texturePainting.Tick(PaintingSelection(out item), visible, item);
         }
 
         private void StopTexturePainting()
         {
             if (texturePainting == null) return;
             texturePainting.StopEditing();
-            texturePainting.Tick(Character(), false);
+            Studio.OCIItem item;
+            texturePainting.Tick(PaintingSelection(out item), false, item);
         }
 
         private void DisposeTexturePainting()

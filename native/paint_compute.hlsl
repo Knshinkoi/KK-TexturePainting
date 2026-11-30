@@ -101,7 +101,13 @@ uint2 Sparse(uint layer,uint pixel) {
     uint local=((pixel/Width)%32u)*32u+(pixel%Width)%32u;
     return SparseTiles[(uint)slot*1024u+local];
 }
+// By Claude (2026-11-28a): Show mask on model. Set by ComposeValue for the pixel it just composed;
+// only the on-screen preview is tinted red, never the composite that is saved or exported.
+static float MaskTint=0;
+// Only PadSeams consumes this value. Other entry points optimize it away.
+static uint4 ComposedLayerRanks=0;
 void WritePreview(uint pixel,uint packed) {
+    if(MaskTint>0.f){float t=.6f*saturate(MaskTint);packed=Put(Put(Put(packed,0,Rounded(lerp((float)Byte(packed,0),255.f,t))),1,Rounded(lerp((float)Byte(packed,1),48.f,t))),2,Rounded(lerp((float)Byte(packed,2),48.f,t)));}
     uint2 pos=uint2(pixel%Width,pixel/Width);Preview[pos]=Rgba(packed);
     if(HasTransparency) {
         uint b=TransparencyBase[pixel];
@@ -109,35 +115,81 @@ void WritePreview(uint pixel,uint packed) {
         TransparencyPreview[pos]=Rgba(Put(b,3,alpha));
     }
 }
+float3 BlendInk(uint mode,float3 b,float3 s) {
+    if(mode==1u)return b*s/255.f;
+    else if(mode==2u)return 255.f-(255.f-b)*(255.f-s)/255.f;
+    else if(mode==3u)return float3(b.r<128.f?2.f*b.r*s.r/255.f:255.f-2.f*(255.f-b.r)*(255.f-s.r)/255.f,b.g<128.f?2.f*b.g*s.g/255.f:255.f-2.f*(255.f-b.g)*(255.f-s.g)/255.f,b.b<128.f?2.f*b.b*s.b/255.f:255.f-2.f*(255.f-b.b)*(255.f-s.b)/255.f);
+    else if(mode==4u)return ((255.f-2.f*s)*b*b/255.f+2.f*s*b)/255.f;
+    else if(mode==5u)return min(b,s);
+    else if(mode==6u)return max(b,s);
+    else if(mode==7u)return min(255.f,b+s);
+    return s;
+}
+#if defined(CF_CLONE_READ) || defined(CF_CLONE_PAINT)
+float4 CloneChannels(uint pixel, bool strokeStart) {
+#else
 uint ComposeValue(uint pixel) {
+#endif
     uint original=Original[pixel],result=0;
     precise float4 value=float4(Byte(original,0),Byte(original,1),Byte(original,2),Byte(original,3));
+    // By Claude (2026-11-28a): layer masks and Clip to layer below. In visible: bit 1 = clipped to the
+    // nearest unclipped layer below, bit 2 = this entry is a mask for the layer under it (bit 0 = mask on,
+    // bit 3 = inverted). Same steps as the plugin's ComposeWeight.
+    precise float4 baseWeight=0;bool baseReady=false;MaskTint=0;ComposedLayerRanks=0;
     [loop]for(uint l=0;l<LayerCount;l++) {
-        LayerInfo info=Layers[l];if(!info.visible||info.opacity<=0)continue;
+        LayerInfo info=Layers[l];
+        if(info.visible&4u)continue;
+        bool clipped=(info.visible&2u)!=0u;
+        if(!clipped)baseReady=false;
+        if(clipped&&!baseReady)continue;
+        if(!(info.visible&1u)||info.opacity<=0){if(!clipped){baseWeight=0;baseReady=true;}continue;}
+        #if defined(CF_CLONE_READ) || defined(CF_CLONE_PAINT)
+        uint2 p=l==ActiveLayer?(strokeStart?Before[pixel]:Active[pixel]):Sparse(l,pixel);
+#else
         uint2 p=l==ActiveLayer?Active[pixel]:Sparse(l,pixel);
+#endif
+        precise float maskFactor=1.f;
+        if(l+1u<LayerCount){
+            uint maskBits=Layers[l+1u].visible;
+            if((maskBits&5u)==5u){
+                #if defined(CF_CLONE_READ) || defined(CF_CLONE_PAINT)
+                uint2 q=l+1u==ActiveLayer?(strokeStart?Before[pixel]:Active[pixel]):Sparse(l+1u,pixel);
+#else
+                uint2 q=l+1u==ActiveLayer?Active[pixel]:Sparse(l+1u,pixel);
+#endif
+                precise float hidden=(float)max(max(Byte(q.y,0),Byte(q.y,1)),max(Byte(q.y,2),Byte(q.y,3)))/255.f;
+                maskFactor=(maskBits&8u)?hidden:1.f-hidden;
+                if(maskBits&16u)MaskTint=max(MaskTint,1.f-maskFactor);
+            }
+        }
         precise float opacity=info.opacity/255.f;
         precise float3 ink=float3(Byte(p.x,0),Byte(p.x,1),Byte(p.x,2));
+        // By Claude (2026-11-25a): hue in hundredths of a degree, signed, in bits 16-31 of visible (0 = unchanged); turned around the gray axis before saturation. Same as the plugin's Adjust.
+        int hueBits=((int)info.visible)>>16;
+        if(hueBits!=0){precise float radians=(float)hueBits/100.f*.017453292f,c=cos(radians),sn=sin(radians);precise float k=(1.f-c)/3.f,q=sn*.57735026f,d=c+k;precise float3 turned=float3(ink.r*d+ink.g*(k-q)+ink.b*(k+q),ink.r*(k+q)+ink.g*d+ink.b*(k-q),ink.r*(k-q)+ink.g*(k+q)+ink.b*d);ink=clamp(turned,0.f,255.f);}
         if(info.saturation!=1.f){precise float gray=ink.r*.2126f+ink.g*.7152f+ink.b*.0722f;ink=clamp(gray+(ink-gray)*info.saturation,0.f,255.f);}
         // By Claude (2026-11-16b): brightness (low 16 bits) and contrast - 1 (high 16 bits), signed fractions; 0 = unchanged.
         if(info.reserved1!=0u){precise float brightness=(float)(((int)(info.reserved1<<16))>>16)/32767.f,contrast=1.f+(float)(((int)info.reserved1)>>16)/32767.f;ink=clamp((ink-127.5f)*contrast+127.5f+brightness*255.f,0.f,255.f);}
         // By Claude (2026-11-17a): blend mode in bits 8-15 of visible (0 = normal); same math as the plugin's BlendChannel.
         uint mode=(info.visible>>8u)&255u;
-        if(mode!=0u){
-            precise float3 b=value.rgb,s=ink;
-            if(mode==1u)ink=b*s/255.f;
-            else if(mode==2u)ink=255.f-(255.f-b)*(255.f-s)/255.f;
-            else if(mode==3u)ink=float3(b.r<128.f?2.f*b.r*s.r/255.f:255.f-2.f*(255.f-b.r)*(255.f-s.r)/255.f,b.g<128.f?2.f*b.g*s.g/255.f:255.f-2.f*(255.f-b.g)*(255.f-s.g)/255.f,b.b<128.f?2.f*b.b*s.b/255.f:255.f-2.f*(255.f-b.b)*(255.f-s.b)/255.f);
-            else if(mode==4u)ink=((255.f-2.f*s)*b*b/255.f+2.f*s*b)/255.f;
-            else if(mode==5u)ink=min(b,s);
-            else if(mode==6u)ink=max(b,s);
-            else if(mode==7u)ink=min(255.f,b+s);
-        }
+        if(mode!=0u)ink=BlendInk(mode,value.rgb,ink);
+        precise float4 weights;
         [unroll]for(uint c=0;c<4;c++) {
+            precise float weight=(float)Byte(p.y,c)*opacity;
+            weight*=maskFactor;
+            if(clipped)weight*=baseWeight[c];
+            weights[c]=weight;
+            if(weight>0.f)ComposedLayerRanks[c]=l+1u;
             precise float difference=float4(ink,(float)Byte(p.x,3))[c]-value[c];
-            precise float weight=(float)Byte(p.y,c);
-            value[c]=value[c]+difference*weight*opacity;
+            value[c]=value[c]+difference*weight;
         }
+        if(!clipped){baseWeight=weights;baseReady=true;}
     }
+#if defined(CF_CLONE_READ) || defined(CF_CLONE_PAINT)
+    return value;
+}
+uint ComposeValue(uint pixel){float4 value=CloneChannels(pixel,false);uint result=0;
+#endif
     [unroll]for(uint c=0;c<4;c++)result=Put(result,c,Rounded(value[c]));
     return result;
 }
@@ -403,7 +455,12 @@ bool CrossesPaintTexel(Triangle receiver,SurfaceTriangle blocker,float3 center) 
 // the witnesses exactly as before.
 float MultiVisibilityWalk(float3 direction,float expected,Triangle receiver,float3 worldPoint,bool witnesses,out bool pending) {
     pending=false;
-    float own=expected,front=expected-.000015f;
+    float front=expected-.000015f;
+#if defined(CF_MULTI_SELECTION)
+    float own=3.402823e+38f;
+#else
+    float own=expected;
+#endif
     uint node=0;
     [loop]while(node<BvhCount) {
         BvhNode n=Bvh[node];
@@ -420,6 +477,11 @@ float MultiVisibilityWalk(float3 direction,float expected,Triangle receiver,floa
                 if(!(Flags&1u))own=min(own,(float)d);
             }
             else if((float)d<front) {
+#if defined(CF_MULTI_SELECTION)
+                // The selection brush tests the texel centre. Its blocker footprint
+                // has zero area, so an adjacent visible texel cannot rescue this ray.
+                if((float)d<front-tri.ua.y)return 3.402823e+38f;
+#else
                 // By Claude (2026-11-07c): ua.y is how far in front of the painted
                 // point this surface may lie and still let the brush through. It was
                 // only read for the body; Clothing Fit 0.41.14 also sets it for other
@@ -436,6 +498,7 @@ float MultiVisibilityWalk(float3 direction,float expected,Triangle receiver,floa
 #endif
                     return 3.402823e+38f;
                 }
+#endif
             }
         }
         node++;
@@ -493,6 +556,11 @@ float VisibilityError(uint pixel,uint key,float3 worldPoint,Triangle receiver) {
     // Projected and wrapped visibility have different own-surface rules.
     // Never reuse one mode's cached depth result for the other mode.
     if(Flags&1u)key|=0x20000000u;
+#if defined(CF_MULTI_SELECTION)
+    key|=0x10000000u; // Strict selection and paint may disagree at a cutout edge.
+    // Distinct points on a repeating face can map to the same texel.
+    if(Flags&4u)cache=false;
+#endif
 #endif
     if(cache&&Gathered[pixel].x==(key|0x80000000u)){DeviceMemoryBarrier();return asfloat(Gathered[pixel].y);}
     float3 ray=worldPoint-View;float length=sqrt(dot(ray,ray));float d;uint face;float2 bary;
@@ -657,6 +725,17 @@ bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out fl
     if(Mode==3){if(v<0||w<0||v+w>1)return false;}
     else if(u<-.00001f||v<-.00001f||w<-.00001f)return false;
     worldPoint=tri.a*u+tri.b*v+tri.c*w;
+#if defined(CF_MULTI_SELECTION)
+    // Match StampSelection's hard sphere, depth gate and visible alpha centre.
+    // No neighbouring alpha samples, brush feathering or paint seam extension.
+    precise float3 difference=worldPoint-Hit;
+    if(abs(dot(difference,Normal))>DepthLimit || dot(difference,difference)>Radius*Radius)return false;
+#if defined(CF_ALPHA_GEOMETRY)
+    if(tri.pad0<1 || tri.pad0>SurfaceCount || !MaskVisible((uint)tri.pad0-1u,float2(v,w)))return false;
+#endif
+    feather=1;
+    return VisibilityError(pixel,(uint)tri.pad0,worldPoint,tri)<=VisibilityTolerance;
+#else
     float3 visibilityPoint=worldPoint;
 #if defined(CF_ALPHA_GEOMETRY)
     if(checkVisibility && Mode!=3 && tri.pad0>=1 && tri.pad0<=SurfaceCount &&
@@ -776,6 +855,7 @@ bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out fl
     pixel=(uint)Mod(xy.y,(int)Height)*Width+(uint)Mod(xy.x,(int)Width);
     if(Mode==1){uint coverage=Active[pixel].y;bool anyCoverage=false;[unroll]for(uint c=0;c<4;c++)if((Channels&(1u<<c))&&Byte(coverage,c)>0)anyCoverage=true;if(!anyCoverage)return false;}
     return true;
+#endif
 }
 uint2 SmearTap(int x,int y) {
     if(Flags&4u){x=Mod(x,(int)Width);y=Mod(y,(int)Height);}else if(x<0||y<0||x>=(int)Width||y>=(int)Height)return uint2(0,0);
@@ -881,15 +961,34 @@ uint NormalInk(Triangle tri,uint pixel,float2 local,float3 worldPoint){
  if(Flags&1024u)g=g<=.0031308f?g*12.92f:1.055f*pow(g,1.f/2.4f)-.055f;
  return Put(Put(0x00ff00ffu,1,Unit(g)),3,Unit(normal.x*.5f+.5f));
 }
+// By Claude (2026-11-25a): Lock transparency (Flags 1048576). Smear and Blur keep each channel's coverage;
+// a channel without paint keeps its old value. Same as the plugin's KeepShape.
+void KeepShapeResult(inout uint2 result,uint2 old) {
+    [unroll]for(uint c=0;c<4;c++)if(Channels&(1u<<c)) {
+        uint coverage=Byte(old.y,c);
+        if(coverage==0u){result.x=Put(result.x,c,Byte(old.x,c));result.y=Put(result.y,c,0u);continue;}
+        if(Byte(result.y,c)==0u)result.x=Put(result.x,c,Byte(old.x,c));
+        result.y=Put(result.y,c,coverage);
+    }
+}
+#ifdef CF_CLONE_PAINT
+StructuredBuffer<uint2> CloneInk : register(t22);
+static uint cloneSlot;
+#endif
 void ApplyBrushPixel(Triangle tri,uint pixel,float feather,float3 worldPoint,float2 brushLocal) {
-    uint2 result;
+#ifdef CF_CLONE_PAINT
+    uint2 ink=CloneInk[cloneSlot];if(ink.y==0)return;
+    feather*=saturate(asfloat(ink.y));
+#endif
+    uint2 result;bool keepShape=(Flags&1048576u)!=0u;
     if((Flags&16387u)==16387u){
         float3 bary=WorldBarycentric(tri,worldPoint);float2 raw=tri.pa*bary.x+tri.pb*bary.y+tri.pc*bary.z;
         tri.shapeLod=FlexibleLod(tri,raw);
     }
-    if(Mode==2){if(!SmearPixel(pixel,worldPoint,feather,result))return;}
-    else if(Mode==4){if(!BlurPixel(pixel,feather,result))return;} // By Claude (2026-11-15d)
+    if(Mode==2){if(!SmearPixel(pixel,worldPoint,feather,result))return;if(keepShape)KeepShapeResult(result,SmearSource[pixel]);}
+    else if(Mode==4){if(!BlurPixel(pixel,feather,result))return;if(keepShape)KeepShapeResult(result,SmearSource[pixel]);} // By Claude (2026-11-15d)
     else {
+        if(keepShape&&Mode==1)return; // Lock transparency: the eraser removes nothing
         // By Claude (2026-11-14b): a Raise/Recess stroke keeps each texel's highest
         // bump. A lower bump from a later dab never overwrites a higher one, so the
         // relief no longer depends on the drawing direction. Matches the CPU path.
@@ -909,8 +1008,22 @@ void ApplyBrushPixel(Triangle tri,uint pixel,float feather,float3 worldPoint,flo
         uint fillColor=Mode==3&&(Flags&32u)?DetailFillColor(PackedColor,Composite[pixel],saturate(Reserved)):PackedColor;
         if(Mode==0 && (Flags&64u)) fillColor=SampleBrushColor(brushLocal,tri.shapeLod);
         if(Mode==0 && (Flags&512u))fillColor=NormalInk(tri,pixel,brushLocal,worldPoint);
+#ifdef CF_CLONE_PAINT
+        fillColor=ink.x;
+        if(Flags&16777216u) {
+            uint blend=(Flags>>25u)&7u;
+            float3 corrected=float3(Rounded(Byte(ink.x,0)+SmearDelta.r),Rounded(Byte(ink.x,1)+SmearDelta.g),Rounded(Byte(ink.x,2)+SmearDelta.b));
+            if(blend!=0u)corrected=BlendInk(blend,CloneChannels(pixel,true).rgb,corrected);
+            [unroll]for(uint hc=0;hc<3;hc++)fillColor=Put(fillColor,hc,Rounded(corrected[hc]));
+        }
+#endif
         [unroll]for(uint c=0;c<4;c++)if(Channels&(1u<<c)) {
             precise float oldCoverage=(float)Byte(before.y,c)/255.f;
+            if(keepShape){
+                if(oldCoverage<=0.f)continue;
+                precise float was=(float)Byte(before.x,c)/255.f,ink=(float)Byte(fillColor,c)/255.f;
+                result.x=Put(result.x,c,Unit(was*(1-strength)+ink*strength));continue;
+            }
             if(Mode==1){result.y=Put(result.y,c,Unit(oldCoverage*(1-strength)));}
             else {
                 precise float oldValue=(float)Byte(before.x,c)/255.f;
@@ -972,21 +1085,41 @@ void PaintSample(Triangle tri,uint rank,uint index) {
 [numthreads(64,1,1)]void PaintTiled(uint3 group:SV_GroupID,uint thread:SV_GroupIndex) {
     uint jobIndex=group.x+JobOffset;if(jobIndex>=JobCount||Flow<=0||Opacity<=0||!(Channels&15u))return;uint2 job=Jobs[jobIndex];Triangle tri=Triangles[job.x];
     uint count=(uint)(tri.x1-tri.x0+1)*(uint)(tri.y1-tri.y0+1),end=min(count,job.y+256u);
-    for(uint i=job.y+thread;i<end;i+=64u)PaintSample(tri,job.x,i);
+    for(uint i=job.y+thread;i<end;i+=64u){
+#ifdef CF_CLONE_PAINT
+        cloneSlot=group.x*256u+i-job.y;
+#endif
+        PaintSample(tri,job.x,i);
+    }
 }
 [numthreads(16,16,1)]void InitializeLayer(uint3 pos:SV_DispatchThreadID) {if(pos.x<Width&&pos.y<Height){uint pixel=pos.y*Width+pos.x;Active[pixel]=Sparse(ActiveLayer,pixel);}}
 [numthreads(16,16,1)]void Compose(uint3 pos:SV_DispatchThreadID) {if(pos.x<Width&&pos.y<Height)ComposePixel(pos.y*Width+pos.x);}
-[numthreads(64,1,1)]void PadSeams(uint3 pos:SV_DispatchThreadID) {
-    if(pos.x>=SeamCount)return;uint2 pair=SeamPairs[pos.x];
-    if(!FullPadding) {
-        if(Flags&256u) {
-            uint2 xy=uint2(pair.y%Width,pair.y/Width);
-            if(any(xy<FlatRect.xy)||any(xy>FlatRect.zw))return;
-        }
-        if(Owners[pair.y]-OwnerBase>=TriangleCount)return;
+bool SeamPointTouched(uint pixel) {
+    if(Flags&256u) {
+        uint2 xy=uint2(pixel%Width,pixel/Width);
+        if(any(xy<FlatRect.xy)||any(xy>FlatRect.zw))return false;
     }
-    uint source=Composite[pair.y],prior=Original[pair.y],original=Original[pair.x],result=ComposeValue(pair.x);
-    [unroll]for(uint c=0;c<4;c++)if(Byte(source,c)!=Byte(prior,c)&&Byte(result,c)==Byte(original,c))result=Put(result,c,Byte(source,c));
+    return Owners[pixel]-OwnerBase<TriangleCount;
+}
+[numthreads(64,1,1)]void PadSeams(uint3 pos:SV_DispatchThreadID) {
+    if(pos.x>=SeamCount)return;
+    uint2 pair=SeamPairs[pos.x];
+    bool layerPriority=(FullPadding&2u)!=0u;
+    if(!(FullPadding&1u) && !SeamPointTouched(pair.y) && !(layerPriority && SeamPointTouched(pair.x)))return;
+    uint prior=Original[pair.y],original=Original[pair.x],source=Composite[pair.y];
+    uint4 sourceRanks=0;
+    if(layerPriority) {
+        source=ComposeValue(pair.y);
+        sourceRanks=ComposedLayerRanks;
+    }
+    // Compose the destination last so its mask-display tint remains active.
+    uint result=ComposeValue(pair.x);
+    [unroll]for(uint c=0;c<4;c++){
+        bool copy=Byte(source,c)!=Byte(prior,c) && Byte(result,c)==Byte(original,c);
+        if(layerPriority && (sourceRanks[c]!=0 || ComposedLayerRanks[c]!=0))
+            copy=sourceRanks[c]>ComposedLayerRanks[c];
+        if(copy)result=Put(result,c,Byte(source,c));
+    }
     Composite[pair.x]=result;WritePreview(pair.x,result);
 }
 [numthreads(64,1,1)]void GatherTiles(uint3 group:SV_GroupID,uint thread:SV_GroupIndex) {

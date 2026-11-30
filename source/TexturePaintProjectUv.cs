@@ -5,25 +5,24 @@ using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 
 namespace ClothingFitPreview
 {
-    // By Claude (0.39.0). UV edits made while a project is open are saved with
-    // the project and put back when it is opened again, on matching meshes only.
-    // "Keep UV changes on character card" (per project, starts ON):
-    //   ON  - UV edits stay on the character as before.
-    //   OFF - closing the project returns the character's UVs to how they were
-    //         when the project was opened.
+    // Project records supply the editing preview. Sending promotes the current
+    // changes of one kind to character data without changing the project file.
     internal sealed partial class TexturePaintingPanel
     {
         private TextureProjectUvEdits projectUv;
         private bool projectUvUnreadable, projectUvDirty;
-        private UvCardSnapshot projectUvSnapshot;
+        private ClothingUvController projectPreviewOwner;
+        private int projectPreviewToken, projectCoordinateRevision;
         private ProjectUvLayouts activeUvLayouts;
         private readonly List<UvProjectRecord> pendingProjectUvs = new List<UvProjectRecord>();
         private readonly Dictionary<string, UvProjectRecord> projectUvTouched = new Dictionary<string, UvProjectRecord>(StringComparer.Ordinal);
         private string inspectedUvNote = "";
-        private GUIStyle keepUvOn, keepUvOff;
-
-        private bool KeepUvOnCard { get { return projectUv == null || projectUv.KeepOnCard; } }
-        private bool KeepNormalsOnCard { get { return projectUv == null || projectUv.KeepNormalsOnCard; } } // By Claude (0.49.3)
+        private GUIStyle meshSendStyle;
+        private static readonly GUILayoutOption[] MeshSendSize = { GUILayout.Height(32) };
+        private static readonly GUIContent SendUvLabel = new GUIContent("Send UV changes to character",
+            "Keep this project's current UV edits on the character after closing the project. Save the character card or Studio scene to keep them for next time. Send again after further edits.");
+        private static readonly GUIContent SendNormalsLabel = new GUIContent("Send normal changes to character",
+            "Keep this project's current painted vertex normals on the character after closing the project. Save the character card or Studio scene to keep them for next time. Send again after further edits.");
 
         private ClothingUvController UvController { get { return character ? character.GetComponent<ClothingUvController>() : null; } }
 
@@ -69,15 +68,26 @@ namespace ClothingFitPreview
         private static bool IsProjectUvRecord(UvProjectRecord record)
         { return record.Key.EndsWith("|0", StringComparison.Ordinal) || record.Key.EndsWith("|1", StringComparison.Ordinal); }
 
-        // Take the card snapshot before the verified project's edits are installed.
+        private bool StartProjectPreview()
+        {
+            if (!ReferenceEquals(projectPreviewOwner, null) || !character || studioItem != null || characterReloadPending)
+                return false;
+            var controller = UvController;
+            if (!controller) return false;
+            projectPreviewToken = controller.BeginProjectPreview();
+            projectCoordinateRevision = controller.ProjectCoordinateRevision;
+            projectPreviewOwner = controller;
+            return true;
+        }
+
         private string BeginProjectUv(ProjectUvLayouts layouts)
         {
             activeUvLayouts = ReadProjectUvLayouts(null);
             projectUv = layouts == null ? new TextureProjectUvEdits() : layouts.Edits;
             string error = layouts == null ? null : layouts.Error;
             projectUvUnreadable = error != null; projectUvDirty = false; projectUvTouched.Clear(); pendingProjectUvs.Clear();
-            var controller = UvController;
-            projectUvSnapshot = controller ? controller.TakeSnapshot() : null;
+            StartProjectPreview();
+            var controller = projectPreviewOwner;
             if (error != null) return " UV and normal edits could not be read (" + error + ").";
             if (projectUv.Records.Count == 0) return "";
             int applied = 0, other = 0, missing = 0;
@@ -99,11 +109,15 @@ namespace ClothingFitPreview
                 else
                 {
                     if (state == UvRecordState.Missing) missing++; else other++;
-                    if (IsProjectUvRecord(record) && (state == UvRecordState.Missing || state == UvRecordState.OtherMesh))
+                    if (state == UvRecordState.Missing || state == UvRecordState.OtherMesh)
                         pendingProjectUvs.Add(record);
                 }
             }
-            if (applied != 0) RefreshProjectMeshEdits();
+            if (applied != 0)
+            {
+                controller.RefreshMeshBindings();
+                RefreshProjectMeshEdits();
+            }
             if (appliedNormals) normalsVersion++;
             // By Claude (0.49.0): the records also hold painted normals.
             string note = applied == 0 ? "" : " Loaded " + applied + (applied == 1 ? " UV / normals edit." : " UV / normals edits.");
@@ -117,14 +131,39 @@ namespace ClothingFitPreview
             ClearInspectionUvCaches(); ClearTextureGeometryCaches(); InvalidateGpuSeams(); ReleaseGpuTargets();
         }
 
-        // A garment can be put back on after the project opened. Restore its UVs
-        // before trying to bind a saved texture that depends on that layout.
+        // Loading an outfit file into the current Uniform Type can reuse the same
+        // project and renderer roots. Match its saved and unsaved records afresh.
+        private bool ProjectCoordinateChanged
+        {
+            get { return projectPreviewOwner && projectPreviewOwner.ProjectCoordinateRevision != projectCoordinateRevision; }
+        }
+
+        private void QueueCurrentOutfitEdits()
+        {
+            pendingProjectUvs.RemoveAll(r => ClothingUvController.IsOutfitRecord(r.Key));
+            foreach (var record in projectUv.Records)
+                if (ClothingUvController.IsOutfitRecord(record.Key) && !projectUvTouched.ContainsKey(record.Key))
+                    pendingProjectUvs.Add(record);
+            foreach (var record in projectUvTouched.Values)
+                if (ClothingUvController.IsOutfitRecord(record.Key))
+                    pendingProjectUvs.Add(record);
+            projectCoordinateRevision = projectPreviewOwner.ProjectCoordinateRevision;
+        }
+
+        // Restore the matching mesh preview before binding a saved texture that
+        // depends on its layout, including garments put back on during editing.
         private void ApplyReturningProjectUvs()
         {
+            var controller = projectPreviewOwner;
+            if (!controller || !controller.HasProjectPreview(projectPreviewToken)) return;
+            if (ProjectCoordinateChanged)
+            {
+                EndUvEditing();
+                ClearProjectNormalState();
+                QueueCurrentOutfitEdits();
+            }
             if (pendingProjectUvs.Count == 0 || activeUvLayouts == null) return;
-            var controller = UvController;
-            if (!controller) return;
-            bool applied = false;
+            bool applied = false, appliedNormals = false;
             for (int i = pendingProjectUvs.Count - 1; i >= 0; i--)
             {
                 var record = pendingProjectUvs[i];
@@ -133,33 +172,25 @@ namespace ClothingFitPreview
                 activeUvLayouts.Remember(record);
                 pendingProjectUvs.RemoveAt(i);
                 applied = true;
+                appliedNormals |= !IsProjectUvRecord(record);
             }
-            if (applied) RefreshProjectMeshEdits();
+            if (applied)
+            {
+                controller.RefreshMeshBindings();
+                RefreshProjectMeshEdits();
+            }
+            if (appliedNormals) normalsVersion++;
         }
 
         // Called from ClearProjectWork, before the project is forgotten.
         private void EndProjectUv()
         {
-            // By Claude (0.49.3): UVs and normals each by their own choice.
-            bool uv = !KeepUvOnCard, normals = !KeepNormalsOnCard;
-            if (ProjectOpen && (uv || normals) && projectUvSnapshot != null)
-            {
-                var controller = UvController;
-                if (controller && controller.RestoreSnapshot(projectUvSnapshot, uv, normals))
-                {
-                    if (uv) { ClearInspectionUvCaches(); ClearTextureGeometryCaches(); InvalidateGpuSeams(); ReleaseGpuTargets(); }
-                    if (normals) normalsVersion++;
-                    string what = uv && normals ? "UV and normal changes were" : uv ? "UV changes were" : "Normal changes were";
-                    string back = uv && normals ? "the UVs and normals are" : uv ? "the UVs are" : "the normals are";
-                    Message(what + " not kept on the character card: " + back + " back to how they were when " + activeProject.Name + " was opened.");
-                }
-            }
-            ForgetProjectUv();
-        }
-
-        private void ForgetProjectUv()
-        {
-            projectUv = null; projectUvSnapshot = null; activeUvLayouts = null; projectUvUnreadable = false; projectUvDirty = false;
+            if (projectUv == null) return;
+            ClearProjectNormalState();
+            if (projectPreviewOwner && projectPreviewOwner.EndProjectPreview(projectPreviewToken))
+                RefreshProjectMeshEdits();
+            projectPreviewOwner = null; projectPreviewToken = 0;
+            projectUv = null; activeUvLayouts = null; projectUvUnreadable = false; projectUvDirty = false;
             projectUvTouched.Clear(); pendingProjectUvs.Clear();
         }
 
@@ -167,6 +198,7 @@ namespace ClothingFitPreview
         private void NoteProjectUvEdit(Renderer renderer, int channel)
         {
             if (!ProjectOpen || !renderer) return;
+            NoteMeshEditAfterSend(false); // By Claude (0.50.141)
             NoteProjectMeshEdit(ClothingUvController.EditKey(character, renderer, channel), renderer.name);
         }
 
@@ -174,13 +206,14 @@ namespace ClothingFitPreview
         private void NoteProjectNormalsEdit(Renderer renderer)
         {
             if (!ProjectOpen || !renderer) return;
+            NoteMeshEditAfterSend(true); // By Claude (0.50.141)
             NoteProjectMeshEdit(ClothingUvController.EditKey(character, renderer, "N"), renderer.name + " (normals)");
         }
 
         private void NoteProjectMeshEdit(string key, string label)
         {
-            var controller = UvController;
-            if (key == null || !controller) return;
+            var controller = projectPreviewOwner;
+            if (key == null || !controller || !controller.HasProjectPreview(projectPreviewToken)) return;
             // The current coordinate can change before the project is saved.
             var record = new UvProjectRecord { Key = key, Label = label, Patch = controller.CurrentPatch(key) };
             projectUvTouched[key] = record;
@@ -195,7 +228,7 @@ namespace ClothingFitPreview
             if (!projectUvDirty || projectUv == null) return;
             if (projectUvUnreadable)
                 throw new InvalidOperationException("Textures saved. The existing UV and normal edits file could not be read when the project opened.");
-            var next = new TextureProjectUvEdits { KeepOnCard = projectUv.KeepOnCard, KeepNormalsOnCard = projectUv.KeepNormalsOnCard };
+            var next = new TextureProjectUvEdits();
             var written = new HashSet<string>(StringComparer.Ordinal);
             foreach (var record in projectUv.Records)
             {
@@ -230,59 +263,53 @@ namespace ClothingFitPreview
             inspectedUvNote = "UV and normal edits · " + ready + " of " + saved.Records.Count + " can be loaded";
             if (other != 0) inspectedUvNote += " · " + other + " made for a different mesh (for example another uncensor) will not be loaded";
             if (missing != 0) inspectedUvNote += " · " + missing + " without a matching equipped mesh";
-            if (saved.KeepOnCard == saved.KeepNormalsOnCard) inspectedUvNote += saved.KeepOnCard ? " · kept on the character card" : " · not kept on the character card";
-            else inspectedUvNote += saved.KeepOnCard ? " · UVs kept on the character card, normals not" : " · normals kept on the character card, UVs not"; // By Claude (0.49.3)
             inspectedUvOther = other;
         }
         private int inspectedUvOther;
 
-        private void DrawKeepUvToggle()
+        private void DrawSendUvToCharacter() { DrawSendMeshChanges(false); }
+        private void DrawSendNormalsToCharacter() { DrawSendMeshChanges(true); }
+
+        private bool CanSendProjectMeshChanges(bool normals)
         {
-            if (!ProjectOpen || projectUv == null) return;
-            EnsureKeepStyles();
-            bool keep = projectUv.KeepOnCard;
-            string text = keep ? "● Keep UV changes on character card · ON" : "○ Keep UV changes on character card · OFF";
-            string tip = keep
-                ? "ON: your UV edits stay on the character after this project closes. Save the character card to keep them in the card. They are also saved with this project. Painted normals have their own switch in the Normals tool."
-                : "OFF: when this project closes, the character's UVs return to how they were when you opened the project. Your UV edits and paint reopen together on the matching mesh. Painted normals have their own switch in the Normals tool.";
-            if (GUILayout.Button(new GUIContent(text, tip), keep ? keepUvOn : keepUvOff, GUILayout.Height(32)))
-            {
-                projectUv.KeepOnCard = !keep; projectUvDirty = true;
-            }
+            return ProjectOpen && !characterReloadPending && !uniformHeld && projectPreviewOwner &&
+                !Busy && !gesture && !normalsStroke && !normalsGizmoDrag && !normalsHolding &&
+                uvDragPositions == null && uvSpreadPositions == null && !uvRoomApplyRequested &&
+                projectPreviewOwner.PendingProjectChanges(projectPreviewToken, normals) > 0;
         }
 
-        // By Claude (0.49.3): the same choice for painted normals, shown in the Normals tool.
-        private void DrawKeepNormalsToggle()
+        private void SendProjectMeshChanges(bool normals)
         {
-            if (!ProjectOpen || projectUv == null) return;
-            EnsureKeepStyles();
-            bool keep = projectUv.KeepNormalsOnCard;
-            string text = keep ? "● Keep normal changes on character card · ON" : "○ Keep normal changes on character card · OFF";
-            string tip = keep
-                ? "ON: your painted normals stay on the character after this project closes. Save the character card to keep them in the card. They are also saved with this project."
-                : "OFF: when this project closes, the character's normals return to how they were when you opened the project. Your painted normals are still saved with this project and come back when you open it again. UV edits have their own switch in the UV editor.";
-            if (GUILayout.Button(new GUIContent(text, tip), keep ? keepUvOn : keepUvOff, GUILayout.Height(32)))
+            if (!CanSendProjectMeshChanges(normals)) return;
+            try
             {
-                projectUv.KeepNormalsOnCard = !keep; projectUvDirty = true;
+                int count = projectPreviewOwner.SendProjectChanges(projectPreviewToken, normals);
+                if (count > 0) NoteMeshSent(normals); // By Claude (0.50.141): SENT tag
+                if (count > 0) Message((normals ? "Normal" : "UV") + " changes sent to the character. " +
+                    (KKAPI.Studio.StudioAPI.InsideStudio ? "Save the Studio scene" : "Save the character card") + " to keep them.");
             }
+            catch (Exception ex) { Message("Could not send the changes to the character. " + ex.Message); }
         }
 
-        private void EnsureKeepStyles()
+        private void DrawSendMeshChanges(bool normals)
         {
-            if (keepUvOn == null)
+            if (!ProjectOpen || studioItem != null || !character) return;
+            if (meshSendStyle == null)
             {
-                keepUvOn = new GUIStyle(GUI.skin.box) { fontStyle = FontStyle.Bold, fontSize = 13, alignment = TextAnchor.MiddleCenter, wordWrap = true };
-                keepUvOn.normal.background = Solid(new Color(.10f, .62f, .52f));
-                keepUvOn.normal.textColor = Color.white;
-                keepUvOn.hover.background = Solid(new Color(.14f, .72f, .60f));
-                keepUvOn.hover.textColor = Color.white;
-                keepUvOn.padding = new RectOffset(8, 8, 6, 6);
-                keepUvOff = new GUIStyle(keepUvOn) { fontStyle = FontStyle.Normal };
-                keepUvOff.normal.background = Solid(new Color(.19f, .23f, .27f));
-                keepUvOff.normal.textColor = new Color(.62f, .68f, .72f);
-                keepUvOff.hover.background = Solid(new Color(.23f, .28f, .33f));
-                keepUvOff.hover.textColor = new Color(.80f, .85f, .88f);
+                meshSendStyle = new GUIStyle(GUI.skin.button) { fontStyle = FontStyle.Bold, fontSize = 13, alignment = TextAnchor.MiddleCenter, wordWrap = true };
+                meshSendStyle.normal.background = Solid(new Color(.10f, .62f, .52f));
+                meshSendStyle.hover.background = Solid(new Color(.14f, .72f, .60f));
+                meshSendStyle.active.background = Solid(new Color(.08f, .50f, .42f));
+                meshSendStyle.normal.textColor = meshSendStyle.hover.textColor = meshSendStyle.active.textColor = Color.white;
             }
+            bool before = GUI.enabled;
+            GUILayout.BeginHorizontal(); // By Claude (0.50.141): room for the SENT tag
+            GUI.enabled = before && CanSendProjectMeshChanges(normals);
+            bool send = GUILayout.Button(normals ? SendNormalsLabel : SendUvLabel, meshSendStyle, MeshSendSize);
+            GUI.enabled = before;
+            DrawMeshSentTag(normals);
+            GUILayout.EndHorizontal();
+            if (send) SendProjectMeshChanges(normals);
         }
 
         private static Texture2D Solid(Color color)

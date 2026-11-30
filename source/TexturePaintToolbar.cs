@@ -27,7 +27,7 @@ namespace ClothingFitPreview
         private enum ToolbarPart
         {
             Channels, AlphaUnlock, PaintColor, SelectionOptions, PenPressure, BrushSettings, Wrap, ToolNote,
-            MultiCoverage, MultiContact, MultiStatus, ColorRestriction, Faces, Fill, UvChannel, Mirror, Gpu
+            MultiCoverage, MultiContact, MultiStatus, ColorRestriction, Faces, Fill, UvChannel, Mirror, Gpu, Lining, CheckedAlpha
         }
 
         internal Rect toolbarBounds, toolbarPopupBounds;
@@ -137,21 +137,24 @@ namespace ClothingFitPreview
             return new Rect(4f, screenHeight - height - bottom, Mathf.Max(200f, screenWidth - 8f), height);
         }
 
+        private bool toolbarDragPaint;
+
         private void LatchToolbarState()
         {
             toolbarTool = tool; toolbarMulti = PaintAcrossCheckedMeshes;
             toolbarHasLayer = document != null && document.Layers.Count > 0 && Empty2DViewMessage == null;
             toolbarLayerRows = document != null ? document.Layers.Count : 0;
-            toolbarFillShown = !toolbarMulti && !IsNormalTarget;
-            toolbarToolCount = (toolbarMulti ? 4 : toolbarFillShown ? 7 : 6) + (PathToolAvailable ? 1 : 0); // By Claude (0.43.49/0.43.55): multi-mesh has Eyedropper and Blur too; 0.43.62: Path tool
-            toolbarColorShown = HasPaintColorChoice && PlainPaintColor;
+            toolbarFillShown = !IsNormalTarget && (!toolbarMulti || CheckedFillMode);
+            toolbarToolCount = (toolbarMulti ? MultiTools.Length : 6) + (toolbarFillShown ? 1 : 0) + (PathToolAvailable ? 1 : 0);
+            toolbarColorShown = HasPaintColorChoice && PlainPaintColor && !(DragPainting && PaintingMask);
             toolbarRecentShown = toolbarColorShown && PlainColorLabel == "Paint color";
-            toolbarSliderSize = tool != 3 && (tool != 2 || selectionMethod == 0);
-            toolbarSliderCount = (toolbarSliderSize ? 1 : 0) + (tool != 3 && tool != 2 ? (tool == 4 ? 2 : 3) : 0);
+            toolbarDragPaint = DragPainting;
+            toolbarSliderSize = !toolbarDragPaint && tool != 3 && (tool != 2 || (selectionMethod == 0 && !SelectingBrushBox));
+            toolbarSliderCount = (toolbarSliderSize ? 1 : 0) + (tool != 3 && tool != 2 ? (tool == 4 || toolbarDragPaint ? 2 : 3) : 0);
             toolbarMirrorIcon = true; // By Claude (0.50.2): the mirror works across several meshes too
-            toolbarStrokeIcons = tool == 0 || tool == 1 || tool == 4 || tool == 5 ? 2 : 0;
-            toolbarPenIcon = tool != 2 && tool != 3;
-            if (toolbarFillShown) SyncFaceRestriction();
+            toolbarStrokeIcons = !toolbarDragPaint && (tool == 0 || tool == 1 || tool == 4 || tool == 5) ? 2 : 0;
+            toolbarPenIcon = !toolbarDragPaint && tool != 2 && tool != 3;
+            if (toolbarFillShown && !toolbarMulti) SyncFaceRestriction();
         }
 
         private int FillToolbarGroups(float available)
@@ -192,9 +195,10 @@ namespace ClothingFitPreview
             toolbarParts.Clear();
             if (mode == 2 || mode == 3) toolbarParts.Add(ToolbarPart.Channels);
             if (mode == 1) toolbarParts.Add(ToolbarPart.AlphaUnlock);
-            if (HasPaintColorChoice && !toolbarColorShown) toolbarParts.Add(ToolbarPart.PaintColor);
+            if (HasPaintColorChoice && !toolbarColorShown && !(toolbarDragPaint && PaintingMask)) toolbarParts.Add(ToolbarPart.PaintColor);
             if (tool == 2 && !toolbarMulti) toolbarParts.Add(ToolbarPart.SelectionOptions); // By Claude (0.43.88): multi-mesh selecting is in the main window
-            if (tool != 3 && tool != 2)
+            if (toolbarDragPaint && LiningTool) toolbarParts.Add(ToolbarPart.Lining);
+            if (!toolbarDragPaint && tool != 3 && tool != 2)
             {
                 toolbarParts.Add(ToolbarPart.PenPressure);
                 toolbarParts.Add(ToolbarPart.BrushSettings);
@@ -203,12 +207,13 @@ namespace ClothingFitPreview
             if (HasToolNote) toolbarParts.Add(ToolbarPart.ToolNote);
             if (PaintAcrossCheckedMeshes)
             {
-                toolbarParts.Add(ToolbarPart.MultiCoverage);
+                toolbarParts.Add(toolbarDragPaint ? ToolbarPart.CheckedAlpha : ToolbarPart.MultiCoverage);
                 toolbarParts.Add(ToolbarPart.MultiContact);
                 toolbarParts.Add(ToolbarPart.Gpu);
                 toolbarParts.Add(ToolbarPart.MultiStatus);
                 return;
             }
+            if (toolbarDragPaint) toolbarParts.Add(ToolbarPart.MultiContact);
             if (PickingSelectionColor || tool == 0 || tool == 1 || tool == 4 || tool == 5) toolbarParts.Add(ToolbarPart.ColorRestriction);
             if (!PickingSelectionColor && tool != 3) toolbarParts.Add(ToolbarPart.Faces);
             if (tool == 2 && !IsNormalTarget && !toolbarMulti) toolbarParts.Add(ToolbarPart.Fill);
@@ -362,7 +367,7 @@ namespace ClothingFitPreview
             for (int i = 0; i < ToolbarToolIds.Length; i++)
             {
                 int id = ToolbarToolIds[i];
-                if (toolbarMulti && id != 0 && id != 1 && id != 3 && id != 5 && id != PathTool) continue;
+                if (toolbarMulti && id >= 0 && id != PathTool && Array.IndexOf(MultiToolIds, id) < 0) continue;
                 if (id == PathTool && !PathToolAvailable) continue; // By Claude (0.43.62)
                 if (id < 0 && !toolbarFillShown) continue;
                 Rect button = new Rect(x, rect.y, buttonWidth, rect.height);
@@ -379,6 +384,11 @@ namespace ClothingFitPreview
                         "Nothing is selected, so this fills the whole material with the current paint color. Uses the opacity slider; Undo is available. Fill opacity and Preserve texture detail are shown with the Select tool.";
                     GUI.enabled = available && document != null && (!restrict || (surface != null && surface.SelectedFaces.Count > 0)) &&
                         (!document.HasColorRestriction || document.ColorSelectionCount > 0);
+                    if (FillAcrossCheckedMaterials)
+                    {
+                        hint = CheckedFillHelp;
+                        GUI.enabled = available && CheckedFillMode && !Busy && !gesture && !multiHistory.IsOpen && multiTargets.Exists(HasFillSelection);
+                    }
                 }
                 else
                 {
@@ -445,6 +455,7 @@ namespace ClothingFitPreview
         private void NoteToolbarColor()
         {
             if (!toolbarDetached || !PlainPaintColor || PlainColorLabel != "Paint color" || (tool != 0 && tool != 2)) return;
+            if (rainbowBrush && RainbowApplies) return; // By Claude (0.50.154): rainbow strokes would fill the recent colors
             EnsureToolbarRecent();
             Color32 used = paintColor;
             for (int i = 0; i < toolbarRecent.Count; i++)
@@ -475,7 +486,7 @@ namespace ClothingFitPreview
                 UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
                 DrawBlurAmountSlider(theme); x += each + 14f;
             }
-            else if (shown != 4)
+            else if (shown != 4 && !toolbarDragPaint)
             {
                 UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
                 DrawFlowSlider(theme, "Flow"); x += each + 14f;
@@ -495,7 +506,7 @@ namespace ClothingFitPreview
         private void DrawToolbarBrush(Rect rect)
         {
             Rect thumb = new Rect(rect.x, rect.y + (rect.height - Math.Min(46f, rect.height)) * .5f, 46f, Math.Min(46f, rect.height));
-            if (GUI.Button(thumb, UiExplanations.Content(new GUIContent("", "The current brush. Click to open the brush list above the toolbar: your saved brushes, Round brush, Flip brush and Edit brush.")),
+            if (GUI.Button(thumb, UiExplanations.Content(new GUIContent("", "The current brush. Click to choose a brush or painting mode.")),
                 toolbarPopup == 2 ? toolbarIconSelected : toolbarIconStyle))
                 ToggleToolbarPopup(2, thumb);
             if (Event.current.type == EventType.Repaint)
@@ -503,7 +514,9 @@ namespace ClothingFitPreview
                 Texture picture = brushShape == null ? (Texture)ToolCursorBadge.ToolbarRoundBrush() : brushColorPreview ? (Texture)brushColorPreview : brushShapePreview;
                 Color previous = GUI.color;
                 if (!GUI.enabled) GUI.color = new Color(1f, 1f, 1f, .45f);
-                if (picture) GUI.DrawTexture(new Rect(thumb.x + 6f, thumb.y + 5f, thumb.width - 18f, thumb.height - 10f), picture, ScaleMode.ScaleToFit);
+                if (toolbarDragPaint)
+                    OutlineCanvasRect(new Vector2(thumb.x + 6, thumb.y + 9), new Vector2(thumb.xMax - 12, thumb.yMax - 9), Color.white);
+                else if (picture) GUI.DrawTexture(new Rect(thumb.x + 6f, thumb.y + 5f, thumb.width - 18f, thumb.height - 10f), picture, ScaleMode.ScaleToFit);
                 GUI.color = previous;
                 GUI.Label(new Rect(thumb.xMax - 14f, thumb.yMax - 17f, 13f, 15f), toolbarPopup == 2 ? "▲" : "▼", toolbarCenterLabel);
             }
@@ -551,7 +564,7 @@ namespace ClothingFitPreview
             TexturePaintDocument current = document;
             Attempt(delegate
             {
-                if (request == 3) { current.AddLayer(); rename = current.Active.Name; }
+                if (request == 3) AddLayerFromControls();
                 else if (index >= 0 && index < current.Layers.Count)
                 {
                     if (request == 1) SelectToolbarLayer(index);
@@ -564,14 +577,14 @@ namespace ClothingFitPreview
         {
             TexturePaintDocument current = document;
             if (current == null || current.Layers.Count == 0) return;
-            int index = Mathf.Clamp(current.ActiveLayer, 0, current.Layers.Count - 1);
+            int index = Mathf.Clamp(current.OwnerIndex(current.ActiveLayer), 0, current.Layers.Count - 1); // By Claude (0.50.109): a mask shows as its layer
             TexturePaintLayer layer = current.Layers[index];
             float y = rect.y + (rect.height - 30f) * .5f;
             Rect box = new Rect(rect.x, y, rect.width - 36f, 30f);
             Rect eye = new Rect(box.x, box.y, 30f, 30f), name = new Rect(box.x + 31f, box.y, box.width - 31f, 30f);
             if (ToolbarIconButton(eye, layer.Visible ? ToolbarGlyph.Eye : ToolbarGlyph.EyeHidden, layer.Visible ? "Hide the active layer without deleting its paint." : "Show the active layer again.", false))
             { toolbarLayerRequest = 2; toolbarLayerIndex = index; }
-            string text = layer.Name + (layer.Locked ? " · locked" : "");
+            string text = layer.Name + (current.ActiveIsMask ? " · mask" : "") + (layer.Locked ? " · locked" : "");
             if (!toolbarCompact) text += "    " + (index + 1) + " of " + current.Layers.Count;
             if (GUI.Button(name, UiExplanations.Content(new GUIContent("", "The active layer: new paint goes here. Click to choose another layer from a list above the toolbar. Rename, lock, opacity and order stay in the main window under Layers.")),
                 toolbarPopup == 3 ? toolbarIconSelected : toolbarTextButton))
@@ -665,6 +678,7 @@ namespace ClothingFitPreview
         {
             get
             {
+                if (toolbarDragPaint) return "Drag paint";
                 switch (toolbarTool)
                 {
                     case 1: return "Eraser";
@@ -689,6 +703,8 @@ namespace ClothingFitPreview
                 case ToolbarPart.BrushSettings: DrawBrushSettings(theme); break;
                 case ToolbarPart.Wrap: DrawWrapOptions(theme); break;
                 case ToolbarPart.ToolNote: DrawToolNote(theme); break;
+                case ToolbarPart.Lining: DrawLiningChip(theme, ToolAccent(0)); DrawLining(theme); break;
+                case ToolbarPart.CheckedAlpha: DrawCheckedAlphaToggle(); break;
                 case ToolbarPart.MultiCoverage: DrawMultiCoverageOptions(); break;
                 case ToolbarPart.MultiContact: DrawMultiContactOptions(theme); break;
                 case ToolbarPart.MultiStatus: DrawMultiStatus(theme); break;
@@ -738,7 +754,7 @@ namespace ClothingFitPreview
                 bool alphaOnly = context == "Alpha" || context == "Mask alpha";
                 bool guidance = context == "Line mask" || context == "Detail mask" || context == "Clothing color mask"
                     || context == "Clothing color mask 4" || context == "Material ColorMask";
-                return (alphaOnly ? 190f : 486f) + (guidance ? 28f : 0f);
+                return (alphaOnly ? 222f : 518f) + (guidance ? 28f : 0f);
             }
             if (kind == 2)
             {
@@ -808,12 +824,14 @@ namespace ClothingFitPreview
 
         private void DrawToolbarLayerList(UiTheme theme)
         {
+            theme.PrepareLayerStyles();
             GUILayout.Label("Layers", theme.Heading);
             TexturePaintDocument current = document;
             // The row count was fixed at the start of this frame.
             for (int i = toolbarLayerRows - 1; i >= 0; i--)
             {
                 TexturePaintLayer layer = current != null && i < current.Layers.Count ? current.Layers[i] : null;
+                if (layer != null && layer.IsMask) continue; // By Claude (0.50.109): masks belong to their layer's row
                 GUILayout.BeginHorizontal();
                 if (GUILayout.Button(new GUIContent("", layer != null && !layer.Visible ? "Show this layer again." : "Hide this layer without deleting its paint."),
                     toolbarIconStyle, GUILayout.Width(32), GUILayout.Height(26)))
@@ -823,13 +841,15 @@ namespace ClothingFitPreview
                     Rect eye = GUILayoutUtility.GetLastRect();
                     ToolbarDrawIcon(new Rect(eye.center.x - 11f, eye.center.y - 11f, 22f, 22f), layer == null || layer.Visible ? ToolbarGlyph.Eye : ToolbarGlyph.EyeHidden);
                 }
-                bool activeLayer = current != null && current.ActiveLayer == i;
+                bool activeLayer = current != null && current.OwnerIndex(current.ActiveLayer) == i;
                 if (GUILayout.Button(new GUIContent(layer == null ? string.Empty : layer.Name + (layer.Locked ? " · locked" : ""), "Make this the active layer: new paint goes here."),
                     activeLayer ? theme.SubTabSelected : theme.WrappedButton, GUILayout.Height(26), GUILayout.ExpandWidth(true)))
                 { toolbarLayerRequest = 1; toolbarLayerIndex = i; }
+                DrawLinkedLayerBadge(layer, theme);
+                if (layer != null && !layer.IsOriginal) DrawLayerOriginBadges(layer, theme);
                 GUILayout.EndHorizontal();
             }
-            if (GUILayout.Button(new GUIContent("Add layer", "Add a new empty layer on top and make it the active layer."))) toolbarLayerRequest = 3;
+            if (GUILayout.Button(new GUIContent("Add layer", AddLayerControlHint))) toolbarLayerRequest = 3;
             GUILayout.Label("Rename, lock, opacity and order are in the main window under Layers.", theme.MeshDetail);
         }
 
@@ -854,6 +874,15 @@ namespace ClothingFitPreview
 
         private void DrawToolbarSectionNote(UiTheme theme)
         {
+            if (tool == PathTool && document != null)
+            {
+                using (new EditingUi.ToolScope(enabled))
+                {
+                    DrawPathPanel(theme);
+                    DrawPathBrushSettings(theme);
+                }
+                return;
+            }
             GUILayout.Label("The paint tools are in the toolbar at the bottom of the screen. The options there change with the tool and texture, the same way they did here.", theme.MeshDetail);
         }
 

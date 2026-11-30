@@ -12,13 +12,22 @@ namespace ClothingFitPreview
         private readonly Dictionary<TexturePaintDocument,GpuPaintTarget> multiGpuExtras = new Dictionary<TexturePaintDocument,GpuPaintTarget>();
         private readonly List<GpuPaintTarget> multiGpuStrokeTargets = new List<GpuPaintTarget>();
         private MultiGpuGeometryBook multiGpuBook;
+        private GpuSmearPackets multiSmearPackets;
+        private GpuSmearLookup multiSmearLookup;
+        private bool useSmearLookup;
+        private long smearLookupHeadroom;
         private string multiGpuStatus = "";
         private float multiCommitStarted;
 
         private MultiPaintTarget FindSeamAnchor(TexturePaintDocument working)
         {
-            return multiTargets.Find(part => part.Document == working && part.Visible && part.Renderer == target && part.Slot == slot) ??
-                multiTargets.Find(part => part.Document == working && part.Visible);
+            var first = multiTargets.Find(part => part.Document == working && part.Visible);
+            if (first == null) return null;
+            var garment = PaddingGarmentRoot(first.Renderer);
+            if (garment && !multiTargets.Exists(part => part.Document == working && part.Renderer && part.Original &&
+                PaddingGarmentRoot(part.Renderer) != garment))
+                return first; // The entire checked garment owns this layout regardless of 2D focus.
+            return multiTargets.Find(part => part.Document == working && part.Visible && part.Renderer == target && part.Slot == slot) ?? first;
         }
 
         private long MultiSeamFingerprint(TexturePaintDocument working, MultiPaintTarget anchor)
@@ -51,23 +60,38 @@ namespace ClothingFitPreview
             return selected;
         }
 
+        private uint[] BuildMultiDocumentSeams(TexturePaintDocument working, MultiPaintTarget anchor, out string note)
+        {
+            return TexturePaintGpuSeams.BuildWithSharedLayouts(anchor.Renderer, anchor.Slot, anchor.Original, anchor.Property,
+                working.Width, working.Height, anchor.Surface, SeamOptions, out note, MultiSeamSlots(working), MultiOriginalMaterial,
+                (renderer, materialSlot) =>
+                {
+                    var part = FindMultiTarget(renderer, materialSlot);
+                    return part != null && part.Document == working ? part.Surface : null;
+                });
+        }
+
         private void PrepareExtraGpuSeams(GpuPaintTarget item)
         {
             // Changing the padding setting or group membership releases contexts.
-            if (!exportPadding) return;
+            if (!exportPadding || item.Document.Property == ClothingMaskProperty) return;
             var part = FindSeamAnchor(item.Document);
             if (part == null) return;
             long fingerprint = MultiSeamFingerprint(item.Document, part);
             if (item.HasGroupSeams && item.GroupSeamFingerprint == fingerprint) return;
             string note;
-            uint[] pairs=TexturePaintGpuSeams.BuildWithMaterials(part.Renderer,part.Slot,part.Original,part.Property,item.Document.Width,
-                item.Document.Height,part.Surface,SeamOptions,out note,MultiSeamSlots(item.Document),MultiOriginalMaterial);
-            item.ReadySequence=TexturePaintGpuNative.Check(item.Id,TexturePaintGpuNative.SetSeams(item.Id,pairs));
+            uint[] pairs=BuildMultiDocumentSeams(item.Document,part,out note);
+            item.ReadySequence=TexturePaintGpuNative.Check(item.Id,TexturePaintGpuNative.SetSeams(item.Id,pairs,item.Document.AtlasExpanded));
             item.Ready=false;item.HasGroupSeams=true;item.GroupSeamFingerprint=fingerprint;
         }
 
         private void ReleaseMultiGpuExtras()
         {
+            ClearMultiCloneSource();
+            multiSmearPackets = null;
+            multiSmearLookup = null;
+            multiSmearBlockers = null;
+            useSmearLookup = false;
             multiGpuStrokeTargets.Clear();
             multiGpuBook = null;
             foreach (var entry in multiGpuExtras.Values)
@@ -88,7 +112,22 @@ namespace ClothingFitPreview
             Message("Using CPU multi-mesh painting. " + error.Message);
         }
 
-        private bool PrepareMultiGpu(bool useWrap, bool requireStableRound = false)
+        private GpuPaintTarget PrepareCheckedGpuTarget(TexturePaintDocument working, PaintGpuScene scene, bool repeat)
+        {
+            if (working == document)
+            {
+                PrepareGpuTarget(ref gpuMain, working, scene, repeat);
+                return gpuMain;
+            }
+            GpuPaintTarget item;
+            multiGpuExtras.TryGetValue(working, out item);
+            // A failed upload can still own a native context that needs render-thread cleanup.
+            try { PrepareGpuTarget(ref item, working, scene, repeat); }
+            finally { if (item != null) multiGpuExtras[working] = item; }
+            return item;
+        }
+
+        private bool PrepareMultiGpu(bool useWrap, bool requireStableRound = false, bool requireLining = false, bool smear = false)
         {
             if (gpuDecided) return gpuStroke;
             gpuDecided = true;
@@ -102,6 +141,10 @@ namespace ClothingFitPreview
                 if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11)
                     throw new NotSupportedException("Multi-mesh GPU painting needs Direct3D 11.");
                 LoadGpuApi();
+                if (smear && !TexturePaintGpuNative.SupportsGroupedSmear)
+                    throw new NotSupportedException("The installed GPU helper predates multimesh Smear.");
+                if(requireLining && !TexturePaintGpuNative.SupportsLining) throw new NotSupportedException("The installed GPU helper predates lining painting. Using CPU painting for this stroke.");
+                CheckCloneGpuSupport();
                 if (requireStableRound && !TexturePaintGpuNative.SupportsStableRound)
                     throw new NotSupportedException("The GPU helper needs updating for fine round strokes. CPU painting keeps the brush width.");
                 if(useWrap && !TexturePaintGpuNative.SupportsCoverageWrap)
@@ -110,13 +153,37 @@ namespace ClothingFitPreview
                     throw new NotSupportedException("The installed native paint helper does not support multi-mesh strokes.");
                 if (useWrap && !TexturePaintGpuNative.SupportsMultiMeshWrap)
                     throw new NotSupportedException("The installed native paint helper does not support wrapping across joined meshes. The CPU will keep the same wrapped stroke.");
-                var book = BuildMultiGpuGeometryBook(useWrap);
-                long bytes = 0;
-                int count = 0;
-                foreach (var working in book.Documents)
+                MultiGpuGeometryBook book = null;
+                useSmearLookup = smear && TexturePaintGpuNative.SupportsSmearLookup;
+                if (useSmearLookup)
                 {
-                    count++;
-                    bytes += (long)working.Width * working.Height * 72 + (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes;
+                    // The local donor ray needs to distinguish individual meshes even in a wrapped stroke.
+                    try
+                    {
+                        book = BuildMultiGpuGeometryBook(false);
+                        multiSmearBlockers = new GpuSmearBlockers(multiBlockers);
+                    }
+                    catch (NotSupportedException) { useSmearLookup = false; }
+                }
+                else if (!smear) book = BuildMultiGpuGeometryBook(useWrap);
+                var textures = new Dictionary<TexturePaintDocument,bool>();
+                if (smear)
+                {
+                    foreach (var targetPart in multiViewTargets)
+                        if (targetPart.Visible && targetPart.Document != null && targetPart.Surface != null && targetPart.Surface.Surface != null)
+                            textures[targetPart.Document] = targetPart.Surface.Repeat;
+                    if (textures.Count > GpuSmearPackets.MaxContexts)
+                        throw new NotSupportedException("Multimesh GPU Smear supports up to 256 separate textures per stroke.");
+                }
+                else foreach (var working in book.Documents) textures.Add(working, book.Repeat(working));
+                long bytes = 0;
+                int count = textures.Count;
+                foreach (var working in textures.Keys)
+                {
+                    if (runningClone != null && book != null) bytes += CloneScratchBytes + (long)book.Scene.Length * 32;
+                    long workingBytes = (long)working.Width * working.Height * (smear && working.IsNormalMap ? 76 : 72);
+                    if (book != null) workingBytes += (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes;
+                    bytes += workingBytes;
                 }
                 // A checked piece may have become hidden between strokes. A
                 // resident hidden image still occupies memory on this device.
@@ -128,25 +195,15 @@ namespace ClothingFitPreview
                 if (bytes > available)
                     throw new NotSupportedException("The checked textures need approximately "+Math.Ceiling(bytes/1048576d)+" MiB; the GPU painting allowance is "+PaintMemoryPreferences.MiB+" MiB. Adjust it in Painting engine options or use fewer/smaller textures.");
 
+                smearLookupHeadroom = available - bytes;
                 // By Claude (0.43.46): a target that already holds this book's layout refits.
                 pendingSceneLayout = book; pendingSceneVersion = 0;
                 try {
-                foreach (var working in book.Documents)
+                foreach (var texture in textures)
                 {
-                    GpuPaintTarget item;
-                    if (working == document)
-                    {
-                        PrepareGpuTarget(ref gpuMain, working, book.PaintScene, book.Repeat(working));
-                        item = gpuMain;
-                    }
-                    else
-                    {
-                        multiGpuExtras.TryGetValue(working,out item);
-                        // PrepareGpuTarget can create an id before a later upload
-                        // fails; retain it for render-thread cleanup in that case.
-                        try { PrepareGpuTarget(ref item, working, book.PaintScene, book.Repeat(working)); }
-                        finally { if (item != null) multiGpuExtras[working] = item; }
-                    }
+                    var working = texture.Key;
+                    var scene = book == null ? default(PaintGpuScene) : book.PaintScene;
+                    var item = PrepareCheckedGpuTarget(working, scene, texture.Value);
                     item.Stroke = item.Commit = 0;
                     multiGpuStrokeTargets.Add(item);
                 }
@@ -154,7 +211,8 @@ namespace ClothingFitPreview
                 multiGpuBook = book;
                 gpuStroke = true;
                 gpuFallback = "";
-                multiGpuStatus = "GPU · " + count + (count == 1 ? " texture" : " textures");
+                multiGpuStatus = smear ? (useSmearLookup ? "GPU · Smear (GPU surface lookup)" : "GPU · Smear (CPU surface lookup)") :
+                    "GPU · " + count + (count == 1 ? " texture" : " textures");
                 GL.IssuePluginEvent(gpuRenderCallback, 1);
                 return true;
             }
@@ -179,9 +237,11 @@ namespace ClothingFitPreview
 
         private IEnumerable<int> RunMultiSamples(List<PaintSample> samples, Color color, int bits, float flow, float opacity,
             float softness, bool erase, TextureBrushShape shape, bool originalColors,bool wrap,float maximumBend,int blur=0,
-            bool fitStamp=false,float stampAspect=1f)
+            bool fitStamp=false,float stampAspect=1f,bool smear=false)
         {
-            if ((blur==0 || TexturePaintGpuNative.SupportsGpuBlur) && TexturePaintGpuNative.PaintsShape(shape) && PrepareMultiGpu(wrap,samples[0].StableRound)) // By Claude (0.43.56): Blur on the GPU with helper 2026-11-15d
+            bool liningEnabled=samples[0].LiningMaximum > 0f;
+            bool canPrepare = smear ? !liningEnabled : (blur==0 || TexturePaintGpuNative.SupportsGpuBlur) && TexturePaintGpuNative.PaintsShape(shape);
+            if (canPrepare && PrepareMultiGpu(!smear && wrap, !smear && samples[0].StableRound, liningEnabled, smear))
             {
                 float started = Time.realtimeSinceStartup;
                 while (gpuStroke)
@@ -202,14 +262,79 @@ namespace ClothingFitPreview
                     yield return 0;
                 }
             }
+            if (smear && gpuStroke && useSmearLookup && TexturePaintGpuNative.PaintsShape(shape))
+            {
+                bool joined = !multiViewTargets.Exists(t => t.Document != null && t.Document.IsNormalMap);
+                var geometry = SmearGeometry(samples,wrap,joined);
+                for (int index = 0; index < samples.Count; index++)
+                {
+                    var sample = samples[index];
+                    if (sample.Delta.sqrMagnitude < 1e-14f) continue;
+                    using (var job = SubmitSmearLookup(sample,geometry,joined,color,bits,flow,opacity,softness,
+                        shape,originalColors,wrap,maximumBend,fitStamp,stampAspect).GetEnumerator())
+                    {
+                        while (true)
+                        {
+                            bool more;
+                            try { more = job.MoveNext(); }
+                            catch (NotSupportedException)
+                            {
+                                // No lookup command was accepted for this dab. Earlier GPU dabs remain
+                                // on these same contexts; continue at this sample without replaying them.
+                                samples = samples.GetRange(index,samples.Count-index);
+                                useSmearLookup = false;
+                                break;
+                            }
+                            if (!more) break;
+                            yield return job.Current;
+                        }
+                    }
+                    if (!useSmearLookup) break;
+                }
+                if (useSmearLookup) yield break;
+            }
+            if (smear && gpuStroke)
+            {
+                useSmearLookup = false;
+                multiGpuStatus = "GPU · Smear (CPU surface lookup)";
+                if (multiSmearPackets == null) multiSmearPackets = new GpuSmearPackets(multiGpuStrokeTargets);
+                var mapped = RasterMultiSamples(samples,color,bits,flow,opacity,softness,erase,shape,originalColors,
+                    wrap,maximumBend,blur,fitStamp,stampAspect,true,multiSmearPackets);
+                // Capacity limits are knowable only after mapping the actual brush footprint.
+                // A first oversized dab can still use the CPU. Later failures cancel the entire group.
+                var smearDab = GetGroupedSmearDab();
+                using (var job = mapped.GetEnumerator())
+                {
+                    smearDab.CollectGpuPixel = multiSmearPackets.Collect;
+                    try
+                    {
+                        while (true)
+                        {
+                            bool more;
+                            try { more = job.MoveNext(); }
+                            catch (GpuSmearCapacityException ex)
+                            {
+                                if (gpuSubmitted) throw;
+                                FallBackMultiGpu(ex);
+                                break;
+                            }
+                            if (!more) yield break;
+                            yield return job.Current;
+                        }
+                    }
+                    finally { smearDab.CollectGpuPixel = null; }
+                }
+            }
             if (!gpuStroke)
             {
-                foreach (int work in RunMultiCpuSamples(samples,color,bits,flow,opacity,softness,erase,shape,originalColors,wrap,maximumBend,blur,fitStamp,stampAspect))
+                if (smear) multiGpuStatus = "CPU · Smear" + (preferGpu && !string.IsNullOrEmpty(gpuFallback) ? " · " + gpuFallback : "");
+                foreach (int work in RunMultiCpuSamples(samples,color,bits,flow,opacity,softness,erase,shape,originalColors,wrap,maximumBend,blur,fitStamp,stampAspect,smear))
                     yield return work;
                 yield break;
             }
             foreach (var sample in samples)
             {
+                var lining=liningEnabled ? PairLining(sample,true) : null;
                 MultiWrapGeometry.PreparedPatch patch = null;
                 if (wrap)
                 {
@@ -224,8 +349,75 @@ namespace ClothingFitPreview
                     var packets = multiGpuBook.Dab(item.Document,sample.Hit,sample.Radius,sample.Right,sample.Up,shape,sample.View,patch);
                     foreach (int work in SubmitGpuPacket(item,packets,sample,color,bits,flow,opacity,softness,erase,false,shape,
                         wrap,item.Repeat,originalColors,128u,patch==null?null:patch.Patch,blur,blur>0?MultiTexelMask(item.Document):null)) yield return work;
+                    if(lining!=null && item.Document==lining.Document)
+                    {
+                        var reverse=LiningSample(sample,lining);
+                        MultiWrapGeometry.PreparedPatch innerPatch=null;
+                        if(wrap)
+                        {
+                            var prepared=new MultiStampPatch();
+                            foreach(int work in PrepareMultiStampPatch(multiGpuBook.WrapGeometry,reverse,shape,maximumBend,fitStamp,stampAspect,prepared)) yield return work;
+                            if(prepared.Cancelled) yield break;
+                            innerPatch=prepared.Patch;
+                        }
+                        var innerPackets=multiGpuBook.Dab(item.Document,reverse.Hit,reverse.Radius,reverse.Right,reverse.Up,shape,reverse.View,innerPatch,lining.Inner);
+                        uint flags=128u | (packets.Length!=0 ? TexturePaintGpuNative.LiningSharesPrimaryFlag : 0u);
+                        foreach (int work in SubmitGpuPacket(item,innerPackets,reverse,color,bits,flow,opacity,softness,false,false,shape,
+                            wrap,item.Repeat,originalColors,flags,innerPatch==null?null:innerPatch.Patch)) yield return work;
+                    }
                 }
             }
+        }
+
+        private IEnumerable<int> SubmitSmearLookup(PaintSample sample, MultiWrapGeometry geometry, bool joined,
+            Color color, int channels, float flow, float opacity, float softness, TextureBrushShape shape,
+            bool originalColors, bool wrap, float maximumBend, bool fitStamp, float stampAspect)
+        {
+            if (!wrap && !multiSmearBlockers.Matches(multiBlockers))
+                throw new NotSupportedException("An occluding mesh changed visibility during the Smear stroke.");
+            var donor = SmearDonorPatch(geometry,sample,joined,wrap,shape,maximumBend);
+            MultiWrapGeometry.PreparedPatch receiver = null;
+            if (wrap && joined)
+            {
+                if (donor == null) yield break;
+                receiver = donor;
+            }
+            else if (wrap)
+            {
+                var prepared = new MultiStampPatch();
+                foreach (int work in PrepareMultiStampPatch(geometry,sample,shape,maximumBend,fitStamp,stampAspect,prepared))
+                    yield return work;
+                if (prepared.Cancelled) yield break;
+                receiver = prepared.Patch;
+            }
+            bool changesOwner = sample.PreviousSmearSurface != null && !HasMultiSmearDelta(sample.PreviousSmearSurface,sample.OwnerSurface);
+            bool allowLocal = !changesOwner && !(joined && wrap);
+            Vector2 previous = Vector2.zero;
+            if (donor == null || !donor.TrySmearPosition(sample.PreviousSmearSurface,sample.PreviousSmearHit,out previous))
+            {
+                if (!allowLocal) yield break;
+                donor = null;
+            }
+            if (multiSmearLookup == null)
+            {
+                multiSmearLookup = new GpuSmearLookup(multiGpuBook,multiGpuStrokeTargets,smearLookupHeadroom);
+                foreach (int wait in multiSmearLookup.Prepare()) yield return wait;
+            }
+            multiSmearLookup.BeginDab(donor,previous,allowLocal);
+            foreach (var item in multiGpuStrokeTargets)
+            {
+                var faces = multiGpuBook.Dab(item.Document,sample.Hit,sample.Radius,sample.Right,sample.Up,
+                    shape,sample.View,receiver,null,true);
+                if (faces.Length == 0) continue;
+                foreach (int wait in PrepareGpuShape(item,shape)) yield return wait;
+                var brush = GpuBrushParameters(item,faces.Length,sample,color,channels,flow,opacity,softness,
+                    false,true,shape,wrap,item.Repeat,originalColors,128u,receiver == null ? null : receiver.Patch,sample.Delta);
+                multiSmearLookup.Add(item,faces,brush);
+            }
+            if (!multiSmearLookup.Any) yield break;
+            foreach (int wait in multiSmearLookup.Submit()) yield return wait;
+            gpuSubmitted = true;
+            yield return 1;
         }
 
         // By Claude (0.43.56): Blur's surface mask for one texture in multi-mesh painting: the
@@ -274,6 +466,12 @@ namespace ClothingFitPreview
             foreach (var item in multiGpuStrokeTargets) ImportGpuResult(item);
             multiHistory.Commit();
             foreach (var item in multiGpuStrokeTargets) item.Revision = item.Document.GpuRevision;
+            ClearMultiCloneSource();
+            groupedSmearDab = null;
+            multiSmearPackets = null;
+            multiSmearLookup = null;
+            multiSmearBlockers = null;
+            useSmearLookup = false;
             multiGpuStrokeTargets.Clear(); multiGpuBook=null;
             gpuStroke = gpuCommitting = gpuDecided = false;
             lastInspect = -1; nextUpload = 0;

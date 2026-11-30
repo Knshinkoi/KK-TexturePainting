@@ -116,8 +116,10 @@ namespace ClothingFitPreview
             Rect layout = new Rect(bounds.x, bounds.y, bounds.width / scale, bounds.height / scale), moved;
             Vector2 screenPointer = GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
             Matrix4x4 matrix = GUI.matrix;
+            float previousTextScale = ScaledWindowText.Scale;
             try
             {
+                ScaledWindowText.Scale = Mathf.Min(scale, 1f);
                 if (scale != 1f) GUIUtility.ScaleAroundPivot(new Vector2(scale, scale), layout.position);
                 moved = GUI.Window(FloatingLayersWindowId, layout, delegate(int id)
                 {
@@ -125,7 +127,11 @@ namespace ClothingFitPreview
                         DrawFloatingLayersWindow(theme, layout, scale, screenPointer, interactionAllowed);
                 }, "Layers", theme.PaintLayersWindow);
             }
-            finally { GUI.matrix = matrix; }
+            finally
+            {
+                ScaledWindowText.Scale = previousTextScale;
+                GUI.matrix = matrix;
+            }
             if (scale == 1f && layersFloatPointer == 0 &&
                 (Mathf.Abs(moved.x - bounds.x) > .5f || Mathf.Abs(moved.y - bounds.y) > .5f))
             { layersFloatX = moved.x; layersFloatY = moved.y; layersFloatDirty = true; }
@@ -134,6 +140,7 @@ namespace ClothingFitPreview
 
         private void DrawFloatingLayersWindow(UiTheme theme, Rect layout, float scale, Vector2 screenPointer, bool interactionAllowed)
         {
+            UiExplanations.BeginDetachedWindow(UiExplanations.DetachedLayers, new Rect(0, 0, layout.width, layout.height), interactionAllowed);
             bool before = GUI.enabled;
             GUI.enabled = true;
             DrawFloatingWindowActions(layout.width, "layers", 2, ref layersFloatRequest);
@@ -161,7 +168,7 @@ namespace ClothingFitPreview
             finally { workChooserWidth = mainWidth; GUI.enabled = before; }
             DrawFloatingLayersScaleControls(theme, layout, scale, screenPointer, interactionAllowed);
             Rect local = new Rect(0, 0, layout.width, layout.height);
-            if (local.Contains(Event.current.mousePosition)) UiExplanations.DrawPopup(local, theme);
+            if (local.Contains(Event.current.mousePosition)) UiExplanations.DrawPopup(local, theme, UiExplanations.DetachedLayers);
             if (scale == 1f && layersFloatPointer == 0) GUI.DragWindow(new Rect(0, 0, layout.width - FloatingTitleActionsWidth, FloatingTitle));
         }
 
@@ -172,19 +179,19 @@ namespace ClothingFitPreview
             string percent = Mathf.RoundToInt(scale * 100) + "%";
             bool before = GUI.enabled;
             GUI.enabled = before && interactionAllowed;
-            bool proportion = GUI.Toggle(toggle, layersFloatProportional, UiExplanations.Content(new GUIContent("Scale proportionally",
+            bool proportion = ScaledWindowControls.Toggle(toggle, layersFloatProportional, UiExplanations.Content(new GUIContent("Scale proportionally",
                 "Drag the bottom-right corner to size this panel's text, layer rows and controls together. Turn this off to change the space available for the layers. The panel remembers its own scale.")));
             if (proportion != layersFloatProportional) { layersFloatProportional = proportion; layersFloatDirty = true; }
             GUI.enabled = before && interactionAllowed && scale != 1f;
-            if (GUI.Button(new Rect(layout.width - 120, y, 94, 20),
+            if (ScaledWindowControls.Button(new Rect(layout.width - 120, y, 94, 20),
                 UiExplanations.Content(new GUIContent("Reset to 100%", "Restore the floating Layers panel to its normal scale."))))
             {
                 layersFloatScale = 1f; layersFloatHeightLimit = 0f; layersFloatDirty = true;
             }
             GUI.enabled = before;
-            if (scale != 1f) GUI.Label(new Rect(toggle.x - 42, y, 42, 21), percent, theme.MeshDetail);
+            if (scale != 1f) ScaledWindowControls.Label(new Rect(toggle.x - 42, y, 42, 21), percent, theme.MeshDetail);
             Rect grip = new Rect(layout.width - 22, layout.height - 22, 22, 22);
-            GUI.Label(grip, UiExplanations.Content(new GUIContent("◢", layersFloatProportional
+            ScaledWindowControls.Label(grip, UiExplanations.Content(new GUIContent("◢", layersFloatProportional
                 ? "Drag to scale this window and all its controls together."
                 : "Drag sideways to change how much room the layers have.")));
             HandleFloatingLayersPointer(layout, scale, grip, screenPointer, interactionAllowed);

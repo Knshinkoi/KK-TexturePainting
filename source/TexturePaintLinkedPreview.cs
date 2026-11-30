@@ -65,7 +65,9 @@ namespace ClothingFitPreview
         private bool CompanionNeedsUpload { get { return document!=null&&document.Companion!=null&&(document.Companion.HasDirty||companionTileIndex<companionDirtyTiles.Count||companionPending); } }
         private void RefreshSourceTexture()
         {
-            if (MultiMeshPainting) { Message("Finish multi-mesh painting before refreshing a texture from its material."); return; }
+            // By Claude (0.50.124): Paint across multiple meshes refreshes the texture shown in 2D.
+            if (MultiMeshPainting && !HasCheckedPaintFocus) { Message("Show a checked painting target in the 2D view to refresh its texture."); return; }
+            if (MultiMeshPainting && ChangingCheckedTargetsBlocked) throw new InvalidOperationException("Let the current stroke or placement finish before refreshing the texture.");
             SyncPreviewEditsBeforeHandoff();
             if(PaintSourceBlocked)throw new InvalidOperationException(paintSourceNotice);
             ClearInspectionUvCaches();
@@ -80,14 +82,20 @@ namespace ClothingFitPreview
                 Texture mask=binding.RefreshMask();
                 if(!mask && binding.IsMaterialMask && binding.CanEdit)
                 { Message("No color mask is assigned. Your working mask and its layers were kept."); return; }
+                if(MaskAliasesDiverged(document,target,slot,source,binding))
+                    throw new InvalidOperationException("These materials no longer share one Color mask. Your layers were kept.");
+                if(MultiMeshPainting)CheckMultiRefreshShared(mask);
                 var sourcePixels=ReplacementBase(document,mask);
                 if(sourcePixels!=null)document.RefreshBase(sourcePixels);
+                bool refreshedGroup=MultiMeshPainting && AdoptMultiRefresh(mask);
                 DestroyTextures();document.DirtyAll();CaptureSurface();Upload();
+                if(MultiMeshPainting)FinishMultiRefresh(refreshedGroup); // By Claude (0.50.124)
                 Message("Refreshed the garment's assigned color mask. Your painting layers were kept.");
                 return;
             }
             Texture input=AssignedPaintTexture(source,document.Property);
             if(!input){Message("No image is assigned to "+document.Property+". Your current working texture and layers were kept.");return;}
+            if(MultiMeshPainting)CheckMultiRefreshShared(input); // By Claude (0.50.124)
             Texture overlay=source.HasProperty("_overtex1")?source.GetTexture("_overtex1"):null;
             if(document.Companion!=null&&!overlay)throw new InvalidOperationException("The linked overtex1 image is no longer assigned. Restore it or save and close these edits first. Neither source image was replaced.");
             // Validate the mapping before replacing either immutable base.
@@ -101,7 +109,7 @@ namespace ClothingFitPreview
             {
                 EnsureDocumentBudget(overlay.width,overlay.height,false);
                 var prepared=new TexturePaintDocument(overlay.width,overlay.height,overlayPixels,document.Identity,"_overtex1",true);
-                prepared.Layers.Clear();foreach(var layer in document.Layers)prepared.Layers.Add(new TexturePaintLayer(layer.Name){Visible=layer.Visible,Locked=layer.Locked,Opacity=layer.Opacity,Saturation=layer.Saturation, Brightness = layer.Brightness, Contrast = layer.Contrast,Imported=layer.Imported,ContentPixels=0,IsOriginal=layer.IsOriginal});
+                prepared.Layers.Clear();foreach(var layer in document.Layers)prepared.Layers.Add(layer.EmptyCompanion());
                 prepared.FillOriginalPartners();
                 prepared.ActiveLayer=document.ActiveLayer;document.AttachCompanion(prepared);overlayPixels=null;
             }
@@ -109,9 +117,11 @@ namespace ClothingFitPreview
             if (overlayPixels!=null && document.Companion!=null)
                 document.Companion.RefreshBase(overlayPixels);
             if(mode==0)foreach(var entry in documents.Values)if(entry.Document==document){entry.MainSource=input;break;}
+            bool group=MultiMeshPainting && AdoptMultiRefresh(input); // By Claude (0.50.124)
             companionSurface=null;companionCache=null;DestroyTextures();document.DirtyAll();Upload();CaptureSurface();companionSurface=refreshedOverlay;
+            if(MultiMeshPainting)FinishMultiRefresh(group);
             if(refreshedOverlay!=null){companionStatus="Main color painting also paints overtex1; saving edits keeps both, and PNG export creates both images.";}
-            Message("Refreshed the assigned source texture. Your painting layers were kept.");
+            Message("Refreshed the assigned source texture"+(group && scopeSharers.Count>0?" on every checked mesh that shares it":"")+". Your painting layers were kept.");
         }
     }
 }

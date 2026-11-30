@@ -30,9 +30,11 @@ namespace ClothingFitPreview
             Attempt(delegate { ViewWorkTexture(viewEdits[next], true); });
         }
 
-        private bool IsViewedMain(Renderer renderer,int materialSlot)
+        // By Claude (0.50.128): any texture of this material shown in 2D, not only the Main texture
+        // (the Painting targets badge disappeared on Color mask, Alpha mask and the others).
+        private bool IsViewedIn2D(Renderer renderer,int materialSlot)
         {
-            return Empty2DViewMessage==null && document != null && mode == 0 && renderer == target && materialSlot == slot;
+            return Empty2DViewMessage==null && document != null && renderer == target && materialSlot == slot;
         }
 
         private void ViewChecklistMain(Renderer renderer,int materialSlot)
@@ -69,7 +71,7 @@ namespace ClothingFitPreview
                 }
                 bool retain = CanRetainNavigationReferences(renderer, materialSlot, property, incoming, fromTextureTab);
                 var project = activeProject;
-                var owner = character;
+                var owner = PaintRoot;
                 bool completed = false;
                 try
                 {
@@ -83,7 +85,7 @@ namespace ClothingFitPreview
                     SyncWorkBrowserTo2D(renderer, materialSlot);
                     ResumeSelectedMaterial();
                     completed = !retain || ((incoming == null || document == incoming) && document.Property == property &&
-                        target == renderer && slot == materialSlot && activeProject == project && character == owner &&
+                        target == renderer && slot == materialSlot && activeProject == project && PaintRoot == owner &&
                         !HasPendingConfirmation && ActiveArrowPreviewBound());
                 }
                 finally
@@ -108,7 +110,7 @@ namespace ClothingFitPreview
             if (next == ClothingMaskMode)
             {
                 var binding = ClothingColorMaskBinding.Find(character,row.Renderer,row.Slot,LookupOriginalMaskMaterial(row.Renderer,row.Slot));
-                if (binding == null || MaskDocumentKey(binding) != record.RuntimeKey || binding.EditIdentity != row.Document.Identity)
+                if (binding == null || MaskDocumentKey(binding) != record.RuntimeKey || !RecordMatchesMask(record,binding))
                     throw new InvalidOperationException("The color mask changed. Choose the new target on this item.");
             }
             ChangeViewedTexture(row.Renderer,row.Slot,next,true,fromPreviewArrow ? row.Document : null);
@@ -123,8 +125,8 @@ namespace ClothingFitPreview
                 HasEditingVisibilityOverrides || originalShown || UvEditing || placement != null ||
                 bakePreview != null || bakeJob != null || HasPendingConfirmation ||
                 brushSelecting || selectingColors || normalsStroke || normalsGizmoDrag ||
-                !WorkMeshVisible(renderer) || !renderer.transform.IsChildOf(character.transform) ||
-                character.fileStatus.coordinateType != projectUniform || !ActiveArrowPreviewBound())
+                !WorkMeshVisible(renderer) || !OwnsPaintTransform(renderer.transform) ||
+                (character && character.fileStatus.coordinateType != projectUniform) || !ActiveArrowPreviewBound())
                 return false;
             if (fromTextureTab)
             {

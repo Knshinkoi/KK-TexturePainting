@@ -38,18 +38,20 @@ namespace ClothingFitPreview
         private static readonly GUIContent GuideToggleContent = new GUIContent("Guide texture",
             "Show another texture of this material over or under the one you are editing, lined up the way it sits on the garment. Use it to see where a new line or detail lands compared with your other textures. It is only a view: it is never painted into, saved or exported.");
         private static readonly GUIContent[] GuidePlacementContent = {
-            new GUIContent("On top", "Draw the guide over your texture, see-through. Raise Guide strength to see the guide more, lower it to see your texture more."),
-            new GUIContent("Underneath", "Draw the guide under your whole texture (original and painted layers together) and let it show through. Raise Guide strength to see the guide more. In the With transparency view, see-through parts of your texture show the guide clearly."),
+            new GUIContent("On top", "Show the guide over the painted texture in 2D and on the model. Raise Guide strength to see more of the guide."),
+            new GUIContent("Underneath", "Place the whole texture over the guide in 2D and 3D. Transparent areas reveal more of the guide. Raise Guide strength to fade the texture and see more of the reference."),
             // By Claude (0.43.66)
-            new GUIContent("Under layers", "Put the guide on the original texture, under your painted layers: it shows where the original is still visible (by Guide strength), and your paint stays on top of it, unchanged. On soft paint edges the guide fades out with the paint. While the GPU paints a stroke, the guide follows the new paint when the stroke ends.")
+            new GUIContent("Under layers", "Keep painted layers visible over the guide in 2D and 3D, even at 100% guide strength. The guide shows through soft edges. With GPU painting, new strokes update the coverage when you release the brush.")
         };
         private static readonly GUIContent GuideStrengthContent = new GUIContent("Guide strength",
-            "How strongly the guide shows. 0% hides it, 100% shows only the guide.");
+            "Adjust the guide's visibility at its selected position. At 0% the guide is hidden. Under layers keeps your paint visible even at 100%.");
 
         private void ReleaseInspectionGuide()
         {
-            ReleaseGarmentGuide(); // By Claude (0.43.52): before the guide image it uses is freed
+            ReleaseModelTexturePreviews();
             ExpireUnderLayersGuides(true); // By Claude (0.43.66)
+            if (garmentGuideDraw) UnityEngine.Object.Destroy(garmentGuideDraw);
+            garmentGuideDraw = null;
             if (guideTexture) UnityEngine.Object.Destroy(guideTexture);
             guideTexture = null; guidePixels = null; guideBuiltFrom = null; guideBuiltProperty = null; guideBuiltRevision = 0;
             guideChoicesMaterial = null; guideChoicesDocument = null;
@@ -123,6 +125,13 @@ namespace ClothingFitPreview
                 if (entry == null || entry.Document == null || entry.Renderer != renderer || entry.Slot != pieceSlot) continue;
                 if (entry.Document.Property == property) return entry.Document;
                 if (entry.Document.Companion != null && entry.Document.Companion.Property == property) return entry.Document.Companion;
+            }
+            if (renderer && multiAliases.Count > 0)
+            {
+                MultiPaintAlias alias;
+                if (multiAliases.TryGetValue(MultiDocumentKey(renderer, pieceSlot, property), out alias) &&
+                    alias.Source == AssignedPaintTexture(LookupOriginalMaskMaterial(renderer, pieceSlot), property))
+                    return alias.Entry.Document;
             }
             return null;
         }

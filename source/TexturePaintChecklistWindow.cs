@@ -7,7 +7,7 @@ namespace ClothingFitPreview
 {
     internal sealed partial class TexturePaintingPanel
     {
-        internal bool WantsChecklist { get { return InProjectWork && MultiMeshPainting && character; } }
+        internal bool WantsChecklist { get { return InProjectWork && MultiMeshPainting && PaintRoot; } }
         internal Rect checklistBounds;
         private const float ChecklistHandleWidth = 22f, ChecklistHandleHeight = 116f;
         private const int ChecklistWindowId = 0x4346504, ChecklistTipWindowId = 0x434650B;
@@ -38,11 +38,11 @@ namespace ClothingFitPreview
         // With no room for the list, Work draws its own handle in the scroll view.
         internal static Rect DockChecklist(Rect main,int screenWidth,int screenHeight,float desiredHeight,bool open,out bool useRight)
         {
-            const float minimumWidth = 280f + ChecklistHandleWidth;
+            const float minimumWidth = 240f + ChecklistHandleWidth; // By Claude (0.50.118): narrower list
             float right = Mathf.Max(0,screenWidth - Mathf.Max(0,main.xMax) - 4);
             float left = Mathf.Max(0,Mathf.Min(screenWidth,main.xMin) - 4);
             useRight = right >= minimumWidth || right >= left;
-            float width = Mathf.Min(410f + ChecklistHandleWidth,useRight ? right : left);
+            float width = Mathf.Min(300f + ChecklistHandleWidth,useRight ? right : left);
             if (width < minimumWidth || screenHeight < 170) return new Rect();
             float height = Mathf.Min(Mathf.Clamp(desiredHeight,160,390),screenHeight - 8);
             float x = Mathf.Clamp(useRight ? main.xMax + 3 : main.xMin - 3 - width,0,screenWidth - width);
@@ -81,7 +81,7 @@ namespace ClothingFitPreview
                 {
                     Rect list = new Rect(checklistDockRight ? ChecklistHandleWidth : 0,0,
                         window.width - ChecklistHandleWidth,window.height);
-                    GUI.Box(list,"Painting targets",theme.SolidWindow);
+                    GUI.Box(list,new GUIContent("Painting targets (Click to view)","Click a checked material's name to show it in the 2D view. The green 2D badge marks the one shown now."),theme.SolidWindow); // By Claude (0.50.118)
                     GUILayout.BeginArea(new Rect(list.x + 8,23,list.width - 16,list.height - 31));
                     DrawChecklist(theme,false);
                     GUILayout.EndArea();
@@ -103,6 +103,9 @@ namespace ClothingFitPreview
                 UiExplanations.DrawFloatingTip(ChecklistTipWindowId,theme,checklistTip,checklistTipPoint);
         }
 
+        // By Claude (0.50.118): narrower Painting targets. Garments and meshes get a three-state box
+        // (all / some / none checked). A checked material's name shows it in 2D when clicked; the one
+        // shown has a green 2D badge. Unchecked, hidden or unusable slots' names can't be clicked.
         private void DrawChecklist(UiTheme theme,bool inline)
         {
             theme.PrepareWardrobeStyles();
@@ -122,11 +125,13 @@ namespace ClothingFitPreview
             GUILayout.Label(included+" of "+listed+" checked"+(unavailable>0?" · "+unavailable+" unavailable":""),theme.Heading);
             if(Event.current.type==EventType.Repaint){checklistHoverRenderer=null; checklistHoverFrame=Time.frameCount;}
             ChecklistRow changed=null,view=null;
+            List<ChecklistRow> bulk=null;
             bool add=false;
             Renderer previousMesh=null;
             TextureProjectEntry previous=null;
             string toggleGroup=null;
             bool folded=false;
+            float nameRoom=ChecklistNameRoom(inline);
             checklistScroll=inline?GUILayout.BeginScrollView(checklistScroll,GUILayout.Height(200)):
                 GUILayout.BeginScrollView(checklistScroll,GUILayout.ExpandHeight(true));
             if(listed==0)
@@ -141,7 +146,11 @@ namespace ClothingFitPreview
                     headings++;
                     string key=info.GarmentGroupKey;
                     folded=foldedChecklistGroups.Contains(key);
+                    var garment=ChecklistRunRows(rows,i,false);
+                    GUILayout.BeginHorizontal();
+                    if(ChecklistTriState(garment,editable,before,theme,"garment"))bulk=garment;
                     if(DrawChecklistHeading(rows,i,folded,theme))toggleGroup=key;
+                    GUILayout.EndHorizontal();
                     previousMesh=null;
                 }
                 previous=info;
@@ -150,7 +159,14 @@ namespace ClothingFitPreview
                 if(row.Renderer!=previousMesh)
                 {
                     headings++;
-                    GUILayout.Label(new GUIContent(info.Mesh,"Hover to locate the whole mesh on the character."),theme.TargetLabel);
+                    var mesh=ChecklistRunRows(rows,i,true);
+                    int meshOn=0;foreach(var r in mesh)if(r.Checked)meshOn++;
+                    bool meshVisible=WorkMeshVisible(row.Renderer);
+                    GUILayout.BeginHorizontal();
+                    if(ChecklistTriState(mesh,editable,before,theme,"mesh"))bulk=mesh;
+                    GUILayout.Label(new GUIContent(info.Mesh+"   "+meshOn+"/"+mesh.Count+(meshVisible?"":"  · Hidden"),
+                        "Hover to locate the whole mesh on the character."+(meshVisible?"":" This mesh is hidden now; show it to view its slots in 2D. Its checkmarks are kept.")),theme.ChecklistMesh); // By Claude (0.50.150): blue
+                    GUILayout.EndHorizontal();
                     RecordChecklistHover(GUILayoutUtility.GetLastRect(),row.Renderer,-1);
                     previousMesh=row.Renderer;
                 }
@@ -163,14 +179,20 @@ namespace ClothingFitPreview
                     "Check to include this slot in painting. Uncheck to pause it and keep it in the checklist.");
                 bool check=GUILayout.Toggle(row.Checked,new GUIContent("",help),theme.MultiMeshToggle,GUILayout.Width(23));
                 if(check!=row.Checked){changed=row;add=check;}
-                GUI.enabled=before && visible;
-                GUILayout.Label(new GUIContent("Slot "+(info.Slot+1)+" · "+info.Material,help),theme.TargetLabel);
-                GUI.enabled=editable && row.Checked && row.Problem==null;
-                if(!visible)GUILayout.Label("Hidden",theme.TargetLabel,GUILayout.ExpandWidth(false));
-                else if(row.Checked && IsViewedMain(row.Renderer,info.Slot))
-                    GUILayout.Label("Shown in 2D",theme.ProjectEquipped,GUILayout.Width(85));
-                else if(GUILayout.Button(new GUIContent("View in 2D",row.Checked?"Show this checked slot’s Main texture in the 2D view.":"Check this material first to view its texture in 2D."),GUILayout.Width(81)))view=row;
                 GUI.enabled=before;
+                GUILayout.Label(new GUIContent((info.Slot+1).ToString(),"Material slot "+(info.Slot+1)+" of this mesh."),theme.ChecklistSlotChip,GUILayout.ExpandWidth(false));
+                bool shown=row.Checked && IsViewedIn2D(row.Renderer,info.Slot);
+                bool canView=editable && row.Checked && row.Problem==null && visible && !shown;
+                string nameTip=shown ? "Shown in the 2D view now." : !row.Checked ? "Check this material first to view it in 2D." :
+                    !visible ? "This mesh is hidden. Show it to view this slot in 2D." : row.Problem ?? "Click to show this slot's Main texture in the 2D view.";
+                var nameContent=new GUIContent(info.Material,nameTip);
+                GUIStyle nameStyle=shown?theme.ChecklistNameShown:theme.ChecklistName;
+                float nameWidth=Mathf.Min(nameStyle.CalcSize(nameContent).x,Mathf.Max(40f,nameRoom-(shown?30f:0f)));
+                GUI.enabled=before && (canView || shown);
+                if(GUILayout.Button(nameContent,nameStyle,GUILayout.Width(nameWidth)) && canView)view=row;
+                GUI.enabled=before;
+                if(shown)GUILayout.Label(new GUIContent("2D","Shown in the 2D view now."),theme.ChecklistBadge2D,GUILayout.ExpandWidth(false));
+                GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
                 RecordChecklistHover(GUILayoutUtility.GetLastRect(),row.Renderer,info.Slot);
             }
@@ -191,9 +213,50 @@ namespace ClothingFitPreview
             GUILayout.EndHorizontal();
             if(toggleGroup!=null && !foldedChecklistGroups.Remove(toggleGroup))foldedChecklistGroups.Add(toggleGroup);
             if(changed!=null)Attempt(delegate{SetChecklistRow(changed,add);});
+            else if(bulk!=null)Attempt(delegate{SetChecklistRows(bulk);});
             else if(view!=null)Attempt(delegate{ViewChecklistMain(view.Renderer,view.Info.Slot);});
             else if(all)Attempt(SelectAllChecklistRows);
             else if(clear)Attempt(ClearUncheckedChecklistRows);
+        }
+
+        // By Claude (0.50.118): how wide a material name may be before it is cut short.
+        private float ChecklistNameRoom(bool inline)
+        {
+            float width=inline ? workChooserWidth-60f : checklistBounds.width-ChecklistHandleWidth-16f;
+            return Mathf.Max(60f,width-23f-30f-28f);
+        }
+
+        // By Claude (0.50.118): the rows of one garment (meshOnly false) or one mesh, starting at first.
+        private static List<ChecklistRow> ChecklistRunRows(List<ChecklistRow> rows,int first,bool meshOnly)
+        {
+            var run=new List<ChecklistRow>();
+            var info=rows[first].Info;
+            for(int i=first;i<rows.Count && SameChecklistGroup(info,rows[i].Info);i++)
+            {
+                if(!rows[i].Renderer)continue;
+                if(meshOnly && rows[i].Renderer!=rows[first].Renderer)break;
+                run.Add(rows[i]);
+            }
+            return run;
+        }
+
+        // By Claude (0.50.118): ✓ when all slots are checked, – when some are, empty when none.
+        private bool ChecklistTriState(List<ChecklistRow> run,bool editable,bool before,UiTheme theme,string what)
+        {
+            int on=0,checkable=0;
+            foreach(var r in run)
+            {
+                if(r.Checked)on++;
+                else if(r.Problem==null && RendererVisibleWithoutEditingFocus(r.Renderer))checkable++;
+            }
+            bool all=run.Count>0 && on==run.Count, mixed=on>0 && !all;
+            GUI.enabled=editable && (on>0 || checkable>0);
+            string tip=checkable>0
+                ? "Check every material slot in this "+what+" that can be painted"+(on>0?" ("+on+" of "+run.Count+" are checked now)":"")+". Hidden slots and slots with a problem are left as they are."
+                : "Uncheck every material slot in this "+what+". They stay in the list, keep their paint, and can be checked again.";
+            bool value=GUILayout.Toggle(all,new GUIContent("",tip),mixed?theme.MultiMeshToggleMixed:theme.MultiMeshToggle,GUILayout.Width(23));
+            GUI.enabled=before;
+            return value!=all;
         }
 
         private static bool SameChecklistGroup(TextureProjectEntry a,TextureProjectEntry b)
@@ -212,9 +275,9 @@ namespace ClothingFitPreview
                 if(rows[i].Checked)included++;
             }
             string name=(info.IsAccessory?(info.ItemSlot+1)+" · ":"")+info.Garment;
-            string label=(folded?"▶  ":"▼  ")+name+"  ·  "+included+" of "+total+" checked";
+            string label=(folded?"▶  ":"▼  ")+name+"   "+included+"/"+total; // By Claude (0.50.118): shorter
             return GUILayout.Button(new GUIContent(label,theme.WardrobeIcon(OtherWorkCategory(info)),
-                "Click to show or hide this item’s material slots. Checked slots still receive paint when folded."),theme.SectionHeader);
+                name+": "+included+" of "+total+" material slots checked. Click to show or hide this item’s material slots. Checked slots still receive paint when folded."),theme.SectionHeader);
         }
 
         private void RecordChecklistHover(Rect rect,Renderer r,int materialSlot)
@@ -230,7 +293,7 @@ namespace ClothingFitPreview
                 haveInspectionScrollBounds && inspectionScrollBounds.Contains(pointer);
             bool hit=inside && checklistOpen && WantsChecklist && !projectHighlightUnavailable && !HasPendingConfirmation &&
                 Time.frameCount-checklistHoverFrame<=1 && WorkMeshVisible(r) && checklistHoverRect.Contains(pointer) &&
-                r.transform.IsChildOf(character.transform);
+                OwnsPaintTransform(r.transform);
             if(hit)materialSlot=checklistHoverSlot;
             return hit;
         }

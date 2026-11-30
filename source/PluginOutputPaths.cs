@@ -15,6 +15,7 @@ namespace ClothingFitPreview
 
         internal static void Initialize(ConfigFile config)
         {
+            ProjectBrowserOrder.Initialize(config);
             projects = config.Bind("Folders", "Projects", "", "Absolute folder for painting projects. Empty uses the installed game's default.");
             exports = config.Bind("Folders", "Exports", "", "Absolute folder for new PNG exports. Empty uses the default export layout.");
             brushes = config.Bind("Folders", "Brushes", "", "Absolute folder for the painting brush library. Empty uses the installed game's default.");

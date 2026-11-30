@@ -103,6 +103,15 @@ namespace ClothingFitPreview
                 !viewport.Contains(e.mousePosition)||!image.Contains(e.mousePosition)||tool==3||tool==PathTool||tool==NormalsTool||PickingSelectionColor)return; // By Claude (0.43.62): the Path tool works on the model only for now; 0.50.49 (audit #8): so does Normals (X), whose Ctrl+Z only undoes normals
             if(Busy||gesture||finishStroke)return;
             GUIUtility.keyboardControl=0;
+            if(MaskToolBlocked()){e.Use();return;} // By Claude (0.50.109)
+            if(UsingBrushBox){Attempt(delegate { BeginBrushBox(e,control,null,true); });e.Use();return;}
+            // By Claude (0.50.77): Clone in 2D view: Ctrl+click sets the source; a stroke needs one on this texture.
+            if(tool==CloneTool)
+            {
+                Vector2 uv=InspectionUv(e.mousePosition,image);
+                if(WantsCloneSource(e.control)){Attempt(delegate{SetCloneSourceOnCanvas(uv);});e.Use();return;}
+                if(!BeginCloneCanvasStroke(uv)){e.Use();return;}
+            }
             Attempt(delegate {
                 bool selecting=tool==2;
                 if (NeedsCanvasSurfaceCapture(selecting)) CaptureSurface();
@@ -113,7 +122,7 @@ namespace ClothingFitPreview
                 bool pixelBrush=selecting && selectionMethod==0;
                 float aspect=(float)document.Width/document.Height;
                 if(canvasPage==null||canvasPageAspect!=aspect){canvasPage=TexturePaintSurface.CanvasPage(aspect);canvasPageAspect=aspect;}
-                bool linked=!selecting && !PaintAcrossCheckedMeshes && PrepareCompanion();
+                bool linked=!selecting && !PaintAcrossCheckedMeshes && PrepareCompanion() && tool!=CloneTool;
                 bool faces=(selecting && !pixelBrush) || surface.Restrict;
                 if(faces && surface.MissingHairGlossUvs)throw new InvalidOperationException(MissingHairGlossUvsMessage);
                 canvasFootprint=faces ? primaryCanvasLayout.Get(surface,surface,aspect):null;
@@ -152,6 +161,13 @@ namespace ClothingFitPreview
         // this path offsets the brush when the window is scaled.
         private void ContinueCanvasStroke(Rect viewport,Rect image,Event e)
         {
+            if(brushBoxPress!=null)
+            {
+                Rect bounds=Rect.MinMaxRect(Mathf.Max(viewport.xMin,image.xMin),Mathf.Max(viewport.yMin,image.yMin),
+                    Mathf.Min(viewport.xMax,image.xMax),Mathf.Min(viewport.yMax,image.yMax));
+                ContinueBrushBox(e,bounds,image,true);
+                return;
+            }
             if(!enabled || !CanEditTarget || !active || AltKey.Held)
             {
                 EndCanvasStroke();
@@ -252,6 +268,7 @@ namespace ClothingFitPreview
         private void QueueCanvasLine(Rect image,Vector2 from,Vector2 to,bool initial)
         {
             canvasPointer=to;
+            NoteCloneCanvasPointer(InspectionUv(to,image)); // By Claude (0.50.77)
             float penFrom,penTo;PenSegment(initial,out penFrom,out penTo); // By Claude (0.43.22)
             float spacedRadius=radius*PenSpacingScale(penFrom,penTo);
             float length=Vector2.Distance(from,to);
@@ -281,8 +298,8 @@ namespace ClothingFitPreview
                 AppendImageMirrors(samples,sample);
                 prior=p;
             }
-            jobs.Enqueue(CanvasDabs(samples,canvasMesh,canvasCompanion,paintColor,ChannelBits,tool==4||tool==5?1:flow,opacity,
-                brushShape==null&&Mathf.Abs(brushAspect-1f)>.001f?0:softness,tool==1,tool==4,StrokeShape(),UsesOriginalBrushColors,tool==5?BlurRadius:0).GetEnumerator());
+            jobs.Enqueue(CloneJob(CanvasDabs(samples,canvasMesh,canvasCompanion,paintColor,ChannelBits,tool==4||tool==5?1:flow,opacity,
+                brushShape==null&&Mathf.Abs(brushAspect-1f)>.001f?0:softness,StrokeErases,tool==4,StrokeShape(),UsesOriginalBrushColors,tool==5?BlurRadius:0).GetEnumerator()));
         }
 
         private IEnumerable<int> CanvasDabs(List<PaintSample> samples,TexturePaintSurface main,TexturePaintSurface linked,
@@ -314,16 +331,17 @@ namespace ClothingFitPreview
             Rect visible = Rect.MinMaxRect(Mathf.Max(viewport.xMin,image.xMin),Mathf.Max(viewport.yMin,image.yMin),
                 Mathf.Min(viewport.xMax,image.xMax),Mathf.Min(viewport.yMax,image.yMax));
             if (visible.width <= 0 || visible.height <= 0) return;
-            if (canvasStroke && canvasSelection && canvasBox)
+            bool brushBox = brushBoxPress != null && brushBoxPress.OnCanvas;
+            if (brushBox || (canvasStroke && canvasSelection && canvasBox))
             {
-                Vector2 a = new Vector2(Mathf.Clamp(canvasStart.x,visible.xMin,visible.xMax),Mathf.Clamp(canvasStart.y,visible.yMin,visible.yMax));
-                Vector2 b = new Vector2(Mathf.Clamp(canvasPointer.x,visible.xMin,visible.xMax),Mathf.Clamp(canvasPointer.y,visible.yMin,visible.yMax));
+                Vector2 a = ClampBrushBoxPoint(visible,brushBox?brushBoxPress.Start:canvasStart);
+                Vector2 b = ClampBrushBoxPoint(visible,brushBox?brushBoxPress.End:canvasPointer);
                 GUI.BeginGroup(visible);
                 try { OutlineCanvasRect(a-visible.position,b-visible.position,selectedEdgeColor); }
                 finally { GUI.EndGroup(); }
             }
             // By Claude (0.50.49, audit #8): no brush ring in 2D for the Path and Normals tools, which don't paint here.
-            bool ring = visible.Contains(pointer) && tool!=3 && tool!=PathTool && tool!=NormalsTool && !PickingSelectionColor && !(tool==2 && SelectingFacesOrIslands);
+            bool ring = visible.Contains(pointer) && tool!=3 && tool!=PathTool && tool!=NormalsTool && !PickingSelectionColor && !(tool==2 && SelectingFacesOrIslands) && !UsingBrushBox;
             if (ring && tool!=2 && brushShapePreview) DrawCanvasStampGhost(visible,pointer);
             DrawCanvasOutline(visible,pointer,ring,canvasStroke && !canvasSelection && straight && !Spraying);
         }

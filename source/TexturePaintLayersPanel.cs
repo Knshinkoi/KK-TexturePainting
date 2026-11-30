@@ -14,6 +14,7 @@ namespace ClothingFitPreview
         private sealed class LayerSwatch { internal int Tiles; internal float At; internal bool Any; internal Color Color; }
         private readonly Dictionary<TexturePaintLayer, LayerSwatch> layerSwatches = new Dictionary<TexturePaintLayer, LayerSwatch>();
         private bool layerRenaming, layersTwoColumns = true;
+        private bool focusLayerRename;
         private float layersWidth;
 
         private void DrawPaintLayers(UiTheme theme)
@@ -28,12 +29,22 @@ namespace ClothingFitPreview
                 layersWidth = Mathf.Max(0, workChooserWidth - 96);
                 layersTwoColumns = layersWidth >= 430;
             }
-            if (PaintAcrossCheckedMeshes)
+            if (MultiMeshPainting)
+            {
                 GUILayout.Label("Layers shown for " + MultiPreviewName() + ". On the model, each texture uses its own active layer.", theme.MeshDetail);
-            GUILayout.Label(new GUIContent("Layer stack, top first", "The top layer covers the ones below it. Click a layer's name to work on it; the eye shows or hides it and the lock protects it."), theme.LayerCaption);
+                bool supported = LinkControlsAvailable;
+                bool enabledBefore = GUI.enabled;
+                GUI.enabled = enabledBefore && supported;
+                bool value = GUILayout.Toggle(supported && linkMultiLayers, new GUIContent("Link layer creation and deletion", supported
+                    ? "Check two or more targets to add linked layers. Delete removes linked layers on checked meshes. Meshes that share a texture also share its layer."
+                    : "This texture type is edited on the current texture only."));
+                if (supported) linkMultiLayers = value;
+                GUI.enabled = enabledBefore;
+            }
+            DrawLayerStackHeader(theme); // By Claude (0.50.114): arrows step through the checked meshes' layer stacks
             bool scroll = document.Layers.Count > 6;
             if (scroll) layerScroll = GUILayout.BeginScrollView(layerScroll, GUILayout.Height(236));
-            for (int i = document.Layers.Count - 1; i >= 0; i--) DrawLayerRow(i, theme);
+            for (int i = document.Layers.Count - 1; i >= 0; i--) if (!document.Layers[i].IsMask) DrawLayerRow(i, theme); // By Claude (0.50.109): masks show in their layer's row
             if (!document.UsesOriginalLayer) DrawProtectedBaseRow(theme);
             if (scroll) GUILayout.EndScrollView();
             DrawLayerToolbar(theme);
@@ -44,6 +55,8 @@ namespace ClothingFitPreview
             GUI.enabled = canCombine;
             DrawLayerGroups(theme, canCombine);
             GUI.enabled = canCombine;
+            DrawNormalBrushImport(theme, true);
+            GUI.enabled = canCombine;
             DrawLayerTint(theme, true);
             GUI.enabled = canCombine;
             DrawLayerBakeEffects(theme, true);
@@ -53,41 +66,117 @@ namespace ClothingFitPreview
             if (Event.current.rawType == EventType.MouseUp) document.CommitOpacity();
         }
 
-        private static bool IsBakedLayer(TexturePaintLayer layer)
-        {
-            return layer.Baked || Array.IndexOf(BakeLayerNames, layer.Name) >= 0;
-        }
+        private static readonly GUIContent ImportedLayerBadge = new GUIContent("imported", "Artwork from an imported image or saved layer file.");
+        private static readonly GUIContent BakedLayerBadge = new GUIContent("baked", "Artwork created with Bake effects.");
 
         private void DrawLayerRow(int i, UiTheme theme)
         {
             TexturePaintLayer layer = document.Layers[i];
-            bool active = i == document.ActiveLayer, hasPaint = document.LayerHasContent(i);
-            GUILayout.BeginHorizontal(layer.IsOriginal && !active ? theme.LayerRowBase : active ? theme.LayerRowActive : theme.LayerRow);
+            bool active = i == document.OwnerIndex(document.ActiveLayer), hasPaint = document.LayerHasContent(i); // By Claude (0.50.109): also while painting its mask
+            GUIStyle row = (i & 1) == 0 ? theme.LayerRow : theme.LayerRowAlternate;
+            row = active ? theme.LayerRowActive : layer.IsOriginal ? theme.LayerRowBase : row;
+            bool separateTags = layersWidth < 430f && (LinkLive(layer) || (layer.Imported && layer.Baked)); // By Claude (0.50.109): LinkLive
+            if (separateTags) { GUILayout.BeginVertical(row); GUILayout.BeginHorizontal(); }
+            else GUILayout.BeginHorizontal(row);
+            bool clippedRow = layer.ClipToBelow && document.CanClipAt(i); // By Claude (0.50.109): clipped layers are indented with a blue mark
+            if (clippedRow) GUILayout.Label(new GUIContent("↳", "Clipped to the layer below: it only shows where that layer has paint."), theme.LayerClipMark, GUILayout.Width(16));
             if (GUILayout.Button(new GUIContent(layer.Visible ? theme.IconEye : theme.IconEyeOff, layer.Visible ? "Hide this layer without deleting its paint." : "Show this layer again."), theme.LayerIconButton))
             { int index = i; bool show = !layer.Visible; Attempt(delegate { document.SetLayerVisible(index, show); }); }
             DrawLayerSwatch(layer, hasPaint, theme);
+            if (active && document.MaskOf(i) != null && Event.current.type == EventType.Repaint && !document.ActiveIsMask)
+            { Rect thumb = GUILayoutUtility.GetLastRect(); Color c = GUI.color; GUI.color = Color.white; GUI.DrawTexture(new Rect(thumb.x - 1, thumb.y + 1, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.DrawTexture(new Rect(thumb.x - 1, thumb.yMax + 2, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.color = c; }
+            DrawMaskThumb(i, theme);
             string origin = layer.IsOriginal ? "An editable copy of the texture at the bottom of the stack. Unlock it to paint, tint, smear or erase. Erasing restores the untouched texture. Lowering opacity fades your edits back to it. Unlock and delete this layer to return to the untouched texture. " :
-                IsBakedLayer(layer) ? "Made by Bake effects from the garment's shape. Paint, erase or lower its opacity like any layer. " :
-                layer.Imported ? "Loaded from a saved texture-edits file; it may also include changes made since loading. " : "Created during this game session. ";
+                (layer.Imported ? ImportedLayerBadge.tooltip + " " : "") + (layer.Baked ? BakedLayerBadge.tooltip + " " : "");
             string state = hasPaint ? "This layer contains paint or changed channel values. Hiding it or setting opacity to zero does not empty it. Click to work on it."
-                : "This layer has no painted pixels, including its paired overtex1 layer if present. You can delete it without losing paint.";
-            GUIStyle nameStyle = active ? theme.LayerNameActive : layer.Visible && (hasPaint || layer.IsOriginal) ? theme.LayerName : theme.LayerNameMuted;
+                : "No painted pixels on this texture or its paired overtex1 layer.";
+            GUIStyle nameStyle = active ? theme.LayerNameActive : layer.Visible ? theme.LayerName : theme.LayerNameMuted;
+            if (IsClippingBase(i)) origin += "Clipping base: the layers clipped above it only show where it has paint. ";
             if (GUILayout.Button(new GUIContent(layer.Name, origin + state), nameStyle, GUILayout.ExpandWidth(true), GUILayout.MinWidth(60)))
             {
                 document.EndStroke(); document.ActiveLayer = i; if (document.Companion != null) document.Companion.ActiveLayer = i;
                 rename = layer.Name; layerRenaming = false;
             }
-            if (layer.IsOriginal) GUILayout.Label(new GUIContent(hasPaint ? "base · edited" : "base", "The texture itself at the bottom of the stack."), theme.LayerTagBase);
-            else if (IsBakedLayer(layer)) GUILayout.Label(new GUIContent("baked", "Made by Bake effects."), theme.LayerTagBaked);
-            else if (layer.Imported) GUILayout.Label(new GUIContent("imported", "Loaded from a saved texture-edits file."), theme.LayerTagImported);
-            if (!hasPaint && !layer.IsOriginal) GUILayout.Label(new GUIContent("empty", "No paint on this layer yet."), theme.LayerMuted);
-            if (layer.Blend != 0) GUILayout.Label(new GUIContent(TexturePaintDocument.BlendNames[Mathf.Clamp(layer.Blend, 0, 7)].ToLowerInvariant(), "This layer's blend mode (see Blend in the active layer card)."), theme.LayerMuted); // By Claude (0.43.95)
+            if (!separateTags) DrawLayerTags(layer, hasPaint, theme);
+            if (IsClippingBase(i)) GUILayout.Label(new GUIContent("clipping base", "The layers clipped above this one only show where it has paint."), theme.LayerTagBase, GUILayout.ExpandWidth(false)); // By Claude (0.50.109)
             GUILayout.Label(new GUIContent(Mathf.RoundToInt(layer.Opacity * 100) + "%", "This layer's opacity. Change it with Opacity in the active layer card below."),
                 active ? theme.LayerPercentActive : theme.LayerPercent, GUILayout.Width(40));
+            // By Claude (0.50.77): Lock transparency, beside Lock.
+            if (GUILayout.Button(new GUIContent(layer.LockTransparency ? theme.IconShapeLock : theme.IconShapeOpen, layer.LockTransparency
+                ? "Transparency locked: painting only recolors pixels that already have paint on this layer; empty areas stay empty and the eraser does nothing. Click to unlock it."
+                : "Lock this layer's transparency: painting, smearing, blurring and filling then only recolor what is already painted here, never outside it."), theme.LayerIconButton))
+            { int index = i; bool lockShape = !layer.LockTransparency; Attempt(delegate { document.SetLayerLockTransparencyAt(index, lockShape); }); }
             if (GUILayout.Button(new GUIContent(layer.Locked ? theme.IconLock : theme.IconLockOpen,
                 layer.Locked ? "Locked: it cannot be painted, erased or deleted. Click to unlock it." : "Lock this layer so painting, erasing and Delete cannot change it."), theme.LayerIconButton))
             { int index = i; bool lockIt = !layer.Locked; Attempt(delegate { document.SetLayerLockedAt(index, lockIt); }); }
             GUILayout.EndHorizontal();
+            if (separateTags)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Space(24);
+                DrawLayerTags(layer, hasPaint, theme);
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+                GUILayout.EndVertical();
+            }
+        }
+
+        private void DrawLayerTags(TexturePaintLayer layer, bool hasPaint, UiTheme theme)
+        {
+            DrawLinkedLayerBadge(layer, theme);
+            if (layer.IsOriginal) GUILayout.Label(new GUIContent(hasPaint ? "base · edited" : "base", "The texture itself at the bottom of the stack."), theme.LayerTagBase);
+            else DrawLayerOriginBadges(layer, theme);
+            if (!hasPaint && !layer.IsOriginal) GUILayout.Label(new GUIContent("empty", "No paint on this layer yet."), theme.LayerMuted);
+            if (layer.Blend != 0) GUILayout.Label(new GUIContent(TexturePaintDocument.BlendNames[Mathf.Clamp(layer.Blend, 0, 7)].ToLowerInvariant(), "This layer's blend mode (see Blend in the active layer card)."), theme.LayerMuted);
+        }
+
+        private static void DrawLayerOriginBadges(TexturePaintLayer layer, UiTheme theme)
+        {
+            if (layer.Imported) GUILayout.Label(ImportedLayerBadge, theme.LayerTagImported, GUILayout.ExpandWidth(false));
+            if (layer.Baked) GUILayout.Label(BakedLayerBadge, theme.LayerTagBaked, GUILayout.ExpandWidth(false));
+        }
+
+        private void DrawLinkedLayerBadge(TexturePaintLayer layer, UiTheme theme)
+        {
+            if (!LinkLive(layer)) return; // By Claude (0.50.109): no label once every other layer of the group is gone
+            string label = "Linked #" + layer.LinkGroupNumber;
+            GUILayout.Label(label, theme.LayerTagLinked, GUILayout.ExpandWidth(false));
+            if (Event.current.type != EventType.Repaint || !UiExplanations.Enabled) return;
+            Rect rect = GUILayout.GetLastRect();
+            if (!rect.Contains(Event.current.mousePosition)) return;
+            var members = LinkedLayerMembers(layer.LinkGroupId);
+            string tip = label + " · " + PropertyLabel(document.Property);
+            if (members.Count > 0) tip += "\n" + LinkedMemberNames(members);
+            // Native tooltips respect the current window and scroll clip, including the compact toolbar popup.
+            GUI.Label(rect, new GUIContent(string.Empty, tip), GUIStyle.none);
+        }
+
+        private static string LinkedMemberNames(List<TextureProjectEntry> entries, List<TextureProjectEntry> allMembers = null)
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in allMembers ?? entries)
+            {
+                string name = entry.Garment ?? string.Empty;
+                int count;
+                counts.TryGetValue(name, out count);
+                counts[name] = count + 1;
+            }
+            var names = new List<string>();
+            foreach (var entry in entries)
+            {
+                string name = entry.Garment ?? string.Empty;
+                int count;
+                if (name.Length == 0 || (counts.TryGetValue(name, out count) && count > 1))
+                {
+                    string slot = entry.Mesh + " · Slot " + (entry.Slot + 1);
+                    if (!string.IsNullOrEmpty(entry.Material)) slot += " · " + entry.Material;
+                    if (entry.IsAccessory) slot += " · Accessory " + (entry.ItemSlot + 1);
+                    name = name.Length > 0 ? name + " (" + slot + ")" : slot;
+                }
+                if (!names.Contains(name)) names.Add(name);
+            }
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return string.Join(", ", names.ToArray());
         }
 
         private void DrawProtectedBaseRow(UiTheme theme)
@@ -97,7 +186,7 @@ namespace ClothingFitPreview
             theme.LayerRowBase.Draw(row, false, false, false, false);
             DrawDashedFrame(row, new Color(.27f, .33f, .42f, 1));
             GUI.DrawTexture(new Rect(row.x + 10, row.y + 7, 16, 16), theme.IconBase);
-            GUI.Label(new Rect(row.x + 34, row.y + 5, row.width - 40, 20), new GUIContent("Original texture   ·   protected base"), theme.LayerNameMuted);
+            ScaledWindowControls.Label(new Rect(row.x + 34, row.y + 5, row.width - 40, 20), new GUIContent("Base texture   ·   protected"), theme.LayerNameMuted);
         }
 
         private static void DrawDashedFrame(Rect r, Color color)
@@ -165,8 +254,8 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             int activeIndex = document.ActiveLayer;
             bool originalActive = document.Active.IsOriginal;
-            if (GUILayout.Button(new GUIContent(" Add", theme.IconAdd, "Add a new empty layer on top of the stack."), theme.LayerTool))
-                Attempt(delegate { document.AddLayer(); rename = document.Active.Name; layerRenaming = false; });
+            if (GUILayout.Button(new GUIContent(" Add", theme.IconAdd, AddLayerControlHint), theme.LayerTool))
+                Attempt(AddLayerFromControls);
             // By Claude (0.50.67): Copy puts an exact copy of the selected layer directly above it.
             // By Claude (0.50.68): with a selection it is "Copy selection" and copies only what is inside it.
             bool fullStack = document.Layers.Count >= TexturePaintDocument.MaxLayers;
@@ -174,34 +263,51 @@ namespace ClothingFitPreview
             GUI.enabled = before && !fullStack && !document.InStroke;
             if (GUILayout.Button(new GUIContent(copySelection ? " Copy selection" : " Copy", theme.IconCopy, fullStack ? "This texture already has 16 layers. Delete or combine layers to make a copy." :
                 copySelection ? "Copy only what is inside the current selection (selected faces, Brush selection or Select by color) from the selected layer to a new layer directly above it, with the same opacity, blend mode and adjustments. The layer itself is unchanged. Clear the selection to copy the whole layer. Undo removes the copy." :
-                originalActive ? "Make an ordinary, unlocked copy of the Original texture layer directly above it. The Original layer stays as it is. Make a selection first to copy only part of it. Undo removes the copy." :
+                originalActive ? "Make an ordinary, unlocked copy of the Base texture layer directly above it. The Base texture layer stays as it is. Make a selection first to copy only part of it. Undo removes the copy." :
                 "Make an exact copy of the selected layer directly above it, with the same opacity, blend mode and adjustments. Painting on one never changes the other. Make a selection first to copy only part of it. Undo removes the copy."), theme.LayerTool))
                 Attempt(delegate { CopyLayerOrSelection(); rename = document.Active.Name; layerRenaming = false; });
             // The Original texture layer always stays at the bottom.
             GUI.enabled = before && !originalActive && activeIndex < document.Layers.Count - 1;
-            if (GUILayout.Button(new GUIContent(" Up", theme.IconUp, originalActive ? "The Original texture layer always stays at the bottom." : "Move the selected layer up one place."), theme.LayerTool))
+            if (GUILayout.Button(new GUIContent(" Up", theme.IconUp, originalActive ? "The Base texture layer always stays at the bottom." : "Move the selected layer up one place."), theme.LayerTool))
                 Attempt(delegate { document.MoveLayer(1); });
             GUI.enabled = before && !originalActive && activeIndex > 0 && !document.Layers[activeIndex - 1].IsOriginal;
-            if (GUILayout.Button(new GUIContent(" Down", theme.IconDown, originalActive ? "The Original texture layer always stays at the bottom." :
-                activeIndex > 0 && document.Layers[activeIndex - 1].IsOriginal ? "Layers cannot go below the Original texture layer." : "Move the selected layer down one place."), theme.LayerTool))
+            if (GUILayout.Button(new GUIContent(" Down", theme.IconDown, originalActive ? "The Base texture layer always stays at the bottom." :
+                activeIndex > 0 && document.Layers[activeIndex - 1].IsOriginal ? "Layers cannot go below the Base texture layer." : "Move the selected layer down one place."), theme.LayerTool))
                 Attempt(delegate { document.MoveLayer(-1); });
             GUI.enabled = before && !originalActive;
-            if (GUILayout.Button(new GUIContent(" Rename", theme.IconRename, originalActive ? "The Original texture layer keeps its name." : "Give the selected layer a new name (in the active layer card below)."), theme.LayerTool))
-            { rename = document.Active.Name; layerRenaming = true; }
+            GUI.enabled = GUI.enabled && !document.ActiveIsMask; // By Claude (0.50.109): set Paint on back to Layer to rename
+            if (GUILayout.Button(new GUIContent(" Rename", theme.IconRename, originalActive ? "The Base texture layer keeps its name." : document.ActiveIsMask ? "Set Paint on back to Layer to rename the layer." : "Give the selected layer a new name (in the active layer card below)."), theme.LayerTool))
+            { rename = document.Active.Name; layerRenaming = true; focusLayerRename = true; }
             GUI.enabled = before && !document.Active.Locked;
-            if (GUILayout.Button(new GUIContent(" Delete", theme.IconDelete, document.Active.Locked ? "This layer is locked. Unlock it to delete it." : "Remove the selected layer. Undo can restore it."),
+            string deleteHint = document.Active.Locked ? "This layer is locked. Unlock it to delete it." :
+                LinkControlsAvailable && linkMultiLayers && LinkLive(document.Active)
+                ? "Delete the checked members of Linked #" + document.Active.LinkGroupNumber + ". Undo restores them together."
+                : "Remove the selected layer. Undo can restore it.";
+            if (GUILayout.Button(new GUIContent(" Delete", theme.IconDelete, deleteHint),
                 document.Active.Locked ? theme.LayerTool : theme.LayerToolDanger))
-                Attempt(delegate { document.DeleteLayer(); rename = document.Active.Name; layerRenaming = false; });
+                Attempt(DeleteLayerFromControls);
             GUI.enabled = before;
             GUILayout.EndHorizontal();
+        }
+
+        private bool LinkControlsAvailable { get { return MultiMeshPainting && ProjectOpen && mode == multiMode && MultiModeSupported(mode); } }
+
+        private string AddLayerControlHint
+        {
+            get { return LinkControlsAvailable && linkMultiLayers ? "Add an empty layer to each checked texture of this type. With two or more targets checked, the new layers share a link number." : "Add a new empty layer on top of the stack."; }
         }
 
         // Only one of the Tint / Bake effects / Send panels is open at a time.
         private void OpenLayerPanel(int which)
         {
+            bool wasBaking = bakeOpen;
             layerTintOpen = which == 1;
             bakeOpen = which == 2;
-            if (!bakeOpen) glossPickTarget = null;
+            if (bakeEffect == BakeReliefTile && wasBaking != bakeOpen)
+            {
+                if (bakeOpen) BeginReliefEffect(); else EndReliefEffect();
+            }
+            if (!bakeOpen) { glossPickTarget = null; CancelOmbrePick(); }
             bool transfer = which == 3;
             if (transfer != layerTransferOpen)
             {
@@ -231,11 +337,12 @@ namespace ClothingFitPreview
             }
         }
 
+        private bool scrollToPathSettings;
         private static readonly string[] LayerGroupNames = { "New layer from", "Change this layer", "Effects from the mesh", "Whole stack" };
         private static readonly string[] LayerGroupHints = {
-            "Start a new layer from the texture itself or from an image file.",
-            "Move, resize, rotate or recolor the selected layer.",
-            "Work out shading, highlights or stitching from the garment's shape and add it as a new layer.",
+            "Start a new layer from the base texture, an image file, or selected artwork on the active layer.",
+            "Transform or recolor the selected layer, or repeat its artwork along a path.",
+            "Bake shading, relief, grain and other effects into a new layer.",
             "Actions on all the layers together." };
 
         private void DrawLayerGroup(int g, UiTheme theme, bool canCombine)
@@ -244,33 +351,43 @@ namespace ClothingFitPreview
             if (g == 0)
             {
                 GUI.enabled = canCombine && document.CanAddOriginalLayer;
-                if (GUILayout.Button(new GUIContent(" Original texture", theme.IconOriginal, document.UsesOriginalLayer
-                        ? "This texture already has an Original texture layer at the bottom of the list."
-                        : "Add an editable copy of the image as a locked bottom layer named Original texture. Unlock it to paint, tint, smear or erase. The underlying source image stays intact."), theme.LayerGroupButton))
+                if (GUILayout.Button(new GUIContent(" Base texture", theme.IconOriginal, document.UsesOriginalLayer
+                        ? "This texture already has a Base texture layer at the bottom of the list."
+                        : "Add an editable copy of the image as a locked bottom layer named Base texture. Unlock it to paint, tint, smear or erase. The underlying source image stays intact."), theme.LayerGroupButton))
                     Attempt(delegate { document.AddOriginalLayer(); rename = document.Active.Name; layerRenaming = false; });
                 GUI.enabled = canCombine && CanImportImage && document.Layers.Count < TexturePaintDocument.MaxLayers;
                 if (GUILayout.Button(new GUIContent(placement != null ? " Placing an image…" : " Image file…", theme.IconImport,
                         placement != null ? "Finish placing the current image first: Place or Cancel above the 2D view." : ImportImageHint), theme.LayerGroupButton))
                     placementRequest = RequestImport;
+                bool selectedArea=HasViewedEffectSelection();
+                GUI.enabled = canCombine && selectedArea && !document.InStroke && placement == null && document.Layers.Count < TexturePaintDocument.MaxLayers;
+                if (GUILayout.Button(new GUIContent(" Selection on layer", theme.IconCopy,
+                        selectedArea ? "Copy the selected artwork from the active layer to a new layer above it." : "Select an area of this texture first."), theme.LayerGroupButton))
+                    Attempt(delegate { CopySelectedLayerArea(true); rename = document.Active.Name; layerRenaming = false; });
             }
             else if (g == 1)
             {
+                if (document.ActiveIsMask) canCombine = false; // By Claude (0.50.109): these change the layer, not its mask
                 GUI.enabled = canCombine && CanTransformLayer;
                 if (GUILayout.Button(new GUIContent(TransformingLayer ? " Transforming…" : " Transform…", theme.IconTransform,
                         TransformingLayer ? "Finish the current transform first: Apply or Cancel above the 2D view." : TransformLayerHint), theme.LayerGroupButton))
                     placementRequest = RequestTransform;
+                GUI.enabled = canCombine && CanUseLayerPathStamp;
+                if (GUILayout.Button(new GUIContent(" Repeat along path…", theme.IconPathRepeat,
+                        "Repeat this layer's artwork along a path on the model. Adjust the spacing and choose whether the copies turn with the path."), theme.LayerGroupButton))
+                    Attempt(delegate { UseLayerPathStamp(); scrollToPathSettings = true; });
                 GUI.enabled = canCombine;
                 DrawLayerTint(theme, false);
             }
             else if (g == 2)
             {
                 DrawLayerBakeEffects(theme, false);
-                GUILayout.Label("Shading, light, dirt, stitches, ombre and more", theme.LayerCaption); // By Claude (0.43.92)
+                GUILayout.Label("Shading, light, relief, noise and more", theme.LayerCaption);
             }
             else
             {
                 GUI.enabled = canCombine && document.VisibleLayerCount > 1;
-                if (GUILayout.Button(new GUIContent(" Combine visible", theme.IconCombine, "Combine every visible layer into one, preserving the current appearance. Hidden layers stay separate and the original texture stays protected. This includes visible locked layers. Undo restores the separate layers."), theme.LayerGroupButton))
+                if (GUILayout.Button(new GUIContent(" Combine visible", theme.IconCombine, "Combine every visible layer into one, preserving the current appearance. Hidden layers stay separate and the base texture stays protected. This includes visible locked layers. Undo restores the separate layers."), theme.LayerGroupButton))
                     Attempt(delegate { document.CombineVisibleLayers(); rename = document.Active.Name; layerRenaming = false; });
                 GUI.enabled = canCombine;
                 DrawLayerTransfer(theme, false);
@@ -279,13 +396,24 @@ namespace ClothingFitPreview
 
         private void DrawActiveLayerCard(UiTheme theme, bool canCombine)
         {
-            TexturePaintLayer layer = document.Active;
+            TexturePaintLayer layer = document.Layers[document.OwnerIndex(document.ActiveLayer)]; // By Claude (0.50.109): on a mask, its layer
             GUILayout.BeginVertical(theme.LayerActiveCard);
             GUILayout.BeginHorizontal();
-            DrawLayerSwatch(layer, document.LayerHasContent(document.ActiveLayer), theme);
+            DrawLayerSwatch(layer, document.LayerHasContent(document.OwnerIndex(document.ActiveLayer)), theme); // By Claude (0.50.110): the layer's colour, also while painting its mask
             if (layerRenaming && !layer.IsOriginal)
             {
-                rename = GUILayout.TextField(rename ?? "", GUILayout.ExpandWidth(true));
+                const string field = "KKTP.LayerRename";
+                GUI.SetNextControlName(field);
+                rename = GUILayout.TextField(rename ?? "", theme.LayerRenameField, GUILayout.ExpandWidth(true));
+                if (focusLayerRename && Event.current.type == EventType.Repaint)
+                {
+                    GUI.FocusControl(field);
+                    if (GUI.GetNameOfFocusedControl() == field)
+                    {
+                        ((TextEditor)GUIUtility.GetStateObject(typeof(TextEditor), GUIUtility.keyboardControl)).SelectAll();
+                        focusLayerRename = false;
+                    }
+                }
                 if (GUILayout.Button(new GUIContent("Save name", "Use this name for the selected layer. Undo restores the old name."), GUILayout.ExpandWidth(false)))
                 { string name = rename; Attempt(delegate { document.RenameLayer(name); }); layerRenaming = false; }
                 if (GUILayout.Button(new GUIContent("Cancel", "Keep the current name."), GUILayout.ExpandWidth(false))) { rename = layer.Name; layerRenaming = false; }
@@ -298,16 +426,21 @@ namespace ClothingFitPreview
                 GUILayout.FlexibleSpace();
                 bool saturationAllowed = mode == 0 && !mainTransparency || mode == OverlayMode;
                 bool adjustAllowed = !IsNormalTarget && !(mode == 0 && mainTransparency);
-                GUI.enabled = canCombine && (adjustAllowed && layer.HasAdjustments || saturationAllowed && layer.Saturation != 1);
-                if (GUILayout.Button(new GUIContent(" Reset", theme.IconReset, "Put this layer's saturation back to 100%, brightness to 0% and contrast to 100% (opacity stays). Undo restores them."), theme.LayerTool))
+                // By Claude (0.50.109): Lock transparency moved to the switch row below, beside Mask and Clip to layer below.
+                GUI.enabled = canCombine && !document.ActiveIsMask && (adjustAllowed && layer.HasAdjustments || saturationAllowed && (layer.Saturation != 1 || layer.Hue != 0));
+                if (GUILayout.Button(new GUIContent(" Reset", theme.IconReset, "Put this layer's hue back to 0°, saturation to 100%, brightness to 0% and contrast to 100% (opacity stays). Undo restores them."), theme.LayerTool))
                 {
-                    if (saturationAllowed) document.SetLayerSaturation(1);
+                    if (saturationAllowed) { document.SetLayerSaturation(1); document.SetLayerHue(0); }
                     if (adjustAllowed) { document.SetLayerBrightness(0); document.SetLayerContrast(1); }
                     document.CommitOpacity();
                 }
                 GUI.enabled = canCombine;
             }
             GUILayout.EndHorizontal();
+            DrawLayerSwitches(theme, layer, canCombine); // By Claude (0.50.109)
+            GUI.enabled = canCombine;
+            // While painting a mask the sliders belong to its layer: they wait until Paint on is set back to Layer.
+            if (document.ActiveIsMask) { canCombine = false; GUI.enabled = false; }
             GUILayout.Space(4);
             bool saturationOk = mode == 0 && !mainTransparency || mode == OverlayMode;
             bool adjustOk = !IsNormalTarget && !(mode == 0 && mainTransparency);
@@ -351,6 +484,8 @@ namespace ClothingFitPreview
                 }
                 if (layersTwoColumns) GUILayout.EndHorizontal();
             }
+            DrawLayerHue(theme, layer, canCombine && saturationOk, saturationOk); // By Claude (0.50.77)
+            GUI.enabled = canCombine;
             DrawLayerBlend(theme, canCombine); // By Claude (0.43.95)
             GUILayout.EndVertical();
         }
@@ -383,6 +518,19 @@ namespace ClothingFitPreview
                 if (picked >= 0 && picked != current) { int mode = row * 4 + picked; Attempt(delegate { document.SetLayerBlend(mode); }); }
             }
             GUI.enabled = before;
+        }
+
+        // By Claude (0.50.77): Hue shifts every color of the layer around the color wheel (live, saved, one Undo per drag).
+        private void DrawLayerHue(UiTheme theme, TexturePaintLayer layer, bool allowed, bool colorTarget)
+        {
+            GUI.enabled = allowed;
+            int degrees = Mathf.RoundToInt(layer.Hue);
+            string tip = colorTarget
+                ? "Turn all of this layer's colors around the color wheel: red becomes orange, yellow, green and so on, while light and dark stay. 0° is unchanged; -180° and +180° are the opposite colors. Gray, black and white do not change. Saved with your layers; Undo restores the previous setting."
+                : "Hue changes colors and is unavailable for masks, transparency and normal maps.";
+            GUILayout.Label(new GUIContent("Hue: " + (degrees > 0 ? "+" : "") + degrees + "°", tip), theme.LayerSliderLabel);
+            float value = GUILayout.HorizontalSlider(layer.Hue, -180f, 180f);
+            if (allowed && Mathf.Abs(value - layer.Hue) > .001f) document.SetLayerHue(Mathf.Round(value));
         }
 
         private float LayerCardSlider(UiTheme theme, string label, string setting, float value, float minimum, float maximum, string explanation)

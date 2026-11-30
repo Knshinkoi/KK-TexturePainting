@@ -64,26 +64,32 @@ namespace ClothingFitPreview
             workHover=nestedWorkHover;
         }
 
+        // By Claude (0.50.150): true when the last CollectWorkHover found a whole item (garment tile, Body,
+        // Hair or Accessories row), which keeps the green light; a mesh or material row has its own color.
+        internal bool WorkHoverWholeItem { get; private set; }
+
         internal void CollectWorkHover(Vector2 mouse,List<Renderer> result,out int slotIndex)
         {
             slotIndex=-1;
+            WorkHoverWholeItem=false;
             if(!active || !InProjectWork || projectHighlightUnavailable || HasPendingConfirmation ||
-                Time.frameCount-workHoverFrame>1 || !character || !haveInspectionScrollBounds ||
+                Time.frameCount-workHoverFrame>1 || !PaintRoot || !haveInspectionScrollBounds ||
                 !inspectionScrollBounds.Contains(mouse) || !workHover.Bounds.Contains(mouse))return;
             if(workHover.Item!=null)
             {
+                WorkHoverWholeItem=true;
                 Renderer previous=null;
                 foreach(var part in workHover.Item.Targets)
                 {
                     var r=part.Renderer;
-                    if(r!=previous && WorkMeshVisible(r) && r.transform.IsChildOf(character.transform))result.Add(r);
+                    if(r!=previous && WorkMeshVisible(r) && OwnsPaintTransform(r.transform))result.Add(r);
                     previous=r;
                 }
             }
             else
             {
                 var r=workHover.Renderer;
-                if(WorkMeshVisible(r) && r.transform.IsChildOf(character.transform)){slotIndex=workHover.Slot;result.Add(r);}
+                if(WorkMeshVisible(r) && OwnsPaintTransform(r.transform)){slotIndex=workHover.Slot;result.Add(r);}
             }
         }
     }

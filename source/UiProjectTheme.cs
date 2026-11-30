@@ -6,7 +6,9 @@ namespace ClothingFitPreview
     {
         internal GUIStyle ProjectCard, ProjectRow, ProjectSelectedRow, ProjectAction, ProjectTitle;
         internal GUIStyle ProjectEquipped, ProjectAttention;
-        internal Texture2D ProjectFolderIcon, ProjectGarmentIcon, ProjectAccessoryIcon, ProjectCharacterIcon;
+        internal Texture2D ProjectFolderIcon, ProjectGarmentIcon, ProjectAccessoryIcon, ProjectCharacterIcon, ProjectItemIcon;
+        internal GUIStyle CloneSourceBox, CloneSourceTitle, CloneSourceButton;
+        internal GUIStyle ProjectLibraryHint; // By Claude (0.50.151)
 
         internal void PrepareProjectStyles()
         {
@@ -21,6 +23,14 @@ namespace ClothingFitPreview
             ProjectFolderIcon = ProjectIcon(new[]{2,5, 8,5, 10,8, 21,8, 21,19, 2,19, 2,5});
             ProjectGarmentIcon = ProjectIcon(new[]{8,3, 11,6, 13,6, 16,3, 22,7, 19,12, 17,11, 17,21, 7,21, 7,11, 5,12, 2,7, 8,3});
             ProjectAccessoryIcon = ProjectIcon(new[]{2,9, 7,4, 17,4, 22,9, 12,21, 2,9, 22,9});
+            ProjectItemIcon = ProjectIcon(new[]{3,7,12,2,21,7,21,17,12,22,3,17,3,7,12,12,21,7,-1,-1,12,12,12,22});
+            CloneSourceBox = ProjectStyle(Skin.box, Rgb(18,36,55), Rgb(49,88,124), Rgb(49,88,124), text);
+            CloneSourceBox.padding = new RectOffset(9,9,5,5);
+            CloneSourceTitle = ProjectBadge(Rgb(145,206,255));
+            CloneSourceButton = ProjectStyle(Skin.button, Rgb(35,74,108), Rgb(79,139,185), Rgb(143,206,250), text);
+            CloneSourceButton.alignment = TextAnchor.MiddleCenter;
+            CloneSourceButton.wordWrap = false;
+            CloneSourceButton.fixedWidth = Mathf.Ceil(CloneSourceButton.CalcSize(new GUIContent("Pick a new source…")).x);
             ProjectCharacterIcon = ProjectIcon(new[]{8,4,12,2,16,4,17,9,15,12,12,13,9,12,7,9,8,4, -1,-1, 2,21,3,17,7,15,12,17,17,15,21,17,22,21});
             ProjectAction = ProjectStyle(Skin.button, Rgb(84, 54, 21), Rgb(210, 143, 55), Rgb(255, 192, 88), Rgb(255, 225, 175));
             ProjectAction.alignment = TextAnchor.MiddleCenter;
@@ -55,6 +65,14 @@ namespace ClothingFitPreview
             ProjectSmall.fontSize = Mathf.Max(11, Skin.label.fontSize - 1);
             ProjectSmall.normal.textColor = Rgb(141, 155, 180);
             ProjectSmall.wordWrap = true;
+            // By Claude (0.50.151): the folder hint in an outlined box.
+            // By Claude (0.50.153): plain card background and outline, no green (user request).
+            ProjectLibraryHint = ProjectStyle(Skin.box, surface, line, line, Rgb(190, 201, 218));
+            ProjectLibraryHint.fontSize = ProjectSmall.fontSize;
+            ProjectLibraryHint.wordWrap = true;
+            ProjectLibraryHint.alignment = TextAnchor.MiddleLeft;
+            ProjectLibraryHint.padding = new RectOffset(8, 8, 5, 5);
+            ProjectLibraryHint.margin = new RectOffset(4, 4, 2, 4);
             ProjectStrong = new GUIStyle(Skin.label);
             ProjectStrong.fontStyle = FontStyle.Bold;
             ProjectStrong.wordWrap = false; ProjectStrong.clipping = TextClipping.Clip;

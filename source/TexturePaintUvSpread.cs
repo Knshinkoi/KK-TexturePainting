@@ -27,9 +27,10 @@ namespace ClothingFitPreview
             {
                 bool ready=uvPickIsland && uvIsland>=0 && uvMouseId==0;
                 GUI.enabled=enabledBefore && ready;
-                if(GUILayout.Button(new GUIContent("Spread collapsed UVs",ready?
+                theme.PrepareCardStyles(); // By Claude (0.50.142): card button with an icon
+                if(GUILayout.Button(new GUIContent("Spread collapsed UVs",theme.CardSpreadIcon,ready?
                     "Drag a box in 2D view to lay this island out from its 3D shape. Inspect the proposal, then apply or cancel.":
-                    "Choose Islands and click a vertex of the island you want to spread.")))
+                    "Choose Islands and click a vertex of the island you want to spread."),theme.CardButton))
                 {uvSpreadIsland=uvIsland;uvOverlayDirty=true;}
                 GUI.enabled=enabledBefore;
                 return;

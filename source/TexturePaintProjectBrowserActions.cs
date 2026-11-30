@@ -12,11 +12,12 @@ namespace ClothingFitPreview
         private readonly HashSet<string> inventoryRemoval = new HashSet<string>(StringComparer.Ordinal);
         private bool projectFoldersExpanded;
         private TextureProject renameProject;
+        private Guid? renameFolder; // By Claude (0.50.97): folder being renamed
         private string renameName = "";
 
         private void DrawProjectFolders(UiTheme theme)
         {
-            if (GUILayout.Button(new GUIContent((projectFoldersExpanded ? "▼  " : "▶  ") + "Folders",
+            if (GUILayout.Button(new GUIContent((projectFoldersExpanded ? "▼  " : "▶  ") + "Storage locations",
                 "Choose where to find saved projects and brushes, and where to put new PNG exports."), theme.WrappedButton))
                 projectFoldersExpanded = !projectFoldersExpanded;
             if (!projectFoldersExpanded) return;
@@ -75,6 +76,7 @@ namespace ClothingFitPreview
             PluginOutputPaths.Set(kind, path);
             if (kind == PluginOutputPaths.Folder.Projects)
             {
+                ResetLibraryMenus(); selectedLibraryFolders.Clear(); libraryFolder=Guid.Empty; library=null;
                 inspected = pendingInspect = null;
                 pendingInspectSet = false;
                 selectedProjectFolders.Clear();
@@ -87,7 +89,7 @@ namespace ClothingFitPreview
 
         private void SelectProjectRow(TextureProject item, bool ctrl)
         {
-            if (!ctrl) selectedProjectFolders.Clear();
+            if (!ctrl) { selectedProjectFolders.Clear(); selectedLibraryFolders.Clear(); }
             if (!selectedProjectFolders.Remove(item.Folder)) selectedProjectFolders.Add(item.Folder);
             renameProject = null;
             pendingInspect = selectedProjectFolders.Contains(item.Folder) ? item
@@ -100,18 +102,32 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             int count = selectedProjectFolders.Count;
             bool includesOpen = ProjectOpen && selectedProjectFolders.Contains(ActiveProject.Folder);
-            GUI.enabled = before && count == 1 && !includesOpen && inspected != null && selectedProjectFolders.Contains(inspected.Folder);
-            if (GUILayout.Button(new GUIContent("Rename…", "Rename a closed project in this list. Its folder and saved layers keep their existing paths.")))
+            // By Claude (0.50.97): Rename also works on one selected folder.
+            Guid oneFolder = Guid.Empty;
+            if (library != null && count == 0 && selectedLibraryFolders.Count == 1)
+                foreach (Guid id in selectedLibraryFolders) oneFolder = library.Contains(id) ? id : Guid.Empty;
+            bool oneProject = selectedLibraryFolders.Count == 0 && count == 1 && !includesOpen && inspected != null && selectedProjectFolders.Contains(inspected.Folder);
+            if (renameFolder.HasValue && renameFolder.Value != oneFolder) renameFolder = null;
+            GUI.enabled = before && (oneProject || oneFolder != Guid.Empty);
+            if (GUILayout.Button(new GUIContent("Rename…", oneFolder != Guid.Empty
+                ? "Rename the selected folder. The projects inside it are not moved or changed."
+                : "Rename a closed project or a folder in this list. Select one of them first. A project's folder and saved layers keep their existing paths.")))
             {
-                renameProject = inspected;
-                renameName = inspected.Name;
+                if (oneFolder != Guid.Empty) { renameFolder = oneFolder; renameProject = null; renameName = DropFolderName(oneFolder); }
+                else { renameProject = inspected; renameFolder = null; renameName = inspected.Name; }
             }
-            GUI.enabled = before && count > 0 && !includesOpen;
-            string text = count == 0 ? "Delete projects…" : "Delete " + count + (count == 1 ? " project…" : " projects…");
-            if (GUILayout.Button(new GUIContent(text, includesOpen ? "Close Work or deselect the open project first."
-                : "Delete the selected closed projects after confirmation. Exported PNGs are kept."), theme.DangerWrappedButton))
-                ConfirmProjectDeletion();
             GUI.enabled = before;
+            int folders = selectedLibraryFolders.Count;
+            GUILayout.Label(Quantity(count,"project")+" and "+Quantity(folders,"folder")+" selected",theme.ProjectSmall);
+            GUI.enabled = before && (count>0 || folders>0) && !includesOpen;
+            if (GUILayout.Button(new GUIContent("Delete",includesOpen ? "Close or deselect the open project first." :
+                "Review the selected folders and projects before deleting."),theme.DangerWrappedButton))
+            {
+                if (folders>0) RunProjectCommand(ConfirmLibraryDeletion);
+                else ConfirmProjectDeletion();
+            }
+            GUI.enabled = before;
+            if (renameFolder.HasValue) { DrawFolderRename(theme, before); return; }
             if (renameProject == null) return;
             GUILayout.Label("New project name", theme.ProjectSmall);
             renameName = GUILayout.TextField(renameName, 70);
@@ -126,6 +142,31 @@ namespace ClothingFitPreview
                 });
             GUI.enabled = before;
             if (GUILayout.Button(new GUIContent("Cancel", "Keep the project's current name."))) renameProject = null;
+            GUILayout.EndHorizontal();
+        }
+
+        // By Claude (0.50.97): the folder name editor, shown under Rename… like the project one.
+        private void DrawFolderRename(UiTheme theme, bool before)
+        {
+            GUILayout.Label("New folder name", theme.ProjectSmall);
+            renameName = GUILayout.TextField(renameName, 70);
+            GUILayout.BeginHorizontal();
+            GUI.enabled = before && renameName.Trim().Length > 0;
+            if (GUILayout.Button(new GUIContent("Save name", "Change the folder's name. Its projects stay inside it."), theme.ProjectAction))
+            {
+                Guid id = renameFolder.Value;
+                string name = renameName.Trim();
+                var snapshot = library;
+                pendingLibraryAction = delegate
+                {
+                    UseLibraryChange(snapshot.Rename(id, name));
+                    renameFolder = null;
+                    NoteDropFlash(id);
+                    browserNote = "Renamed the folder to " + name + ".";
+                };
+            }
+            GUI.enabled = before;
+            if (GUILayout.Button(new GUIContent("Cancel", "Keep the folder's current name."))) renameFolder = null;
             GUILayout.EndHorizontal();
         }
 

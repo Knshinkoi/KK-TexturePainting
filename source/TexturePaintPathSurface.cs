@@ -170,6 +170,33 @@ namespace ClothingFitPreview
                 }
         }
 
+        // Choose the nearest on-surface sample at each requested distance. Keeping
+        // the next distance in arc length avoids cumulative drift on curved paths.
+        internal static List<int> LayerStampDabIndices(IList<float> distances, bool closed, float closingLength, float requestedSpacing)
+        {
+            var result = new List<int>();
+            if (distances.Count == 0 || !(requestedSpacing > 0)) return result;
+            result.Add(0);
+            double last = distances[distances.Count - 1], total = last + (closed ? Math.Max(0, closingLength) : 0);
+            if (total <= 0) return result;
+            double intervals = total / requestedSpacing;
+            int count = closed ? (int)Math.Min(distances.Count, Math.Max(1, Math.Round(intervals, MidpointRounding.AwayFromZero))) :
+                (int)Math.Min(distances.Count, 1 + Math.Floor(intervals + 1e-6));
+            double step = closed ? total / count : requestedSpacing;
+            int cursor = 0;
+            for (int n = 1; n < count; ++n)
+            {
+                double wanted = n * step;
+                while (cursor + 1 < distances.Count && distances[cursor + 1] <= wanted) ++cursor;
+                int nearest = cursor;
+                if (nearest + 1 < distances.Count && distances[nearest + 1] - wanted < wanted - distances[nearest])
+                    ++nearest;
+                if (closed && total - distances[nearest] < step * .5) nearest = cursor;
+                if (nearest != result[result.Count - 1]) result.Add(nearest);
+            }
+            return result;
+        }
+
         // Brush marks along the path on the mesh, evenly spaced along the fabric.
         private List<PaintSample> SurfacePathSamples(Camera camera, List<PathDab> dabs, float worldRadius, float spacing)
         {
@@ -177,17 +204,39 @@ namespace ClothingFitPreview
             Vector3 eye = camera.transform.position;
             float carry = spacing;
             Vector3 previous = Vector3.zero; bool hasPrevious = false;
+            List<int> repeatMarks = null;
+            int nextMark = 0;
+            if (tool == 0 && IsPathLayerBrush && dabs.Count > 0)
+            {
+                var distances = new float[dabs.Count];
+                for (int i = 1; i < dabs.Count; ++i)
+                    distances[i] = distances[i - 1] + (dabs[i].Hit.Point - dabs[i - 1].Hit.Point).magnitude;
+                float closing = (dabs[0].Hit.Point - dabs[dabs.Count - 1].Hit.Point).magnitude;
+                repeatMarks = LayerStampDabIndices(distances, paintPath.Closed, closing, spacing);
+            }
             for (int i = 0; i < dabs.Count; i++)
             {
-                if (i > 0) carry += (dabs[i].Hit.Point - dabs[i - 1].Hit.Point).magnitude;
-                if (carry < spacing) continue;
-                carry = 0;
+                if (repeatMarks != null)
+                {
+                    if (nextMark == repeatMarks.Count) break;
+                    if (repeatMarks[nextMark] != i) continue;
+                    ++nextMark;
+                }
+                else
+                {
+                    if (i > 0) carry += (dabs[i].Hit.Point - dabs[i - 1].Hit.Point).magnitude;
+                    if (carry < spacing) continue;
+                    carry = 0;
+                }
                 var dab = dabs[i];
                 TexturePaintSurface.Hit hit = dab.Hit;
                 Vector3 normal = hit.Normal.sqrMagnitude > 1e-12f ? hit.Normal.normalized : -camera.transform.forward;
                 Vector3 facingDirection = -normal;
                 // Brush orientation: along the path, or the camera's orientation laid onto the fabric.
-                Vector3 along = dabs[Mathf.Min(dabs.Count - 1, i + 1)].Hit.Point - dabs[Mathf.Max(0, i - 1)].Hit.Point;
+                bool loop = repeatMarks != null && paintPath.Closed;
+                int next = i + 1 < dabs.Count ? i + 1 : loop ? 0 : i;
+                int prior = i > 0 ? i - 1 : loop ? dabs.Count - 1 : i;
+                Vector3 along = dabs[next].Hit.Point - dabs[prior].Hit.Point;
                 Vector3 right = pathBrushFollows ? Vector3.ProjectOnPlane(along, normal) : Vector3.zero;
                 if (right.sqrMagnitude < 1e-14f) right = Vector3.ProjectOnPlane(camera.transform.right, normal);
                 if (right.sqrMagnitude < 1e-14f) right = Vector3.ProjectOnPlane(camera.transform.up, normal);
@@ -208,7 +257,7 @@ namespace ClothingFitPreview
                 var thin = WorldPaintDab(worldRadius, owner, hit.Face, ownerDoc);
                 Vector3 delta = hasPrevious ? hit.Point - previous : Vector3.zero;
                 if (delta.magnitude > worldRadius * 2) delta = Vector3.zero;
-                var sample = new PaintSample { Hit = hit, OwnerSurface = owner, View = view, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, Right = right, Up = up, Delta = delta };
+                var sample = new PaintSample { Hit = hit, OwnerSurface = owner, View = view, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum, Right = right, Up = up, Delta = delta };
                 ApplyPen(ref sample, 1f); samples.Add(sample);
                 previous = hit.Point; hasPrevious = true;
                 if (showMirror) // By Claude (0.50.2): also across several meshes
@@ -216,7 +265,7 @@ namespace ClothingFitPreview
                     TexturePaintSurface.Hit mirror; TexturePaintSurface mirrorOwner;
                     if (MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner))
                     {
-                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(view, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound,
+                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(view, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum,
                             Right = TexturePaintSurface.ReflectDirection(right, MirrorNormal), Up = TexturePaintSurface.ReflectDirection(up, MirrorNormal), Delta = TexturePaintSurface.ReflectDirection(delta, MirrorNormal) };
                         ApplyPen(ref mirrored, 1f); samples.Add(mirrored);
                     }
@@ -226,13 +275,13 @@ namespace ClothingFitPreview
         }
 
         // The same queued work as a dragged stroke (see QueueLine).
-        private void EnqueuePathSamples(List<PaintSample> samples)
+        private void EnqueuePathSamples(List<PaintSample> samples, bool linked)
         {
             if (samples.Count == 0) return;
             float feather = brushShape == null && Mathf.Abs(brushAspect - 1f) > .001f ? 0 : softness;
-            if (PaintAcrossCheckedMeshes) jobs.Enqueue(RunMultiSamples(samples, WorldBrushColor, MultiPaintsMainColor ? 7 : ChannelBits, tool == 5 ? 1 : flow, opacity, feather, tool == 1, StrokeShape(true),
+            if (PaintAcrossCheckedMeshes) jobs.Enqueue(RunMultiSamples(samples, WorldBrushColor, MultiPaintsMainColor && !PaintingMask ? 7 : ChannelBits, tool == 5 ? 1 : flow, opacity, feather, StrokeErases, StrokeShape(true),
                 MultiPaintsMainColor ? GroupBrushHasColors : UsesOriginalBrushColors, wrapSurface, EffectiveWrapMaximumBend, tool == 5 ? BlurRadius : 0).GetEnumerator());
-            else jobs.Enqueue(RunSamples(samples, paintColor, ChannelBits, tool == 4 || tool == 5 ? 1 : flow, opacity, feather, tool == 1, tool == 4, StrokeShape(), PrepareCompanion(), wrapSurface, EffectiveWrapMaximumBend, UsesOriginalBrushColors, tool == 5 ? BlurRadius : 0).GetEnumerator());
+            else jobs.Enqueue(RunSamples(samples, paintColor, ChannelBits, tool == 4 || tool == 5 ? 1 : flow, opacity, feather, StrokeErases, tool == 4, StrokeShape(), linked, wrapSurface, EffectiveWrapMaximumBend, UsesOriginalBrushColors, tool == 5 ? BlurRadius : 0).GetEnumerator());
         }
 
         // One brush size in world units for the whole path: the brush size as it looks at the

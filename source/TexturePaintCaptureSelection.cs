@@ -94,22 +94,70 @@ namespace ClothingFitPreview
             selectionCapturePreview = null;
         }
 
-        private void CaptureSelection()
+        private static bool HasCaptureSelection(TexturePaintDocument doc, TexturePaintSurface mesh)
+        {
+            return doc != null && !doc.IsNormalMap && (doc.ColorSelectionCount > 0 ||
+                (mesh != null && mesh.SelectedFaces.Count > 0));
+        }
+
+        // Several meshes can share one document. Only independent texture layouts
+        // need a choice, and the existing "View in 2D" button makes that choice.
+        private TexturePaintDocument CaptureSource(bool across, out bool chooseIn2D, out MultiPaintTarget sourceTarget)
+        {
+            chooseIn2D = false;
+            sourceTarget = null;
+            if (!across)
+                return HasCaptureSelection(document, surface) ? document : null;
+            foreach (var item in multiTargets)
+            {
+                if (!HasCaptureSelection(item.Document, item.Surface)) continue;
+                if (item.Document == document) { sourceTarget = item; chooseIn2D = false; return document; }
+                if (sourceTarget == null) sourceTarget = item;
+                else if (item.Document != sourceTarget.Document) chooseIn2D = true;
+            }
+            return chooseIn2D || sourceTarget == null ? null : sourceTarget.Document;
+        }
+
+        private bool HasViewedEffectSelection()
+        {
+            if (document==null) return false;
+            if (document.ColorSelectionCount>0 || (surface!=null && surface.SelectedFaces.Count>0)) return true;
+            if (MultiMeshPainting)
+                foreach (var item in multiTargets)
+                    if (item.Document==document && item.Surface!=null && item.Surface.SelectedFaces.Count>0) return true;
+            return false;
+        }
+
+        private byte[] CaptureMask(TexturePaintDocument source, bool across)
+        {
+            byte[] faces = null;
+            if (source==document && surface!=null && surface.SelectedFaces.Count>0)
+                faces=surface.SelectedFacesMask(source.Width,source.Height);
+            if (across)
+            {
+                foreach (var item in multiTargets)
+                    if (item.Document == source && item.Surface != null && (source!=document || item.Surface!=surface) && item.Surface.SelectedFaces.Count > 0)
+                        faces = item.Surface.SelectedFacesMask(source.Width, source.Height, faces);
+            }
+            byte[] pixels = source.ColorSelectionCount>0 ? source.ColorSelectionMask : null;
+            if (faces == null) return pixels;
+            if (pixels != null)
+                for (int i = 0; i < faces.Length; i++) if (faces[i] != 0) faces[i] = pixels[i];
+            return faces;
+        }
+
+        private void CaptureSelection(TexturePaintDocument source)
         {
             if (Busy || gesture) throw new InvalidOperationException("Let the current paint operation finish first.");
-            if (composing || document.HasDirty) CompleteComposition();
-            byte[] mask = document.ColorSelectionMask;
-            if (surface.SelectedFaces.Count > 0)
-            {
-                byte[] faces = surface.SelectedFacesMask(document.Width, document.Height);
-                if (mask == null) mask = faces;
-                else { var both = new byte[mask.Length]; for (int i = 0; i < both.Length; i++) both[i] = mask[i] != 0 && faces[i] != 0 ? (byte)255 : (byte)0; mask = both; }
-            }
+            // Pending preview uploads may already own the dirty-tile list. Read
+            // the actual layer stack without stealing tiles from either preview.
+            source.RecomposeRegion(0, 0, source.Width, source.Height);
+            byte[] mask = CaptureMask(source, PaintAcrossCheckedMeshes);
             if (mask == null) throw new InvalidOperationException("Select something first with Select area.");
             int w, h;
-            byte[] captured = SelectionCapture.Capture(document.Composite, document.Width, document.Height, mask, mode == 0, out w, out h);
+            byte[] captured = SelectionCapture.Capture(source.Composite, source.Width, source.Height, mask, (PaintAcrossCheckedMeshes ? multiMode : mode) == 0, out w, out h);
             CloseSelectionCapture();
-            selectionCapture = captured; selectionCaptureWidth = w; selectionCaptureHeight = h; selectionCaptureDocument = document;
+            selectionCapture = captured; selectionCaptureWidth = w; selectionCaptureHeight = h; selectionCaptureDocument = source;
             selectionCaptureBlackWhite = false;
             var pixels = new Color32[w * h];
             for (int i = 0; i < pixels.Length; i++) pixels[i] = new Color32(captured[i * 4], captured[i * 4 + 1], captured[i * 4 + 2], captured[i * 4 + 3]);
@@ -123,14 +171,20 @@ namespace ClothingFitPreview
         // Under the Select area options (single mesh, color textures, main window).
         private void DrawSelectionCapture(UiTheme theme)
         {
-            if (document == null || surface == null || IsNormalTarget) { if (selectionCapture != null) CloseSelectionCapture(); return; } // By Claude (0.43.89): also while painting across meshes (the texture shown in 2D)
-            if (selectionCapture != null && selectionCaptureDocument != document) CloseSelectionCapture();
+            if (IsNormalTarget || (!PaintAcrossCheckedMeshes && (document == null || surface == null))) { if (selectionCapture != null) CloseSelectionCapture(); return; }
+            bool chooseIn2D;
+            MultiPaintTarget sourceTarget;
+            var source = CaptureSource(PaintAcrossCheckedMeshes, out chooseIn2D, out sourceTarget);
+            if (selectionCapture != null && selectionCaptureDocument != source) CloseSelectionCapture();
             bool before = GUI.enabled;
-            bool any = (document.ColorSelectionMask != null && document.ColorSelectionCount > 0) || surface.SelectedFaces.Count > 0;
+            bool any = source != null;
+            if (chooseIn2D) GUILayout.Label("Several textures have selections. Use View in 2D on the one to capture.", theme.MeshDetail);
+            else if (sourceTarget != null && sourceTarget.Renderer)
+                GUILayout.Label("Brush source: " + sourceTarget.Renderer.name + " · " + source.Property, theme.MeshDetail);
             GUI.enabled = before && any && !Busy && !gesture;
             if (GUILayout.Button(new GUIContent(selectionCapture == null ? "Capture brush from selection" : "Capture again",
                 any ? "Copy exactly the selected pixels of this texture, with their colors, into a new brush. Select a decal by color first; Ctrl-click adds more colors." : "Select something first (Select by color works best for decals).")))
-                Attempt(CaptureSelection);
+                Attempt(delegate { CaptureSelection(source); });
             GUI.enabled = before;
             if (selectionCapture == null) return;
             GUILayout.BeginVertical(theme.OptionPanel);
@@ -206,16 +260,16 @@ namespace ClothingFitPreview
             sessionMotif = shape; sessionMotifName = label; sessionMotifSaved = false;
             // Straight and unstretched, so it matches the original decal.
             brushAspect = 1f; brushRotation = 0f; brushList = false; tool = 0;
-            Message("Brush ready: " + label + "." + (document.HasColorRestriction ? " Your selection still limits painting: untick Paint only inside the selected area to paint anywhere." : ""));
+            Message("Brush ready: " + label + "." + (document != null && document.HasColorRestriction ? " Your selection still limits painting: untick Paint only inside the selected area to paint anywhere." : ""));
         }
     }
 
     internal sealed partial class TexturePaintSurface
     {
         // The selected faces as a pixel mask (255 inside) of a w x h texture.
-        internal byte[] SelectedFacesMask(int width, int height)
+        internal byte[] SelectedFacesMask(int width, int height, byte[] existing = null)
         {
-            var mask = new byte[width * height];
+            var mask = existing ?? new byte[width * height];
             if (Triangles == null || UV == null) return mask;
             for (int face = 0; face < Triangles.Length / 3; face++)
             {

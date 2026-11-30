@@ -98,7 +98,7 @@ namespace ClothingFitPreview
             if (scroll) savedOtherScroll = GUILayout.BeginScrollView(savedOtherScroll,GUILayout.Height(240));
             foreach (var entry in selected.SavedOnly)
             {
-                GUILayout.BeginVertical(theme.OptionPanel);
+                GUILayout.BeginVertical(theme.TextureEditCard(WorkTextureTint(entry.Property),false));
                 GUILayout.BeginHorizontal();
                 DrawWorkTextureLabel(entry.Property,entry.Property == "_MainTex" ? "Main texture" : entry.TextureLabel,theme,WorkSavedHasPaint(entry));
                 GUILayout.FlexibleSpace();

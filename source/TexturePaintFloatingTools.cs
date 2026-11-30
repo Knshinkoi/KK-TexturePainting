@@ -185,7 +185,7 @@ namespace ClothingFitPreview
             {
                 Rect square = new Rect(0, 0, bounds.width, bounds.height);
                 Rect button = square.width > 8f ? new Rect(3f, 1f, square.width - 4f, square.height - 2f) : square;
-                GUI.Label(button, UiExplanations.Content(new GUIContent(string.Empty, hint)), GUI.skin.button);
+                ScaledWindowControls.Label(button, UiExplanations.Content(new GUIContent(string.Empty, hint)), GUI.skin.button);
                 HandleMinimizedIcon(bounds, windowId, restore);
                 if (Event.current.type != EventType.Repaint) return;
                 float size = Mathf.Min(30f, Mathf.Max(0f, square.width - 8f));
@@ -203,10 +203,10 @@ namespace ClothingFitPreview
 
         private static void DrawFloatingWindowActions(float width, string panel, int section, ref FloatingWindowRequest request)
         {
-            if (GUI.Button(new Rect(width - 120, 2, 24, 18), UiExplanations.Content(new GUIContent("—",
+            if (ScaledWindowControls.Button(new Rect(width - 120, 2, 24, 18), UiExplanations.Content(new GUIContent("—",
                 "Minimize this detached window to an icon. Click the icon to restore it."))))
                 request = FloatingWindowRequest.Minimize;
-            if (GUI.Button(new Rect(width - 92, 2, 86, 18), new GUIContent("Dock back",
+            if (ScaledWindowControls.Button(new Rect(width - 92, 2, 86, 18), new GUIContent("Dock back",
                 "Put the " + panel + " back into the main window (section " + section + ") and close this window.")))
                 request = FloatingWindowRequest.Dock;
         }
@@ -225,8 +225,10 @@ namespace ClothingFitPreview
             Rect layout = new Rect(bounds.x, bounds.y, bounds.width / scale, bounds.height / scale), moved;
             Vector2 screenPointer = GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
             Matrix4x4 matrix = GUI.matrix;
+            float previousTextScale = ScaledWindowText.Scale;
             try
             {
+                ScaledWindowText.Scale = Mathf.Min(scale, 1f);
                 if (scale != 1f) GUIUtility.ScaleAroundPivot(new Vector2(scale, scale), layout.position);
                 moved = GUI.Window(FloatingToolsWindowId, layout, delegate(int id)
                 {
@@ -239,7 +241,11 @@ namespace ClothingFitPreview
                     finally { drawingFloatingTools = false; }
                 }, "Paint tools", theme.PaintToolsWindow);
             }
-            finally { GUI.matrix = matrix; }
+            finally
+            {
+                ScaledWindowText.Scale = previousTextScale;
+                GUI.matrix = matrix;
+            }
             if (scale == 1f && floatingPointer == 0 &&
                 (Mathf.Abs(moved.x - bounds.x) > .5f || Mathf.Abs(moved.y - bounds.y) > .5f))
             { floatingX = moved.x; floatingY = moved.y; floatingDirty = true; }
@@ -248,6 +254,7 @@ namespace ClothingFitPreview
 
         private void DrawFloatingToolsWindow(UiTheme theme, Rect layout, float scale, Vector2 screenPointer, bool interactionAllowed)
         {
+            UiExplanations.BeginDetachedWindow(UiExplanations.DetachedTools, new Rect(0, 0, layout.width, layout.height), interactionAllowed);
             bool before = GUI.enabled;
             GUI.enabled = true;
             DrawFloatingWindowActions(layout.width, "paint tools", 3, ref floatingRequest);
@@ -264,8 +271,7 @@ namespace ClothingFitPreview
                 bool uvChoiceAllowed = GUI.enabled;
                 using (new EditingUi.ToolScope(enabled)) DrawPaintTools(theme, uvChoiceAllowed);
                 GUI.enabled = before && interactionAllowed;
-                if (GUILayout.Button(new GUIContent((showHelp ? "▼  " : "▶  ") + "Shortcut guide", "Every keyboard and mouse shortcut of texture painting: tool keys, undo, brush size, slider shortcuts and the shortcuts of each tool."))) showHelp = !showHelp;
-                if (showHelp) DrawShortcutGuide(theme);
+                DrawShortcutFoldout(theme);
                 GUI.enabled = before;
                 GUILayout.EndVertical();
                 // The window fits its contents (measured now, used from the next frame).
@@ -277,7 +283,7 @@ namespace ClothingFitPreview
             finally { workChooserWidth = mainWidth; GUI.enabled = before; }
             DrawFloatingScaleControls(theme, layout, scale, screenPointer, interactionAllowed);
             Rect local = new Rect(0, 0, layout.width, layout.height);
-            if (local.Contains(Event.current.mousePosition)) UiExplanations.DrawPopup(local, theme);
+            if (local.Contains(Event.current.mousePosition)) UiExplanations.DrawPopup(local, theme, UiExplanations.DetachedTools);
             if (scale == 1f && floatingPointer == 0) GUI.DragWindow(new Rect(0, 0, layout.width - FloatingTitleActionsWidth, FloatingTitle));
         }
 
@@ -288,19 +294,19 @@ namespace ClothingFitPreview
             string percent = Mathf.RoundToInt(scale * 100) + "%";
             bool before = GUI.enabled;
             GUI.enabled = before && interactionAllowed;
-            bool proportion = GUI.Toggle(toggle, floatingProportional, UiExplanations.Content(new GUIContent("Scale proportionally",
+            bool proportion = ScaledWindowControls.Toggle(toggle, floatingProportional, UiExplanations.Content(new GUIContent("Scale proportionally",
                 "Drag the bottom-right corner to size this panel's text, tools and previews together. Turn this off to change the space available for the tools. The panel remembers its own scale.")));
             if (proportion != floatingProportional) { floatingProportional = proportion; floatingDirty = true; }
             GUI.enabled = before && interactionAllowed && scale != 1f;
-            if (GUI.Button(new Rect(layout.width - 120, y, 94, 20),
+            if (ScaledWindowControls.Button(new Rect(layout.width - 120, y, 94, 20),
                 UiExplanations.Content(new GUIContent("Reset to 100%", "Restore the floating Paint tools panel to its normal scale."))))
             {
                 floatingScale = 1f; floatingHeightLimit = 0f; floatingDirty = true;
             }
             GUI.enabled = before;
-            if (scale != 1f) GUI.Label(new Rect(toggle.x - 42, y, 42, 21), percent, theme.MeshDetail);
+            if (scale != 1f) ScaledWindowControls.Label(new Rect(toggle.x - 42, y, 42, 21), percent, theme.MeshDetail);
             Rect grip = new Rect(layout.width - 22, layout.height - 22, 22, 22);
-            GUI.Label(grip, UiExplanations.Content(new GUIContent("◢", floatingProportional
+            ScaledWindowControls.Label(grip, UiExplanations.Content(new GUIContent("◢", floatingProportional
                 ? "Drag to scale this window and all its controls together."
                 : "Drag sideways to change how much room the tools have.")));
             HandleFloatingPointer(layout, scale, grip, screenPointer, interactionAllowed);

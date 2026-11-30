@@ -142,22 +142,7 @@ namespace ClothingFitPreview
                 ? "Click a face on any checked mesh to select its whole UV island. Drag a box to select the islands it touches. Ctrl adds. Shift removes."
                 : "Click a face on any checked mesh, or drag a box and release to select faces on all of them. Ctrl adds; Shift removes. Painting, Fill and the bakes stay on the selected faces of each mesh.", theme.MeshDetail);
             DrawFaceXrayOption(); // By Claude (0.47.2)
-            int meshes, faces = MultiSelectedFaceCount(out meshes);
-            GUILayout.Label(faces == 0 ? "No faces selected." : faces.ToString("N0") + " faces selected on " + meshes + (meshes == 1 ? " mesh" : " meshes") + ".", theme.MeshDetail);
-            bool before = GUI.enabled;
-            GUILayout.BeginHorizontal();
-            GUI.enabled = before && !Busy && !gesture;
-            if (GUILayout.Button(new GUIContent("Select all faces", "Select every face of every checked mesh. One Undo removes it.")))
-                Attempt(delegate
-                {
-                    CaptureSurface(); CaptureMultiSurfaces();
-                    MultiSelectionAction(delegate { foreach (var item in multiTargets) if (item.Surface != null && item.Surface.Triangles != null) for (int f = 0; f < item.Surface.Triangles.Length / 3; f++) item.Surface.SelectedFaces.Add(f); }, "Selected every face of the checked meshes.");
-                });
-            GUI.enabled = before && faces > 0 && !Busy && !gesture;
-            if (GUILayout.Button(new GUIContent("Select no faces", "Remove the face selection from every checked mesh. One Undo brings it back."), theme.DangerWrappedButton))
-                Attempt(delegate { MultiSelectionAction(delegate { foreach (var item in multiTargets) if (item.Surface != null) item.Surface.SelectedFaces.Clear(); }, "Removed the face selection from the checked meshes."); });
-            GUI.enabled = before;
-            GUILayout.EndHorizontal();
+            DrawSelectionActionRow(theme, true); // By Claude (0.50.115): the same row in every selection method; the count is in the status below
         }
 
         // ---- Grow / Shrink / Fill holes ----
@@ -206,41 +191,62 @@ namespace ClothingFitPreview
 
         // ---- Fill ----
 
+        // The brush may work on one renderer even when several of its material
+        // slots are checked. A selection fill works on each checked material.
+        private bool FillAcrossCheckedMaterials
+        {
+            get { return PaintAcrossCheckedMeshes || (MultiMeshPainting && multiTargets.Count > 1 && mode == multiMode && MultiModeSupported(mode)); }
+        }
+
+        private static bool HasFillSelection(MultiPaintTarget item)
+        {
+            var doc = item.Document;
+            if (doc == null || doc.IsNormalMap || item.Surface == null) return false;
+            bool selected = doc.HasColorRestriction ? doc.ColorSelectionCount > 0 : item.Surface.SelectedFaces.Count > 0;
+            return selected && item.Visible;
+        }
+
+        private bool CheckedFillMode { get { return mode == multiMode && MultiModeSupported(mode) && !IsNormalTarget; } }
+
+        private const string CheckedFillHelp = "Fill the selected pixels or faces on each checked, visible material. If both are selected, fill only where they overlap. One Undo restores the whole fill.";
+
         private void DrawMultiFill(UiTheme theme)
         {
             DrawPaintColorChoice(theme);
             opacity = PaintSlider("Fill opacity", opacity * 100, 0, 100, "%", "How strongly the current color fills the selected areas. This uses the same opacity value as painting.", theme, false) / 100;
             if (mode == 0 && !mainTransparency)
                 fillPreserveDetail = PaintSlider("Preserve texture detail", fillPreserveDetail * 100, 0, 100, "%", "Keep the texture's light and dark variations when filling with a new color. Zero is a flat fill.", theme, false) / 100;
-            int textures, limited = MultiSelectionCount(out textures), meshes;
-            int faces = MultiSelectedFaceCount(out meshes);
             bool before = GUI.enabled;
-            GUI.enabled = before && (limited > 0 || faces > 0) && !Busy && !gesture;
-            if (GUILayout.Button(new GUIContent("Fill selected areas", "Fill, on the active layer of every checked texture, what is selected there: the selected area, the selected faces, or where both overlap. Textures with nothing selected are left alone. One Undo."),
+            bool selected = multiTargets.Exists(HasFillSelection);
+            GUI.enabled = before && CheckedFillMode && selected && !Busy && !gesture && !multiHistory.IsOpen;
+            if (GUILayout.Button(new GUIContent("Fill selected areas", CheckedFillHelp),
                 GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton))
                 Attempt(BeginMultiFill);
             GUI.enabled = before;
-            if (limited == 0 && faces == 0) GUILayout.Label("Select an area or faces first.", theme.MeshDetail);
+            if (!CheckedFillMode)
+                GUILayout.Label("Choose a texture that can be painted across the checked materials.", theme.MeshDetail);
+            else if (!selected) GUILayout.Label("Select an area or faces on a visible checked material first.", theme.MeshDetail);
         }
 
         private void BeginMultiFill()
         {
+            if (Busy || gesture || multiHistory.IsOpen || !CheckedFillMode) return;
             NotePaintForPathUndo();
-            if (Busy || gesture || multiHistory.IsOpen) return;
+            FlushSelectionRecord();
+            AdoptCopiedMultiMaterials();
             CaptureSurface(); CaptureMultiSurfaces(); SyncMultiRestrictions();
             var fill = new List<MultiPaintTarget>(); var docs = new List<TexturePaintDocument>();
             foreach (var item in multiTargets)
             {
+                if (!HasFillSelection(item)) continue;
                 var doc = item.Document;
-                if (!item.Visible || doc == null || item.Surface == null || doc.IsNormalMap) continue;
-                if (!doc.HasColorRestriction && !item.Surface.Restrict) continue; // nothing selected on this one
                 if (doc.Active.Locked || !doc.Active.Visible) throw new InvalidOperationException("Choose an unlocked, visible layer on each checked texture.");
                 fill.Add(item); if (!docs.Contains(doc)) docs.Add(doc);
             }
             if (fill.Count == 0) { Message("Nothing is selected on the checked meshes."); return; }
             float detail = FillDetailStrength;
             if (detail > 0) foreach (var doc in docs) doc.RecomposeRegion(0, 0, doc.Width, doc.Height);
-            multiHistory.BeginNamedStroke(docs, HistoryDocument, "Fill selected areas");
+            BeginCheckedPaintHistory(docs, "Fill selected areas");
             gpuStroke = false; finishStroke = true;
             jobs.Enqueue(MultiFillJob(fill, WorldBrushColor, MultiPaintsMainColor ? 7 : ChannelBits, opacity, detail).GetEnumerator());
             Message("Filling the selected areas on " + docs.Count + (docs.Count == 1 ? " texture." : " textures."));
@@ -273,7 +279,7 @@ namespace ClothingFitPreview
             foreach (var edit in multiBrushEdits) editing.Add(edit.Document);
             TexturePaintSurface.PathSelectionMirror mirror = null;
             var mirrorSources = new HashSet<TexturePaintSurface>();
-            if (showMirror && character)
+            if (showMirror && PaintRoot)
             {
                 CollectMultiBlockers(camera);
                 var receivers = new List<TexturePaintSurface.PathSelectionReceiver>();

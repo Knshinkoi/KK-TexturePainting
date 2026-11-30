@@ -147,6 +147,18 @@ namespace ClothingFitPreview
             return result;
         }
 
+        internal static bool TryTwoPointAxis(Vector3 start, Vector3 end, out Vector3 axis, out float min, out float max)
+        {
+            Vector3 delta = end - start;
+            float length = delta.magnitude;
+            min = max = 0f; axis = Vector3.zero;
+            if (length < .0001f) return false;
+            axis = delta / length;
+            min = Vector3.Dot(start, axis);
+            max = min + length;
+            return true;
+        }
+
         internal static float OmbreValue(float along, float min, float max, float start, float end, bool flip)
         {
             float range = Mathf.Max(1e-6f, max - min), a = Mathf.Min(start, end), b = Mathf.Max(start, end);
@@ -160,14 +172,24 @@ namespace ClothingFitPreview
         internal static float[] Dust(Vector3[] normals, Vector3 up, float spread)
         {
             var f = Facing(normals, up);
-            float limit = Mathf.Clamp(spread, 0, 1) * 90f;
-            float full = Mathf.Cos(Mathf.Max(0, limit - 15) * Mathf.Deg2Rad), none = Mathf.Cos(Mathf.Min(90, limit + 15) * Mathf.Deg2Rad);
-            for (int i = 0; i < f.Length; i++)
-            {
-                float v = Mathf.Clamp01((f[i] - none) / Mathf.Max(1e-4f, full - none));
-                f[i] = v * v * (3 - 2 * v);
-            }
+            float none, scale;
+            DustRange(spread, out none, out scale);
+            for (int i = 0; i < f.Length; i++) f[i] = DustFacing(f[i], none, scale);
             return f;
+        }
+
+        internal static void DustRange(float spread, out float none, out float scale)
+        {
+            float limit = Mathf.Clamp01(spread) * 90f;
+            none = Mathf.Cos(Mathf.Min(90, limit + 15) * Mathf.Deg2Rad);
+            float full = Mathf.Cos(Mathf.Max(0, limit - 15) * Mathf.Deg2Rad);
+            scale = 1f / Mathf.Max(1e-4f, full - none);
+        }
+
+        internal static float DustFacing(float dot, float none, float scale)
+        {
+            float v = Mathf.Clamp01((dot - none) * scale);
+            return v * v * (3f - 2f * v);
         }
 
         // Wet: everything below 'height' meters above the lowest point (over all the meshes),

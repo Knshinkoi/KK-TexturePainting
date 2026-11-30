@@ -85,7 +85,12 @@ namespace ClothingFitPreview
             if(MultiMeshPainting)
             {
                 var member=FindMultiTarget(piece,index);
-                if(member!=null && property==member.Property && (mode==multiMode || !UsesFocusedPreview(member)))return true;
+                if(member!=null && (mode==multiMode || !UsesFocusedPreview(member)))
+                {
+                    if(property==member.Property)return true;
+                    if(member.Mask!=null && !member.Mask.IsMaterialMask && property=="_MainTex" &&
+                        (UsesFocusedPreview(member) ? clothingMaskPreviewRt : member.BoundPreview))return true;
+                }
             }
             if(piece!=previewRenderer || index!=previewSlot || !previewMaterial || document==null)return false;
             return property==document.Property || (property=="_MainTex" && clothingMaskPreviewRt) ||
@@ -360,15 +365,8 @@ namespace ClothingFitPreview
                 int stamp=GeneratorStamp(maker);
                 if(changed || stamp!=image.GeneratorStamp)
                 {
-                    var previous=RenderTexture.active;bool srgb=GL.sRGBWrite;
-                    try
-                    {
-                        image.Generator.CopyPropertiesFromMaterial(maker.Creator);
-                        image.Generator.SetTexture("_ColorMask",image.Pixels);
-                        GL.sRGBWrite=true;Graphics.Blit(maker.Base,image.Generated,image.Generator,0);
-                        image.GeneratorStamp=stamp;
-                    }
-                    finally{GL.sRGBWrite=srgb;RenderTexture.active=previous;}
+                    BlitClothingMask(maker,image.Generator,image.Pixels,image.Generated);
+                    image.GeneratorStamp=stamp;
                 }
             }
             // By Claude (0.41.2): while an image is placed, show its preview here too.
@@ -492,6 +490,24 @@ namespace ClothingFitPreview
             int rendererId=record.Edit.Renderer.GetInstanceID();
             long stamp=((long)referencePadVersion<<32)^rendererId*31L^record.Edit.Slot^uvChannel*7919L^((long)doc.Width<<20)^doc.Height;
             ReferencePad pad=referencePads.Find(p=>p.Document==doc && p.Renderer==rendererId && p.Slot==record.Edit.Slot);
+            // By Claude (0.50.122): a slot of the paused group (UV editor) shares the group's padding map.
+            if(UvGroupActive && doc==document && InUvGroup(record.Edit.Renderer,record.Edit.Slot))
+            {
+                if(!canBuild && (pad==null || pad.Pairs==null))return null;
+                EnsureGpuSeams();
+                if(gpuSeamPairs!=null)
+                {
+                    long groupStamp=unchecked(stamp*31L+gpuSeamRevision*104729L+0x6A09E667L);
+                    if(pad!=null && pad.Stamp==groupStamp && pad.Pairs!=null)return pad;
+                    if(!canBuild)return pad;
+                    if(pad!=null)RemoveReferencePad(pad);
+                    pad=new ReferencePad{Document=doc,Renderer=rendererId,Slot=record.Edit.Slot,Stamp=groupStamp,Pairs=gpuSeamPairs};
+                    referencePads.Add(pad);
+                    referenceBytes+=gpuSeamPairs.LongLength*sizeof(uint);
+                    if(referencePads.Count>16)RemoveReferencePad(referencePads[0]);
+                    return pad;
+                }
+            }
             if(pad==null || pad.Stamp!=stamp || pad.Pairs==null)
             {
                 if(!canBuild)return null;
@@ -526,7 +542,7 @@ namespace ClothingFitPreview
             bool allocating=image.Padded==null;
             if(allocating && doc.Composite.LongLength>WorkspaceBudget-WorkspaceBytes(false))return doc.Composite;
             if(allocating){x0=y0=0;x1=doc.Width;y1=doc.Height;}
-            image.Padded=TexturePaintGpuSeams.ApplyInto(doc.Original,doc.Composite,pad.Pairs,image.Padded,doc.Width,x0,y0,x1,y1);
+            image.Padded=doc.PaddedPixelsInto(pad.Pairs,image.Padded,x0,y0,x1,y1);
             if(allocating)referenceBytes+=image.Padded.LongLength;
             return image.Padded;
         }

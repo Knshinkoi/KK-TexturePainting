@@ -9,7 +9,7 @@ namespace ClothingFitPreview
     {
         private float colorTolerance = .1f, colorSelectionRefreshAt;
         private const float MaxColorSelectionGridDensity = 256f;
-        private float colorSelectionOpacity = .35f, colorSelectionGridDensity = MaxColorSelectionGridDensity;
+        private float colorSelectionGridDensity = MaxColorSelectionGridDensity;
         private int displayedGridPeriod;
         private bool connectedColors = true, colorSelectionPending, selectingColors, showColorSelection = true;
         private TexturePaintDocument colorSelectionDocument;
@@ -109,14 +109,7 @@ namespace ClothingFitPreview
             { connectedColors = connected; colorTolerance = tolerance; colorSelectionPending = true; colorSelectionRefreshAt = Time.realtimeSinceStartup + .15f; }
             GUILayout.Label(new GUIContent("Click to select · Ctrl-click to add · Click selected to remove",
                 "Click an unselected color to replace the selection. Hold Ctrl to add it. Clicking a selected color removes its matching pixels and keeps the other colors. Shift-click also removes."), theme.MeshDetail);
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button(new GUIContent("Invert selection", "Select all currently unselected pixels, and deselect the selected ones."))) Attempt(InvertColorSelection);
-            // By Claude (0.41.16): greyed out while there is no color selection to discard.
-            bool clearEnabled = GUI.enabled;
-            GUI.enabled = clearEnabled && document != null && (document.ColorSelectionMask != null || colorSelectionPending);
-            if (GUILayout.Button(new GUIContent("Clear selection", "Remove the color selection and its painting restriction. Your paint and face selection are kept."), theme.DangerWrappedButton)) ClearColorSelection();
-            GUI.enabled = clearEnabled;
-            GUILayout.EndHorizontal();
+            DrawSelectionActionRow(theme, false); // By Claude (0.50.115): the same row in every selection method
             if (colorSourcePixels == null) GUILayout.Label("Pick a color first to see the effect of tolerance.", theme.MeshDetail);
             // By Claude (0.43.72): "Create brush from selection" is replaced by Capture brush (below the selection options).
         }
@@ -130,7 +123,8 @@ namespace ClothingFitPreview
                 new GUIContent("Paint only inside the selected area", "Keep Paint, Eraser, Smear and Fill inside the area chosen with Brush selection or Select by color, including mirrored strokes. Selected faces also apply when there are any. Turn this off to keep the selection while allowing paint anywhere."));
             GUILayout.Label(document.ColorSelectionCount.ToString("N0") + " texture pixels selected" + (document.ColorSelectionMask != null && document.ColorSelectionCount == 0 && document.ColorSelectionEnabled ? " — choose a color or clear the selection to paint." : "."), theme.MeshDetail);
             DrawSelectionDisplayOptions(theme);
-            if (!PickingSelectionColor && GUILayout.Button(new GUIContent("Clear selected area", "Remove the brush or color selection so painting can reach any pixel again. Selected faces are kept."), theme.DangerWrappedButton)) ClearColorSelection(); // By Claude (0.43.55): red, like Select none
+            // By Claude (0.50.115): no clear button here; Select area changes it and Clear all selections removes it.
+            if (!PickingSelectionColor) GUILayout.Label("Change it with Select area (S). Clear all selections, at the top, removes it.", theme.MeshDetail);
             GUILayout.EndVertical();
         }
 
@@ -223,18 +217,8 @@ namespace ClothingFitPreview
             linkedSelectionSource = null; linkedSelectionDocument = null;
             DisposeColorSelectionDisplay();
         }
-        private void InvertColorSelection()
-        {
-            EnsureWorkspaceGrowth((long)document.Width * document.Height);
-            BeginSelectionRecord(); // By Claude (0.43.34)
-            byte[] old = document.ColorSelectionMask, mask = new byte[document.Width * document.Height];
-            for (int i = 0; i < mask.Length; i++) mask[i] = old == null || old[i] == 0 ? (byte)255 : (byte)0;
-            bool byBrush = document.SelectionByBrush;
-            document.SetColorSelection(mask);
-            document.SelectionByBrush = byBrush; document.SelectionByColor = true;
-            linkedSelectionSource = null; linkedSelectionDocument = null;
-            colorSourcePixels = colorPreviousMask = null; colorSelectionPending = false;
-        }
+        // By Claude (0.50.113): shared with Brush selection's Invert; the methods that held the area stay lit.
+        private void InvertColorSelection() { InvertPixelSelection(false); }
 
         private static int ColorUvPixel(float uv, int size, bool repeat)
         {
@@ -321,6 +305,13 @@ namespace ClothingFitPreview
         }
         private void DrawColorSelectionPreview(Rect image)
         {
+            if(reliefOverlay && reliefShowArea && ReliefPanelActive)
+            {
+                Color tint=GUI.color;
+                try {GUI.color=Color.white; GUI.DrawTextureWithTexCoords(image,reliefOverlay,new Rect(0,0,1,1),true);}
+                finally {GUI.color=tint;}
+                return;
+            }
             if (!showColorSelection || !enabled || tool == 3 || document.ColorSelectionMask == null || colorOverlayFailed) return;
             try { EnsureColorSelectionDisplay(); }
             catch(Exception error) { colorOverlayFailed=true; Message("Color selection display: "+error.Message+" The pixel restriction still applies."); return; }
@@ -329,7 +320,7 @@ namespace ClothingFitPreview
             finally { GUI.color = previous; }
         }
 
-        private void PrepareColorSelectionMeshes()
+        private void PrepareColorSelectionMeshes(bool restrict)
         {
             int revision = surface.Surface.Revision;
             if (colorMeshSurface == surface && colorMeshUv == surface.UV && colorMeshIndices == surface.Triangles && colorMeshRevision == revision && colorMeshScale == surface.Scale && colorMeshOffset == surface.Offset &&
@@ -359,11 +350,13 @@ namespace ClothingFitPreview
         }
         private void RenderColorSelection(Camera camera)
         {
-            if (disposed || !active || !enabled || !CanEditTarget || !textureGeometryReady || !showColorSelection || colorOverlayFailed || colorMeshOverlayFailed ||
-                document.ColorSelectionMask == null || tool == 3 || originalShown || !camera || camera != Camera.main || surface == null) return;
+            bool relief=reliefOverlay && reliefShowArea && ReliefPanelActive;
+            if (disposed || !active || !CanEditTarget || !textureGeometryReady || colorMeshOverlayFailed ||
+                (!relief && (!enabled || !showColorSelection || colorOverlayFailed || document.ColorSelectionMask==null || tool==3)) ||
+                originalShown || !camera || camera != Camera.main || surface == null || surface.Surface==null) return;
             try
             {
-                EnsureColorSelectionDisplay();
+                if(!relief)EnsureColorSelectionDisplay();
                 if (!colorSelectionMaterial)
                 {
                     Shader shader = Shader.Find("UI/Default");
@@ -378,9 +371,10 @@ namespace ClothingFitPreview
                     colorSelectionMaterial.SetFloat("unity_GUIZTestMode",4f); // LessEqual; UI shader keeps ZWrite off.
                     colorSelectionMaterial.SetFloat("_ColorMask",15f);
                 }
-                colorSelectionMaterial.SetTexture("_MainTex", SelectionTextureShown); // By Claude (0.48.1): GPU picture or CPU picture
+                if(relief)reliefOverlay.wrapMode=surface.Repeat?TextureWrapMode.Repeat:TextureWrapMode.Clamp;
+                colorSelectionMaterial.SetTexture("_MainTex", relief ? (Texture)reliefOverlay : SelectionTextureShown);
                 colorSelectionMaterial.SetColor("_Color", Color.white);
-                PrepareColorSelectionMeshes();
+                PrepareColorSelectionMeshes(!relief && restrict);
                 ApplyColorSelectionFacing(camera.transform.position); // By Claude (0.43.35)
                 if (!colorSelectionMaterial.SetPass(0)) return;
                 GL.PushMatrix();

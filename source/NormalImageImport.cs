@@ -40,11 +40,17 @@ namespace ClothingFitPreview
             int step = Math.Max(1, (int)(count / 262144));
             double sumR = 0, sumG = 0, sumB = 0, sumA = 0, sumA2 = 0, sumR2 = 0, sumG2 = 0; int seen = 0, gray = 0, all = 0;
             var greens = new int[256];
+            int kkDetailChannels = 0, alphaThreshold = 128;
+            // Translucent decals can have no pixel above half opacity.
+            bool anyStrong = false;
+            for (long i = 0; i < count; i += step) if (rgba[(int)i * 4 + 3] >= 128) { anyStrong = true; break; }
+            if (!anyStrong) alphaThreshold = 1;
             for (long i = 0; i < count; i += step)
             {
                 int at = (int)i * 4, r = rgba[at], g = rgba[at + 1], b = rgba[at + 2], a = rgba[at + 3];
                 all++; sumA += a; sumA2 += a * a;
-                if (a < 128) continue;
+                if (a < alphaThreshold) continue;
+                if (r >= 250 && Math.Abs(g - b) <= 28) kkDetailChannels++;
                 seen++; sumR += r; sumG += g; sumB += b; sumR2 += r * r; sumG2 += g * g; greens[g]++;
                 if (Math.Max(r, Math.Max(g, b)) - Math.Min(r, Math.Min(g, b)) <= 6) gray++;
             }
@@ -54,7 +60,13 @@ namespace ClothingFitPreview
             double spreadR = seen == 0 ? 0 : Math.Sqrt(Math.Max(0, sumR2 / seen - mR * mR)), spreadG = seen == 0 ? 0 : Math.Sqrt(Math.Max(0, sumG2 / seen - mG * mG));
             if (seen > 0 && gray >= seen * .97)
             { info.Format = NormalImageFormat.Height; info.Description = "Grayscale height image: white is high, black is low."; return info; }
-            if (mR > 235 && mB > 235 && alphaSpread > 3)
+            // Some KK detail-map exports keep auxiliary data in blue, near green,
+            // with a constant white red channel. They use the same alpha/green normals.
+            double meanAlpha = all == 0 ? 0 : sumA / all;
+            bool kkDetail = seen > 0 && kkDetailChannels >= seen * .98 && mR >= 250 &&
+                mG >= 90 && mG <= 215 && meanAlpha >= 80 && meanAlpha <= 176 &&
+                (alphaSpread > 3 || Math.Abs(meanAlpha - 127.5) <= 1.5);
+            if (kkDetail || (mR > 235 && mB > 235 && (alphaSpread > 3 || (seen > 0 && meanAlpha > 4 && meanAlpha < 251))))
             {
                 info.Format = NormalImageFormat.UnityAG;
                 // The most common green is the flat value: 128 when stored raw, about 188 when brightness-corrected.
@@ -65,7 +77,7 @@ namespace ClothingFitPreview
                 return info;
             }
             const string notNormal = "This does not look like a tangent-space normal map or a grayscale height image (object-space and color images cannot be used).";
-            if (mB < 10 && Math.Abs(mR - 128) < 40 && Math.Abs(mG - 128) < 40 && (spreadR > 3 || spreadG > 3))
+            if (mB < 10 && Math.Abs(mR - 128) < 40 && Math.Abs(mG - 128) < 40 && (spreadR > 3 || spreadG > 3 || (Math.Abs(mR - 128) <= 1 && Math.Abs(mG - 128) <= 1)))
             { info.Format = NormalImageFormat.TwoChannel; info.Description = "Two-channel normal map (X in red, Y in green)."; }
             else if (mB > 150 && Math.Abs(mR - 128) < 50 && Math.Abs(mG - 128) < 50)
             { info.Format = NormalImageFormat.Rgb; info.Description = "Blue-purple normal map (X in red, Y in green, Z in blue)."; }
@@ -74,7 +86,7 @@ namespace ClothingFitPreview
             int plausible = 0, tested = 0;
             for (long i = 0; i < count; i += step)
             {
-                int at = (int)i * 4; if (rgba[at + 3] < 128) continue;
+                int at = (int)i * 4; if (rgba[at + 3] < alphaThreshold) continue;
                 float x = Signed(rgba[at]), y = Signed(rgba[at + 1]), z = Signed(rgba[at + 2]);
                 tested++;
                 if (info.Format == NormalImageFormat.TwoChannel ? x * x + y * y <= 1.05f : Math.Abs(Math.Sqrt(x * x + y * y + z * z) - 1) < .15) plausible++;

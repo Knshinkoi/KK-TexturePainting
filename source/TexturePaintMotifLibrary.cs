@@ -97,7 +97,7 @@ namespace ClothingFitPreview
                 pixels=new byte[sessionMotif.Coverage.Length*4];
                 for(int i=0;i<sessionMotif.Coverage.Length;i++)pixels[i*4+3]=sessionMotif.Coverage[i];
             }
-            string path=WriteMotifBrush(sessionMotif.Width,pixels,sessionMotif.HasColors,sessionMotifName);
+            string path=WriteBrushImage(sessionMotif.Width,sessionMotif.Height,pixels,sessionMotif.HasColors,sessionMotifName,null);
             sessionMotifSaved=true;RefreshBrushFiles();
             Message("Brush saved: "+path);
         }

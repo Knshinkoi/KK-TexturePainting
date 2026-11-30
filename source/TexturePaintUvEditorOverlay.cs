@@ -20,6 +20,11 @@ namespace ClothingFitPreview
             if (!uvEditActive || Event.current.type!=EventType.Repaint || !UvTargetCurrent()) return;
             try
             {
+                if (!inspectionShowUvs)
+                {
+                    DrawUvSpreadBox(viewport,image); DrawUvGizmo(viewport,image); DrawUvBox(viewport);
+                    return;
+                }
                 int w=Math.Max(1,(int)Math.Ceiling(viewport.width)),h=Math.Max(1,(int)Math.Ceiling(viewport.height));
                 if(!uvOverlay || uvOverlay.width!=w || uvOverlay.height!=h)
                 {

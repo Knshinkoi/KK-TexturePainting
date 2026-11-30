@@ -19,42 +19,56 @@ namespace ClothingFitPreview
             return true;
         }
 
-        // Free rectangles start either near the preferred spot or beside a window edge.
-        // Light direction never affects the occupied rectangle.
-        internal static bool TryPlace(Rect view, Rect[] panels, float width, float height, float gap,
-            float[] xs, float[] ys, out Rect box)
+        // Dock to an edge of the main window. Slide along that edge around open panels.
+        internal static bool TryDock(Rect view, Rect main, Rect[] panels, float width, float height, float gap, out Rect box)
         {
             box = new Rect();
-            if (view.width < width || view.height < height) return false;
+            if (width <= 0 || height <= 0 || view.width < width || view.height < height ||
+                main.width <= 0 || main.height <= 0 || !main.Overlaps(view)) return false;
 
-            float xMax = view.xMax - width, yMax = view.yMax - height;
-            float xPreferred = Mathf.Clamp(view.xMin + view.width * .22f, view.xMin, xMax);
-            float yPreferred = Mathf.Clamp(view.yMin + view.height * .08f, view.yMin, yMax);
-            xs[0] = xPreferred; xs[1] = view.xMin; xs[2] = xMax;
-            ys[0] = yPreferred; ys[1] = view.yMin; ys[2] = yMax;
-            int count = 3;
-            foreach (Rect panel in panels)
-            {
-                if (panel.width <= 0 || panel.height <= 0 || !panel.Overlaps(view)) continue;
-                xs[count] = Mathf.Clamp(panel.xMin - width - gap, view.xMin, xMax);
-                ys[count++] = Mathf.Clamp(panel.yMin - height - gap, view.yMin, yMax);
-                xs[count] = Mathf.Clamp(panel.xMax + gap, view.xMin, xMax);
-                ys[count++] = Mathf.Clamp(panel.yMax + gap, view.yMin, yMax);
-            }
+            return TryEdge(true, main.xMax + gap, view, main, panels, width, height, gap, out box) ||
+                TryEdge(true, main.xMin - gap - width, view, main, panels, width, height, gap, out box) ||
+                TryEdge(false, main.yMax + gap, view, main, panels, width, height, gap, out box) ||
+                TryEdge(false, main.yMin - gap - height, view, main, panels, width, height, gap, out box);
+        }
 
+        private static bool TryEdge(bool vertical, float fixedPosition, Rect view, Rect main,
+            Rect[] panels, float width, float height, float gap, out Rect box)
+        {
+            box = new Rect();
+            if (vertical ? fixedPosition < view.xMin || fixedPosition + width > view.xMax
+                         : fixedPosition < view.yMin || fixedPosition + height > view.yMax) return false;
+
+            float length = vertical ? height : width;
+            float start = vertical ? main.yMin : main.xMin;
+            float end = vertical ? main.yMax : main.xMax;
+            // Keep at least half the card (or the entire shorter edge) alongside the window.
+            float overlap = Mathf.Min(length * .5f, end - start);
+            float low = Mathf.Max(vertical ? view.yMin : view.xMin, start + overlap - length);
+            float high = Mathf.Min((vertical ? view.yMax : view.xMax) - length, end - overlap);
+            if (low > high) return false;
+            float preferred = Mathf.Clamp(start, low, high);
             float best = float.PositiveInfinity;
-            for (int x = 0; x < count; x++)
-                for (int y = 0; y < count; y++)
+            for (int i = -1; i < panels.Length * 2; i++)
+            {
+                float position = preferred;
+                if (i >= 0)
                 {
-                    float dx = xs[x] - xPreferred, dy = ys[y] - yPreferred;
-                    float score = dx * dx + dy * dy;
-                    if (score >= best) continue;
-                    Rect candidate = new Rect(xs[x], ys[y], width, height);
-                    if (!Fits(candidate, view, panels)) continue;
-                    box = candidate;
-                    best = score;
-                    if (score == 0) return true;
+                    Rect obstacle = panels[i / 2];
+                    if (obstacle.width <= 0 || obstacle.height <= 0) continue;
+                    position = (i % 2 == 0) ? (vertical ? obstacle.yMin : obstacle.xMin) - length - gap
+                                             : (vertical ? obstacle.yMax : obstacle.xMax) + gap;
+                    position = Mathf.Clamp(position, low, high);
                 }
+                float distance = Mathf.Abs(position - preferred);
+                if (distance >= best) continue;
+                Rect candidate = vertical ? new Rect(fixedPosition, position, width, height)
+                                          : new Rect(position, fixedPosition, width, height);
+                if (!Fits(candidate, view, panels)) continue;
+                box = candidate;
+                if (distance == 0) return true;
+                best = distance;
+            }
             return best < float.PositiveInfinity;
         }
     }

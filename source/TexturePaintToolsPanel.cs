@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 using UnityEngine;
@@ -26,6 +26,7 @@ namespace ClothingFitPreview
                 case 2: return new Color(70 / 255f, 196 / 255f, 122 / 255f);
                 case 3: return new Color(239 / 255f, 176 / 255f, 79 / 255f);
                 case NormalsTool: return new Color(122 / 255f, 162 / 255f, 255 / 255f); // By Claude (0.46.0)
+                case CloneTool: return new Color(196 / 255f, 222 / 255f, 110 / 255f); // By Claude (0.50.77)
                 default: return new Color(82 / 255f, 214 / 255f, 231 / 255f);
             }
         }
@@ -49,9 +50,11 @@ namespace ClothingFitPreview
             switch (id)
             {
                 case 0: return "Paint"; case 1: return "Eraser"; case 4: return "Smear"; case 5: return "Blur";
-                case 2: return "Select area"; case 3: return "Eyedropper"; case NormalsTool: return "Normals"; default: return "Path tool";
+                case 2: return "Select area"; case 3: return "Eyedropper"; case NormalsTool: return "Normals"; case CloneTool: return "Clone"; default: return "Path tool";
             }
         }
+
+        private static readonly GUIContent CloneToolContent = new GUIContent("Clone   C", "Paint with texture copied from another spot. Ctrl+click the spot to copy from (on the model or in 2D view), then paint where it should go. Hides logos, stains and seams by painting the fabric next to them over them, extends patterns, or copies a detail. Works across checked meshes. Uses the brush size, opacity, flow and softness. Undo removes each stroke.");
 
         private void DrawPaintTools(UiTheme theme, bool uvChoiceAllowed)
         {
@@ -63,15 +66,16 @@ namespace ClothingFitPreview
                 toolsTwoColumns = toolsWidth >= 420;
             }
             DrawToolChoice(theme);
+            DrawClearAllSelections(theme); // By Claude (0.50.113)
             Color accent = ToolAccent(tool);
-            bool brushTool = tool == 0 || tool == 1 || tool == 4 || tool == 5;
+            bool brushTool = BrushLikeTool;
             if (brushTool || tool == PathTool)
             {
                 GUILayout.BeginVertical(theme.ToolCard(0, accent));
                 DrawBrushSelector(theme);
                 GUILayout.EndVertical();
             }
-            DrawPatternFill(theme); // By Claude (0.43.54): Seamless / Relief pattern fill (Paint tool)
+            if (!DragPainting) DrawPatternFill(theme); // By Claude (0.43.54): Seamless / Relief pattern fill (Paint tool)
 
             if (tool == PathTool)
             {
@@ -88,12 +92,42 @@ namespace ClothingFitPreview
                 return;
             }
 
-            if (brushTool)
+            if (DragPainting)
+            {
+                GUILayout.BeginVertical(theme.ToolCard(1, accent));
+                GUILayout.Label("Drag paint", theme.ToolTitle(accent));
+                DrawTextureChannelOptions(theme);
+                if (!PaintingMask) DrawPaintColorChoice(theme);
+                PairBegin();
+                DrawOpacitySlider(theme, "Stroke opacity");
+                PairNext();
+                DrawSoftnessSlider(theme, "Softness", false);
+                PairEnd();
+                GUILayout.Label("Drag a box on the model or the 2D texture. Release to paint. Esc cancels.", theme.MeshDetail);
+                GUILayout.EndVertical();
+
+                GUILayout.BeginVertical(theme.ToolCard(2, accent));
+                GUILayout.Label("Stroke behavior", theme.ToolTitle(accent));
+                DrawLiningChip(theme, accent);
+                if (PaintAcrossCheckedMeshes)
+                {
+                    DrawMultiSelectionStatus(theme, accent);
+                    DrawCheckedAlphaToggle();
+                }
+                else
+                {
+                    DrawColorSelectionRestriction(theme);
+                    DrawFaceSelection(theme);
+                }
+                DrawContactPair(theme);
+                GUILayout.EndVertical();
+            }
+            else if (brushTool)
             {
                 GUILayout.BeginVertical(theme.ToolCard(1, accent));
                 GUILayout.Label(ToolTitle(tool), theme.ToolTitle(accent));
                 DrawTextureChannelOptions(theme);
-                DrawPaintColorChoice(theme);
+                if (tool == CloneTool) DrawCloneOptions(theme); else DrawPaintColorChoice(theme); // By Claude (0.50.77)
                 PairBegin();
                 DrawBrushSizeSlider(theme, "Brush size");
                 PairNext();
@@ -118,6 +152,7 @@ namespace ClothingFitPreview
                 GUILayout.BeginVertical(theme.ToolCard(2, accent));
                 GUILayout.Label("Stroke behavior", theme.ToolTitle(accent));
                 DrawStrokeChips(theme, accent);
+                if (tool == CloneTool && CloneMainColor && cloneHeal) DrawHealSettings(theme);
                 DrawSprayOptions(theme); // By Claude (0.43.96)
                 toolChips = true;
                 try { DrawPenPressure(theme); DrawWrapOptions(theme); } finally { toolChips = false; }
@@ -142,7 +177,7 @@ namespace ClothingFitPreview
                 DrawTextureChannelOptions(theme);
                 if (PaintAcrossCheckedMeshes) DrawMultiSelectOptions(theme, accent); // By Claude (0.43.88)
                 else DrawTextureSelectionOptions(theme);
-                if (selectionMethod == 0) DrawBrushSizeSlider(theme, "Brush size");
+                if (selectionMethod == 0 && !SelectingBrushBox) DrawBrushSizeSlider(theme, "Brush size");
                 if (!PaintAcrossCheckedMeshes)
                 {
                     if (PickingSelectionColor) DrawColorSelectionRestriction(theme);
@@ -150,14 +185,14 @@ namespace ClothingFitPreview
                 }
                 GUILayout.EndVertical();
                 DrawSavedSelections(theme, accent); // By Claude (0.50.0)
-                if (PaintAcrossCheckedMeshes && !IsNormalTarget) // By Claude (0.43.89): fill every checked texture's selection
+                if (FillAcrossCheckedMaterials && !IsNormalTarget)
                 {
                     GUILayout.BeginVertical(theme.ToolCard(1, accent));
                     GUILayout.Label("Fill the selected areas", theme.ToolTitle(accent));
                     DrawMultiFill(theme);
                     GUILayout.EndVertical();
                 }
-                if (!PaintAcrossCheckedMeshes)
+                else if (!PaintAcrossCheckedMeshes)
                 {
                     GUILayout.BeginVertical(theme.ToolCard(1, accent));
                     GUILayout.Label(IsNormalTarget ? "Color" : "Fill the selection", theme.ToolTitle(accent));
@@ -176,10 +211,9 @@ namespace ClothingFitPreview
             {
                 GUILayout.BeginVertical(theme.ToolCard(0, accent));
                 GUILayout.Label("Picked color", theme.ToolTitle(accent));
+                DrawToolNote(theme);
                 DrawTextureChannelOptions(theme);
                 DrawPaintColorChoice(theme);
-                GUILayout.Label("Click the garment or the 2D view for its texture color, or the game view for the color you see there (with lighting). The picked color also becomes the Bake effects color.", theme.MeshDetail);
-                DrawToolNote(theme);
                 if (PaintAcrossCheckedMeshes) DrawMultiCoverageOptions();
                 GUILayout.EndVertical();
             }
@@ -234,6 +268,7 @@ namespace ClothingFitPreview
 
         private void DrawContactPair(UiTheme theme)
         {
+            DrawLining(theme);
             PairBegin();
             DrawBodyContactSlider(theme);
             PairNext();
@@ -244,6 +279,34 @@ namespace ClothingFitPreview
         private bool Chip(bool value, string text, string tooltip, UiTheme theme, Color accent)
         {
             return GUILayout.Toggle(value, new GUIContent(" " + text, value ? theme.IconChipOn : theme.IconChipOff, tooltip), theme.ToolChip(accent), GUILayout.ExpandWidth(false));
+        }
+
+        private static readonly GUIContent[][] HealBlendChoices = {
+            new GUIContent[] {
+                new GUIContent("Normal", "Paint the healed color directly."),
+                new GUIContent("Multiply", "Darken the destination with the healed color."),
+                new GUIContent("Screen", "Lighten the destination with the healed color."),
+                new GUIContent("Overlay", "Add strong contrast using the light and dark parts of the destination.")
+            }, new GUIContent[] {
+                new GUIContent("Soft light", "Add gentle light and shade using the healed color."),
+                new GUIContent("Darken", "Keep the darker value from the healed color and the destination in each color channel."),
+                new GUIContent("Lighten", "Keep the lighter value from the healed color and the destination in each color channel."),
+                new GUIContent("Add", "Add the healed color to the destination for a brighter result.")
+            }
+        };
+
+        private void DrawHealSettings(UiTheme theme)
+        {
+            GUILayout.Label(new GUIContent("Heal blend", "Choose how the healed pixels mix with the color already visible where you paint. This applies to new strokes."), theme.LayerSliderLabel);
+            for (int row = 0; row < HealBlendChoices.Length; row++)
+            {
+                int selected = healBlend / 4 == row ? healBlend % 4 : -1;
+                int picked = GUILayout.Toolbar(selected, HealBlendChoices[row]);
+                if (picked >= 0 && picked != selected) healBlend = row * 4 + picked;
+            }
+            // By Claude (0.50.109): the same slider as the rest of the Paint tools card.
+            healColorMatch = PaintSlider("Destination color match", healColorMatch * 100f, 0f, 100f, "%",
+                "At 0% the copied detail keeps its source color. Increase this to match the color around the destination brush edge. The blend mode is applied afterward.", theme, false) / 100f;
         }
 
         // The stroke switches as chips, in rows that fit the window.
@@ -272,6 +335,11 @@ namespace ClothingFitPreview
             bool line = Chip(straight, "Straight lines", "Paint straight lines from where the stroke started.", theme, accent);
             if (line != straight) { straight = line; if (line) sprayOn = false; }
             next();
+            if (tool == CloneTool && CloneMainColor)
+            {
+                cloneHeal = Chip(cloneHeal, "Heal", "Copy the detail of the source and match the color around the edge of your brush. For a logo, make the brush wide enough to reach clean fabric around it.", theme, accent);
+                next();
+            }
             // By Claude (0.43.96): Spray, for Paint and Eraser.
             if (tool == 0 || tool == 1)
             {
@@ -279,6 +347,7 @@ namespace ClothingFitPreview
                 if (spray != sprayOn) { sprayOn = spray; if (spray) straight = false; }
                 next();
             }
+            if (DrawLiningChip(theme, accent)) next(); // By Claude (0.50.94)
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
         }
@@ -317,7 +386,9 @@ namespace ClothingFitPreview
             }
             if (PathToolAvailable) { ids.Add(PathTool); labels.Add(new GUIContent("Path tool   Z", "Click points on the model to draw straight lines between them, and drag the small diamond in the middle of a line to bend it into a curve. Then paint along the path or select the area inside it.")); }
             // By Claude (0.46.0): Normals (paint the direction surfaces face; body and face).
-            if (NormalsToolAvailable) { ids.Add(NormalsTool); labels.Add(new GUIContent("Normals   X", "Change how lighting falls on the body, face, clothing, and accessories by painting the direction their surfaces face. With multi-mesh editing, the brush works on the checked meshes and only on their checked materials. Normal edits are saved with the character card. It works on the 3D model only; the 2D view can still be panned and zoomed.")); }
+            if (NormalsToolAvailable) { ids.Add(NormalsTool); labels.Add(new GUIContent("Normals   X", "Paint the direction a surface faces to change how light falls on it. Paint on the 3D model. In multi-mesh editing, the brush works on the checked meshes and materials. Save your project to reopen the edits, or send them to the character to keep them after closing the project.")); }
+            // By Claude (0.50.78): Clone is the last tile, right of Normals (user request).
+            if (CloneToolAvailable) { ids.Add(CloneTool); labels.Add(CloneToolContent); }
             if (!ids.Contains(tool) || (IsNormalTarget && tool == 3)) tool = ids[0];
             GUILayout.BeginHorizontal();
             for (int i = 0; i < ids.Count; i++)
@@ -343,12 +414,12 @@ namespace ClothingFitPreview
                     style.Draw(tile, hover, false, false, false);
                     Color before = GUI.color;
                     GUI.color = GUI.enabled ? Color.white : new Color(1, 1, 1, .45f);
-                    Texture2D icon = id == NormalsTool ? theme.NormalsIcon() : ToolCursorBadge.ToolbarIcon(ToolGlyph(id)); // By Claude (0.46.0)
+                    Texture2D icon = id == NormalsTool ? theme.NormalsIcon() : id == CloneTool ? theme.CloneIcon() : ToolCursorBadge.ToolbarIcon(ToolGlyph(id)); // By Claude (0.46.0, 0.50.77)
                     if (icon) GUI.DrawTexture(new Rect(tile.center.x - 11, tile.y + 5, 22, 22), icon, ScaleMode.ScaleToFit);
                     GUI.color = before;
                     GUIStyle label = ToolTileLabel(on, accent);
-                    GUI.Label(new Rect(tile.x, tile.y + 27, tile.width, 14), name, label);
-                    if (key.Length > 0) GUI.Label(new Rect(tile.x, tile.y + 40, tile.width, 12), key, ToolTileKey);
+                    ScaledWindowControls.Label(new Rect(tile.x, tile.y + 27, tile.width, 14), name, label);
+                    if (key.Length > 0) ScaledWindowControls.Label(new Rect(tile.x, tile.y + 40, tile.width, 12), key, ToolTileKey);
                 }
             }
             if (IsNormalTarget && !PaintAcrossCheckedMeshes)

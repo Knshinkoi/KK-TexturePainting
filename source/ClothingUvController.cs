@@ -31,6 +31,7 @@ namespace ClothingFitPreview
             internal byte[] First, Second;
             internal byte[] Third; // By Claude (0.46.0): painted normals ("N" entry)
             internal Vector4[] Tangents; // reused while normals are painted
+            internal Vector3[] RestNormals; // source normals for live strokes on expression meshes
             internal float PreviewUntil; // By Claude (0.47.3): a normals stroke is shown live on Copy (expires)
         }
 
@@ -238,16 +239,6 @@ namespace ClothingFitPreview
             return data!=null && data.version==Format && data.data.TryGetValue(key,out bytes) ? bytes as byte[] : null;
         }
 
-        private static PluginData WithPatch(PluginData from, string key, byte[] patch)
-        {
-            if(from!=null && from.version!=Format)
-                throw new InvalidOperationException("These UV edits were saved by a different Clothing Fit version.");
-            var result=new PluginData {version=Format};
-            if(from!=null)foreach(var entry in from.data)result.data[entry.Key]=entry.Value;
-            if(patch==null)result.data.Remove(key); else result.data[key]=patch;
-            return result.data.Count==0?null:result;
-        }
-
         internal static void Commit(ChaControl character, Renderer renderer, int channel, Vector2[] edited)
         {
             string reason;
@@ -260,36 +251,15 @@ namespace ClothingFitPreview
         {
             CharacterUvPart characterPart=PartOf(ChaControl,renderer);
             if(characterPart!=CharacterUvPart.None){CommitPart(renderer,characterPart,channel,edited);return;}
-            int slot=Slot(ChaControl,renderer), outfit=ChaControl.fileStatus.coordinateType;
+            int slot=Slot(ChaControl,renderer);
             string part=PartKey(ChaControl,slot);
             if(part==null)throw new InvalidOperationException("Wait for the clothing to finish loading.");
             Mesh source=SourceForEdit(renderer);
             string path=RendererKey(ChaControl,ChaControl.objClothes[slot].transform,renderer,part);
             string key=path+PaintingMeshIdentity.Topology(source)+"|";
             string channelKey=key+channel;
-            var oldCurrent=GetClothesExtData(-1);
-            RememberLoadedOutfit(outfit,oldCurrent);
-            byte[] bytes=EncodeEdit(source,Patch(oldCurrent,channelKey),channel,edited);
-            var newCurrent=WithPatch(oldCurrent,channelKey,bytes);
-            // nowCoordinate and chaFile.coordinate are distinct in Koikatsu.
-            // Update both at commit so switching away or saving a card directly
-            // keeps this edit; preserve unrelated patches in each copy.
-            var oldStored=GetClothesExtData(outfit);
-            var newStored=WithPatch(oldStored,channelKey,bytes);
-            SetClothesExtData(newCurrent,-1);
-            try
-            {
-                SetClothesExtData(newStored,outfit);
-                Apply(renderer,path,newCurrent,true);
-            }
-            catch
-            {
-                SetClothesExtData(oldCurrent,-1);
-                SetClothesExtData(oldStored,outfit);
-                Apply(renderer,path,oldCurrent,true);
-                throw;
-            }
-            nextScan=0;
+            byte[] bytes=EncodeEdit(source,WorkingPatch(channelKey),channel,edited);
+            StageProjectPatch(channelKey,bytes,renderer,path);
         }
 
         // Body and face edits have one stored copy each: KKAPI saves those sections
@@ -299,19 +269,8 @@ namespace ClothingFitPreview
             Mesh source=SourceForEdit(renderer);
             string path=PartRendererKey(ChaControl,renderer,part);
             string channelKey=path+PaintingMeshIdentity.Topology(source)+"|"+channel;
-            var oldData=GetPartData(part);
-            RememberLoadedPart(part,oldData);
-            byte[] bytes=EncodeEdit(source,Patch(oldData,channelKey),channel,edited);
-            var newData=WithPatch(oldData,channelKey,bytes);
-            SetPartData(part,newData);
-            try { Apply(renderer,path,newData,true); }
-            catch
-            {
-                SetPartData(part,oldData);
-                Apply(renderer,path,oldData,true);
-                throw;
-            }
-            nextScan=0;
+            byte[] bytes=EncodeEdit(source,WorkingPatch(channelKey),channel,edited);
+            StageProjectPatch(channelKey,bytes,renderer,path);
         }
 
         private Mesh SourceForEdit(Renderer renderer)
@@ -370,26 +329,19 @@ namespace ClothingFitPreview
                 if(binding!=null)Release(renderer,binding);
                 return;
             }
-            if(binding==null)
+            bool newBinding=binding==null;
+            bool morphs=source.blendShapeCount>0;
+            if(newBinding || (morphs && !SameBytes(binding.Third,third)))
             {
-                var copy=UnityEngine.Object.Instantiate(source);
-                try
-                {
-                    copy.name=source.name; copy.hideFlags=HideFlags.DontSave;
-                    if(first!=null)copy.uv=a;
-                    if(second!=null)copy.uv2=b;
-                    if(third!=null)SetNormals(copy,source,c,null);
-                    Assign(renderer,copy);
-                }
-                catch { UnityEngine.Object.Destroy(copy); throw; }
-                binding=new Binding{Renderer=renderer,Source=source,Copy=copy};
-                active.Add(renderer,binding);
+                if(newBinding) binding=new Binding{Renderer=renderer,Source=source};
+                ReplaceCopy(binding,first!=null?a:null,second!=null?b:null,sourceNormals,third!=null?c:null);
+                if(newBinding) active.Add(renderer,binding);
             }
             else
             {
                 if(first!=null || binding.First!=null)binding.Copy.uv=a;
                 if(second!=null || binding.Second!=null)binding.Copy.uv2=b;
-                if(third!=null)binding.Tangents=SetNormals(binding.Copy,source,c,binding.Tangents);
+                if(third!=null) SetWorkingNormals(binding,c);
                 else if(restoreNormals)
                 {
                     binding.Copy.normals=sourceNormals;
@@ -398,6 +350,40 @@ namespace ClothingFitPreview
                 if(visible!=binding.Copy)Assign(renderer,binding.Copy);
             }
             binding.Key=key;binding.First=first;binding.Second=second;binding.Third=third;binding.PreviewUntil=0;
+        }
+
+        private static void ReplaceCopy(Binding binding,Vector2[] uv,Vector2[] uv2,Vector3[] original,Vector3[] edited)
+        {
+            Mesh source=binding.Source, previous=binding.Copy;
+            var copy=UnityEngine.Object.Instantiate(source);
+            Vector4[] tangents=null;
+            try
+            {
+                copy.name=source.name;
+                copy.hideFlags=HideFlags.DontSave;
+                if(uv!=null) copy.uv=uv;
+                if(uv2!=null) copy.uv2=uv2;
+                if(edited!=null)
+                    tangents=source.blendShapeCount>0 ? ExpressionNormals.Apply(copy,source,original,edited,null,true)
+                        : SetNormals(copy,source,edited,null);
+                Assign(binding.Renderer,copy);
+            }
+            catch { UnityEngine.Object.Destroy(copy); throw; }
+            binding.Copy=copy;
+            binding.Tangents=tangents;
+            if(source.blendShapeCount>0 && original!=null) binding.RestNormals=original;
+            if(previous) UnityEngine.Object.Destroy(previous);
+        }
+
+        private static void SetWorkingNormals(Binding binding,Vector3[] edited)
+        {
+            if(binding.Source.blendShapeCount==0)
+                binding.Tangents=SetNormals(binding.Copy,binding.Source,edited,binding.Tangents);
+            else
+            {
+                if(binding.RestNormals==null) binding.RestNormals=binding.Source.normals;
+                binding.Tangents=ExpressionNormals.Apply(binding.Copy,binding.Source,binding.RestNormals,edited,binding.Tangents,false);
+            }
         }
 
         private static bool SameBytes(byte[] a,byte[] b)
@@ -452,37 +438,22 @@ namespace ClothingFitPreview
             string path,reason;
             if(!TryNormalEdit(character,renderer,out part,out path,out reason))throw new InvalidOperationException(reason);
             var controller=character.GetComponent<ClothingUvController>();
-            if(part==CharacterUvPart.None)controller.CommitOutfitNormals(renderer,path,edited);
-            else controller.CommitNormalsPart(renderer,part,path,edited);
-        }
-
-        private void CommitNormalsPart(Renderer renderer,CharacterUvPart part,string path,Vector3[] edited)
-        {
-            Mesh source=SourceForEdit(renderer);
+            var source=controller.SourceForEdit(renderer);
             string key=path+PaintingMeshIdentity.Topology(source)+"|N";
-            var oldData=GetPartData(part);
-            RememberLoadedPart(part,oldData);
-            byte[] bytes=ClothingNormalPatch.Encode(source.normals,edited);
-            var newData=WithPatch(oldData,key,bytes);
-            SetPartData(part,newData);
-            try { Apply(renderer,path,newData,true); }
-            catch
-            {
-                SetPartData(part,oldData);
-                Apply(renderer,path,oldData,true);
-                throw;
-            }
-            nextScan=0;
+            controller.StageProjectPatch(key,ClothingNormalPatch.Encode(source.normals,edited),renderer,path);
         }
 
         // While a stroke is painted: show these normals on our copy right away (no card
         // write). False when the mesh has no copy of ours yet; then commit instead.
-        internal static bool PreviewNormals(ChaControl character, Renderer renderer, Vector3[] normals)
+        internal static bool PreviewNormals(ChaControl character, Renderer renderer, Vector3[] normals, bool includeExpressions=false)
         {
             var controller=character?character.GetComponent<ClothingUvController>():null;
             Binding binding;
             if(!controller || !renderer || !controller.active.TryGetValue(renderer,out binding) || !binding.Copy || MeshForRenderer(renderer)!=binding.Copy)return false;
-            binding.Tangents=SetNormals(binding.Copy,binding.Source,normals,binding.Tangents);
+            if(includeExpressions && binding.Source.blendShapeCount>0)
+                ReplaceCopy(binding,binding.First!=null?binding.Copy.uv:null,binding.Second!=null?binding.Copy.uv2:null,
+                    binding.RestNormals??binding.Source.normals,normals);
+            else SetWorkingNormals(binding,normals);
             binding.PreviewUntil=Time.unscaledTime+1f; // By Claude (0.47.3)
             return true;
         }
@@ -502,13 +473,18 @@ namespace ClothingFitPreview
         protected override void OnReload(GameMode mode,bool maintainState)
         {
             base.OnReload(mode,maintainState);
-            if (!maintainState) SnapshotLoadedCard();
+            if (!maintainState)
+            {
+                DropProjectPreview();
+                SnapshotLoadedCard();
+            }
             Invalidate();
         }
 
         protected override void OnCoordinateBeingLoaded(ChaFileCoordinate coordinate,bool maintainState)
         {
             base.OnCoordinateBeingLoaded(coordinate,maintainState);
+            InvalidateProjectCoordinate();
             Invalidate();
         }
 
@@ -522,12 +498,16 @@ namespace ClothingFitPreview
 
         private void LateUpdate()
         {
-            if(Time.unscaledTime<nextScan || !Started || !ChaControl || ChaControl.nowCoordinate==null ||
-                ChaControl.nowCoordinate.clothes==null || ChaControl.objClothes==null)return;
+            if(Time.unscaledTime>=nextScan && Started) RefreshMeshBindings();
+        }
+
+        internal void RefreshMeshBindings()
+        {
+            if(!ChaControl || ChaControl.nowCoordinate==null || ChaControl.nowCoordinate.clothes==null || ChaControl.objClothes==null)return;
             nextScan=Time.unscaledTime+.55f;
-            var data=GetClothesExtData(-1);
-            var bodyData=ChaControl.objBody?GetBodyExtData():null;
-            var faceData=ChaControl.objHead?GetFaceExtData():null;
+            var data=WorkingSection(CharacterUvPart.None);
+            var bodyData=ChaControl.objBody?WorkingSection(CharacterUvPart.Body):null;
+            var faceData=ChaControl.objHead?WorkingSection(CharacterUvPart.Face):null;
             int outfit=ChaControl.fileStatus.coordinateType;
             if(lastData!=data || lastBodyData!=bodyData || lastFaceData!=faceData || outfit!=lastOutfit)
             {checkedMesh.Clear();checkedKey.Clear();lastData=data;lastBodyData=bodyData;lastFaceData=faceData;lastOutfit=outfit;}

@@ -62,7 +62,7 @@ namespace ClothingFitPreview
         {
             get
             {
-                return CanImportImage && document.Active != null && !document.Active.IsOriginal && !document.Active.Locked &&
+                return !IsNormalTarget && CanImportImage && document.Active != null && !document.Active.IsOriginal && !document.Active.Locked &&
                     document.Active.Visible && document.Active.Tiles.Count > 0 && LinkedLayerEmpty;
             }
         }
@@ -83,14 +83,15 @@ namespace ClothingFitPreview
             {
                 if (document == null) return "Choose a texture first.";
                 if (IsNormalTarget) return "Normal map layers cannot be transformed: moving or rotating them would point their relief the wrong way.";
-                if (PaintAcrossCheckedMeshes) return "Layers are transformed on one texture at a time. Turn off painting several meshes at once first.";
+                // By Claude (0.50.126): the old "turn off painting several meshes" text showed even when Transform was available.
+                string block = SharedPlacementBlock; if (block != null) return block;
                 if (UvEditing) return "Finish UV editing to transform a layer.";
-                if (document.Active.IsOriginal) return "The Original texture layer cannot be moved. Choose a painted layer.";
+                if (document.Active.IsOriginal) return "The Base texture layer cannot be moved. Choose a painted layer.";
                 if (document.Active.Locked) return "This layer is locked. Untick Lock to transform it.";
                 if (!document.Active.Visible) return "This layer is hidden. Show it to transform it.";
                 if (document.Active.Tiles.Count == 0) return "This layer is empty. Paint on it first.";
                 if (!LinkedLayerEmpty) return "This layer also has linked overtex1 paint, which would no longer line up. Transform is unavailable for it.";
-                return "Move, resize, rotate or tile everything painted on the selected layer, with the same handles as Import image. Apply changes the layer itself; Undo puts it back. Cancel changes nothing.";
+                return "Move, resize, rotate or tile everything painted on the selected layer, with the same handles as Import image. Apply changes the layer itself; Undo puts it back. Cancel changes nothing." + PlacementScopeNote(true);
             }
         }
 
@@ -142,7 +143,7 @@ namespace ClothingFitPreview
                     }
                 }
             var image = new Texture2D(bw, bh, TextureFormat.RGBA32, false, false) { hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
-            var next = new ImagePlacement { Document = document, Image = image, Pixels = pixels, Name = layer.Name };
+            var next = new ImagePlacement { Document = document, Image = image, Width = bw, Height = bh, Pixels = pixels, Name = layer.Name };
             try
             {
                 image.SetPixels32(pixels); image.Apply(false, false);
@@ -175,7 +176,9 @@ namespace ClothingFitPreview
             var p = placement;
             if (Busy || gesture || finishStroke || document.InStroke) throw new InvalidOperationException("Let the current paint operation finish before applying the transform.");
             if (p.Tile && TooManyTiles(p, document.Width, document.Height)) throw new InvalidOperationException("The layer is too small to tile. Make it larger first.");
-            byte[] crop = p.CropToMeshUvs && UpdatePlacementMask(true) ? placementMask : null;
+            if (placementInSelection && !PlacementFacesActive && !PlacementColorsActive)
+                throw new InvalidOperationException("The selection is empty. Make a selection or turn off Crop to selection before applying.");
+            byte[] crop = UpdatePlacementMask(true) ? placementMask : null;
             var tiles = ResampleLayer(p, document.Width, document.Height, crop);
             EnsureWorkspaceGrowth((long)tiles.Count * TexturePaintDocument.TileBytes);
             document.ReplaceLayerContent(p.TransformLayer, tiles);

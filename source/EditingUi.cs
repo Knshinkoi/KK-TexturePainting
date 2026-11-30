@@ -82,7 +82,7 @@ namespace ClothingFitPreview
                     Rect inside=new Rect(r.x+2,r.y+2,r.width-4,r.height-4);
                     GUI.color=current?new Color(.08f,.37f,.18f,dim):new Color(.035f,.065f,.055f,dim);
                     GUI.DrawTexture(inside,Texture2D.whiteTexture);GUI.color=Color.white;
-                    GUI.Label(r,current?"ON   Turn editing off":texturePreviewMode?"OFF   Turn editing on (preview hidden)":"OFF   Turn editing on",toggleLabel);
+                    ScaledWindowControls.Label(r,current?"ON   Turn editing off":texturePreviewMode?"OFF   Turn editing on (preview hidden)":"OFF   Turn editing on",toggleLabel);
                 }
                 finally{GUI.color=previous;}
             }
@@ -108,7 +108,7 @@ namespace ClothingFitPreview
                     Rect inside=new Rect(r.x+2,r.y+2,r.width-4,r.height-4);
                     GUI.color=current?new Color(.08f,.37f,.18f,dim):new Color(.035f,.065f,.055f,dim);
                     GUI.DrawTexture(inside,Texture2D.whiteTexture);GUI.color=Color.white;
-                    GUI.Label(r,compact?(current?"ON":"OFF"):(current?"ON   Turn editing off":"OFF   Turn editing on"),toggleLabel);
+                    ScaledWindowControls.Label(r,compact?(current?"ON":"OFF"):(current?"ON   Turn editing off":"OFF   Turn editing on"),toggleLabel);
                 }
                 finally{GUI.color=previous;}
             }

@@ -40,6 +40,16 @@ namespace ClothingFitPreview
             if(inspectionScrollBounds.width <= 0 || inspectionScrollBounds.height <= 0) return;
             haveInspectionScrollBounds = true;
             FinishInspectionAnchor(inspectionScrollBounds, inspectionScrollBounds.height / scrollView.height, ref scroll);
+            if (draggingProjects)
+            {
+                Vector2 mouse=GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
+                if (inspectionScrollBounds.Contains(mouse))
+                {
+                    float top=mouse.y-inspectionScrollBounds.yMin, bottom=inspectionScrollBounds.yMax-mouse.y;
+                    float direction=Mathf.Clamp01(1f-bottom/36f)-Mathf.Clamp01(1f-top/36f);
+                    scroll.y=Mathf.Max(0f,scroll.y+direction*480f*Mathf.Min(Time.unscaledDeltaTime,.05f));
+                }
+            }
         }
 
         private static Rect InspectionScreenRect(Rect local)

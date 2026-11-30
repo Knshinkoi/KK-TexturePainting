@@ -27,7 +27,7 @@ namespace ClothingFitPreview
                 return TexturePaintWrapMode.DistanceRound;
             return gesture||Busy?imageWrapStrokeMode:InitialImageWrapMode;
         }
-        private static bool WrapReceiverVisible(TexturePaintSurface geometry,int face,UnityEngine.Vector3 bary)
+        internal static bool WrapReceiverVisible(TexturePaintSurface geometry,int face,UnityEngine.Vector3 bary)
         {
             if(geometry.Restrict&&!geometry.SelectedFaces.Contains(geometry.SourceFaces==null?face:geometry.SourceFaces[face]))return false;
             PaintCutout cutout=geometry.Surface==null?null:geometry.Surface.Cutout;

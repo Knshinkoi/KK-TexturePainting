@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using GUILayout = ClothingFitPreview.ExplainedGUILayout;
@@ -32,7 +32,7 @@ namespace ClothingFitPreview
             return list;
         }
 
-        private static Vector2 Pixel(Vector2 uv, Vector2 scale, Vector2 offset, int width, int height)
+        internal static Vector2 Pixel(Vector2 uv, Vector2 scale, Vector2 offset, int width, int height)
         {
             Vector2 t = Vector2.Scale(uv, scale) + offset;
             if (float.IsNaN(t.x) || float.IsNaN(t.y) || float.IsInfinity(t.x) || float.IsInfinity(t.y) || Mathf.Abs(t.x) > 10000 || Mathf.Abs(t.y) > 10000)
@@ -43,11 +43,20 @@ namespace ClothingFitPreview
         private static float Cross(Vector2 a, Vector2 b) { return a.x * b.y - a.y * b.x; }
         private static int Mod(int value, int size) { int mod = value % size; return mod < 0 ? mod + size : mod; }
 
-        private static float SegmentDistance(Vector2 p, Vector2 a, Vector2 b)
+        private static float SegmentPosition(Vector2 point, Vector2 a, Vector2 b, out float distanceSquared)
         {
-            Vector2 ab = b - a; float length = ab.sqrMagnitude;
-            float t = length < 1e-12f ? 0 : Mathf.Clamp01(Vector2.Dot(p - a, ab) / length);
-            return (a + ab * t - p).magnitude;
+            Vector2 ab = b - a;
+            float length = ab.sqrMagnitude;
+            float t = length < 1e-12f ? 0 : Mathf.Clamp01(Vector2.Dot(point - a, ab) / length);
+            distanceSquared = (a + ab * t - point).sqrMagnitude;
+            return t;
+        }
+
+        private static float SegmentDistance(Vector2 point, Vector2 a, Vector2 b)
+        {
+            float squared;
+            SegmentPosition(point, a, b, out squared);
+            return Mathf.Sqrt(squared);
         }
 
         // Builds the tiles of the copied layer. source is the texture as shown
@@ -55,9 +64,17 @@ namespace ClothingFitPreview
         internal static Dictionary<int, byte[]> Build(byte[] source, int width, int height, Vector2 scale, Vector2 offset, bool repeat,
             Vector2[] before, Vector2[] after, int[] triangles, List<int> moved, Func<long, bool> allow, out int written)
         {
+            return BuildAtlas(source, width, height, width, height, scale, offset, repeat,
+                before, after, triangles, moved, allow, out written);
+        }
+
+        internal static Dictionary<int, byte[]> BuildAtlas(byte[] source, int sourceWidth, int sourceHeight,
+            int width, int height, Vector2 scale, Vector2 offset, bool repeat, Vector2[] before, Vector2[] after,
+            int[] triangles, List<int> moved, Func<long, bool> allow, out int written)
+        {
             written = 0;
             var tiles = new Dictionary<int, byte[]>();
-            if (source == null || width < 1 || height < 1 || source.Length != width * height * 4)
+            if (source == null || width < 1 || height < 1 || sourceWidth < 1 || sourceHeight < 1 || source.LongLength != (long)sourceWidth * sourceHeight * 4)
                 throw new InvalidOperationException("this texture's pixels are not ready");
             float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
             foreach (int t in moved)
@@ -74,9 +91,10 @@ namespace ClothingFitPreview
             int boxWidth = x1 - x0 + 1, boxHeight = y1 - y0 + 1;
             long area = (long)boxWidth * boxHeight;
             if (area > 16000000) throw new InvalidOperationException("the moved UVs cover too large an area");
-            if (allow != null && !allow(area * 17))
+            if (allow != null && !allow(area * 17 + before.LongLength * 40 + triangles.LongLength * 32 + moved.Count * 160L))
                 throw new InvalidOperationException("the painting memory limit is reached; save and close another texture edit first");
 
+            var footprints = UvCopyFootprint.Build(before, triangles, moved, scale, offset, sourceWidth, sourceHeight);
             var best = new float[area];
             var owner = new int[area];
             var blocked = new bool[area];
@@ -129,6 +147,8 @@ namespace ClothingFitPreview
             int columns = (width + TileSize - 1) / TileSize;
             var pixel = new byte[4];
             int cachedFace = -1; bool nearest = false;
+            var sourceFace = new UvCopyFootprint.Triangle();
+            bool sourceHasArea = false;
             Vector2 da = Vector2.zero, db = Vector2.zero, dc = Vector2.zero, sa = Vector2.zero, sb = Vector2.zero, sc = Vector2.zero; float faceDet = 1;
             for (int index = 0; index < area; index++)
             {
@@ -137,7 +157,9 @@ namespace ClothingFitPreview
                 {
                     cachedFace = t;
                     da = Pixel(after[triangles[t]], scale, offset, width, height); db = Pixel(after[triangles[t + 1]], scale, offset, width, height); dc = Pixel(after[triangles[t + 2]], scale, offset, width, height);
-                    sa = Pixel(before[triangles[t]], scale, offset, width, height); sb = Pixel(before[triangles[t + 1]], scale, offset, width, height); sc = Pixel(before[triangles[t + 2]], scale, offset, width, height);
+                    sa = Pixel(before[triangles[t]], scale, offset, sourceWidth, sourceHeight); sb = Pixel(before[triangles[t + 1]], scale, offset, sourceWidth, sourceHeight); sc = Pixel(before[triangles[t + 2]], scale, offset, sourceWidth, sourceHeight);
+                    sourceFace = new UvCopyFootprint.Triangle(sa, sb, sc);
+                    sourceHasArea = sourceFace.HasArea;
                     faceDet = Cross(db - da, dc - da);
                     // A plain move copies whole pixels, keeping the image sharp.
                     nearest = ((sb - sa) - (db - da)).sqrMagnitude < 1e-6f && ((sc - sa) - (dc - da)).sqrMagnitude < 1e-6f;
@@ -146,8 +168,16 @@ namespace ClothingFitPreview
                 if (!repeat && (x < 0 || y < 0 || x >= width || y >= height)) continue;
                 Vector2 q = new Vector2(x + .5f, y + .5f);
                 float v = Cross(q - da, dc - da) / faceDet, w = Cross(db - da, q - da) / faceDet;
-                Vector2 s = sa + (sb - sa) * v + (sc - sa) * w;
-                Sample(source, width, height, repeat, s, nearest, pixel);
+                bool border = !(v >= 0 && w >= 0 && v + w <= 1);
+                if (border && !nearest) ProjectToEdge(q, da, db, dc, ref v, ref w);
+                Vector2 s = nearest ? sa + (q - da) : sa + (sb - sa) * v + (sc - sa) * w;
+                if (!sourceHasArea || !SampleCovered(source, sourceWidth, sourceHeight, repeat, s, nearest, footprints[t / 3], sourceFace, pixel))
+                {
+                    // A subpixel or collapsed piece may cover no texel centres here.
+                    // Preserve the colour the original triangle itself sampled.
+                    if (border && nearest) ProjectToEdge(q, da, db, dc, ref v, ref w);
+                    Sample(source, sourceWidth, sourceHeight, repeat, sa + (sb - sa) * v + (sc - sa) * w, nearest, pixel);
+                }
                 int px = Mod(x, width), py = Mod(y, height);
                 int key = (py / TileSize) * columns + px / TileSize;
                 byte[] tile;
@@ -160,9 +190,70 @@ namespace ClothingFitPreview
             return tiles;
         }
 
+        private static void ProjectToEdge(Vector2 point, Vector2 a, Vector2 b, Vector2 c, ref float v, ref float w)
+        {
+            float distanceAB, distanceBC, distanceCA;
+            float ab = SegmentPosition(point, a, b, out distanceAB);
+            float bc = SegmentPosition(point, b, c, out distanceBC);
+            float ca = SegmentPosition(point, c, a, out distanceCA);
+            if (distanceAB <= distanceBC && distanceAB <= distanceCA)
+            {
+                v = ab; w = 0f;
+            }
+            else if (distanceBC <= distanceCA)
+            {
+                v = 1f - bc; w = bc;
+            }
+            else
+            {
+                v = 0f; w = 1f - ca;
+            }
+        }
+
         private static int Wrap(int value, int size, bool repeat) { return repeat ? Mod(value, size) : Math.Max(0, Math.Min(size - 1, value)); }
 
-        private static void Sample(byte[] source, int width, int height, bool repeat, Vector2 s, bool nearest, byte[] result)
+        private static bool SampleCovered(byte[] source, int width, int height, bool repeat, Vector2 s, bool nearest, UvCopyFootprint island, UvCopyFootprint.Triangle face, byte[] result)
+        {
+            // Take all four channels from the same geometric footprint. Mask
+            // values and RGB stored under zero alpha are valid artwork as well.
+            int x = Mathf.FloorToInt(s.x), y = Mathf.FloorToInt(s.y);
+            if (!nearest)
+            {
+                float fx = s.x - .5f, fy = s.y - .5f;
+                int left = Mathf.FloorToInt(fx), bottom = Mathf.FloorToInt(fy);
+                float tx = fx - left, ty = fy - bottom;
+                float r = 0, g = 0, b = 0, a = 0, total = 0;
+                for (int j = 0; j < 2; j++)
+                    for (int i = 0; i < 2; i++)
+                    {
+                        float weight = (i == 0 ? 1f - tx : tx) * (j == 0 ? 1f - ty : ty);
+                        if (weight <= 0 || !island.Covers(face, left + i, bottom + j))
+                            continue;
+                        int at = 4 * (Wrap(bottom + j, height, repeat) * width + Wrap(left + i, width, repeat));
+                        r += weight * source[at];
+                        g += weight * source[at + 1];
+                        b += weight * source[at + 2];
+                        a += weight * source[at + 3];
+                        total += weight;
+                    }
+        
+                if (total > 0)
+                {
+                    result[0] = (byte)Mathf.RoundToInt(r / total);
+                    result[1] = (byte)Mathf.RoundToInt(g / total);
+                    result[2] = (byte)Mathf.RoundToInt(b / total);
+                    result[3] = (byte)Mathf.RoundToInt(a / total);
+                    return true;
+                }
+            }
+        
+            if ((!nearest || !island.Covers(face, x, y)) && !island.Nearest(s, out x, out y))
+                return false;
+            Buffer.BlockCopy(source, 4 * (Wrap(y, height, repeat) * width + Wrap(x, width, repeat)), result, 0, 4);
+            return true;
+        }
+
+        internal static void Sample(byte[] source, int width, int height, bool repeat, Vector2 s, bool nearest, byte[] result)
         {
             if (nearest)
             {
@@ -239,11 +330,13 @@ namespace ClothingFitPreview
             bool previous = GUI.enabled;
             GUI.enabled = previous && faces > 0 && !UvSpreadActive && uvMouseId == 0 && !Busy && !gesture && !uvCopyRequested;
             if (GUILayout.Button(new GUIContent(faces > 0 ? "Copy texture to moved UVs (" + faces + (faces == 1 ? " face)" : " faces)") : "Copy texture to moved UVs",
+                theme.CardPictureIcon, // By Claude (0.50.141)
                 "Use this after moving an island to an empty part of the texture, for example one of two arms that share the same spot. " +
                 "It copies what the texture showed at the island's old spot to its new spot, on every texture of this material (main texture, masks and normal maps), " +
                 "as a new \"Moved UVs\" layer on top. Both parts then look the same as before, but painting one no longer changes the other. " +
-                "Only the selected mesh is copied. The UV editor reopens afterwards, so UV Undo starts over. " +
-                "To keep the result, use Send all textures to Material Editor, then save the card.")))
+                "Only the selected mesh is copied. Ctrl+Z removes the copy from every texture at once; the island stays moved. " +
+                "To keep the result, use Send all textures to Material Editor, then save the card."),
+                faces > 0 && GUI.enabled ? theme.CardLit : theme.CardImageButton)) // By Claude (0.50.141): lit while moves wait for a copy
                 RequestUvTextureCopy(false);
             GUI.enabled = previous;
             if (faces > 0) GUILayout.Label("Moved but not copied yet: the moved part still shows what was in its new spot.", theme.MeshDetail);
@@ -265,13 +358,14 @@ namespace ClothingFitPreview
         {
             if (!uvCopyReopen || Event.current == null || Event.current.type != EventType.Layout) return;
             uvCopyReopen = false;
-            if (uvEditActive || !CanEditTarget || MultiMeshPainting || Busy || gesture) { uvCopyKeep = null; return; }
-            try { BeginUvEditing(); uvColorsOpen = uvCopyReopenColors; }
-            catch (Exception ex) { EndUvEditing(); uvCopyKeep = null; Message("UV editing: " + ex.Message); }
+            if (uvEditActive || !CanEditTarget || MultiMeshPainting || Busy || gesture) { uvCopyKeep = null; DropUvHistoryStash(); return; }
+            try { OpenUvEditorWithGuide(showUvsBeforeReopen); uvColorsOpen = uvCopyReopenColors; RestoreUvHistoryAfterCopy(); }
+            catch (Exception ex) { DropUvHistoryStash(); EndUvEditing(); uvCopyKeep = null; Message("UV editing: " + ex.Message); }
         }
 
         private void TickUvTextureCopy()
         {
+            TickUvIslandRoom();
             if (!uvCopyRequested || Busy || gesture || HasPendingConfirmation) return;
             uvCopyRequested = false;
             bool close = uvCopyThenClose; uvCopyThenClose = false;
@@ -315,6 +409,9 @@ namespace ClothingFitPreview
             Vector2[] before = uvCopyFrom, after = MainUvSlice();
             int[] faces = (int[])uvMainTriangles.Clone();
             var done = uvCopyDone ?? new HashSet<TexturePaintDocument>();
+            var doneBefore = new HashSet<TexturePaintDocument>(done); // By Claude (0.50.123)
+            var groupDocs = new List<TexturePaintDocument>(); var groupBefore = new List<object>(); var groupAfter = new List<object>();
+            StashUvHistory();
             var modes = UvCopyModes(SourceMaterial(), channel, piece, at);
             var copied = new List<string>(); var skipped = new List<string>(); int already = 0;
             try
@@ -327,7 +424,9 @@ namespace ClothingFitPreview
                         ChooseTarget(piece, at, m, true);
                         if (document == null || target != piece || slot != at) { skipped.Add(Modes[m] + " (could not be opened)"); continue; }
                         if (done.Contains(document)) { already++; continue; }
+                        object undoBefore = document.UndoToken;
                         CopyMovedTexture(document, before, after, faces, moved);
+                        groupDocs.Add(document); groupBefore.Add(undoBefore); groupAfter.Add(document.UndoToken);
                         done.Add(document); copied.Add(Modes[m]);
                     }
                     catch (Exception ex) { skipped.Add(Modes[m] + " (" + ex.Message + ")"); }
@@ -345,6 +444,10 @@ namespace ClothingFitPreview
                 }
                 catch (Exception ex) { skipped.Add("returning to " + Modes[startMode] + " (" + ex.Message + ")"); }
             }
+            // By Claude (0.50.123): one Undo step over every texture the copy went to.
+            if (groupDocs.Count > 0) multiHistory.RecordFinishedGroup(groupDocs, groupBefore, groupAfter, document);
+            if (close) DropUvHistoryStash();
+            else if (groupDocs.Count > 0) uvCopyStepPending = new UvCopyStep { FromBefore = before, DoneBefore = doneBefore }; // nothing copied: the history alone comes back
             // An unfinished copy keeps the old spot, so pressing again retries only what is missing.
             uvCopyKeep = skipped.Count == 0 || close ? null : new UvCopyKeep { Renderer = piece, Slot = at, Channel = channel, From = before, Done = done };
             if (close) EndUvEditing();

@@ -344,6 +344,7 @@ namespace ClothingFitPreview
             if(current==null || activeMaskBinding==null || current.EditIdentity!=activeMaskBinding.EditIdentity)return false;
             string oldKey=MaskDocumentKey(activeMaskBinding),newKey=MaskDocumentKey(current);
             if(newKey==oldKey)return true;
+            if(MaskAliasesDiverged(document,target,slot,LookupOriginalMaskMaterial(target,slot),current))return false;
             DocumentEntry entry,existing;
             if(!documents.TryGetValue(oldKey,out entry) || entry.Document!=document ||
                 (documents.TryGetValue(newKey,out existing) && existing.Document!=document))return false;
@@ -361,7 +362,11 @@ namespace ClothingFitPreview
         private bool RedMaskUsesFourthColor
         { get { var binding = ResolveClothingMask(); return binding != null && binding.RedUsesFourthColor; } }
 
-        private void DirtyClothingMaskPreview() { maskOutputDirty = true; }
+        private void DirtyClothingMaskPreview()
+        {
+            maskOutputDirty = true;
+            DirtyMultiClothingMask(document);
+        }
 
         // Poll the few shader controls the vanilla generator actually consumes,
         // without allocating readbacks or blitting a full texture while idle.
@@ -424,13 +429,7 @@ namespace ClothingFitPreview
                 drawnMaskBinding = binding;
                 clothingMaskPreviewMaterial = new Material(binding.Creator);
                 clothingMaskPreviewMaterial.hideFlags = HideFlags.HideAndDontSave;
-                var reference = binding.Output;
-                clothingMaskPreviewRt = new RenderTexture(reference.width, reference.height, 0, reference.format,
-                    reference.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
-                clothingMaskPreviewRt.name = "CF private clothing color preview"; clothingMaskPreviewRt.hideFlags = HideFlags.HideAndDontSave;
-                clothingMaskPreviewRt.wrapMode = reference.wrapMode; clothingMaskPreviewRt.filterMode = reference.filterMode;
-                clothingMaskPreviewRt.useMipMap = reference.useMipMap;
-                if (!clothingMaskPreviewRt.Create()) throw new InvalidOperationException("Could not allocate the garment color preview.");
+                clothingMaskPreviewRt = CreateClothingMaskImage(binding.Output);
             }
             if (Time.realtimeSinceStartup >= nextGeneratorCheck)
             {
@@ -440,19 +439,35 @@ namespace ClothingFitPreview
             }
             if ((maskOutputDirty || mask != lastMaskInput) && maskDrawFrame != Time.frameCount)
             {
-                RenderTexture previous = RenderTexture.active;
-                bool srgb = GL.sRGBWrite;
-                try
-                {
-                    clothingMaskPreviewMaterial.CopyPropertiesFromMaterial(binding.Creator);
-                    clothingMaskPreviewMaterial.SetTexture("_ColorMask", mask);
-                    GL.sRGBWrite = true; // Same convention as the vanilla generator.
-                    Graphics.Blit(binding.Base, clothingMaskPreviewRt, clothingMaskPreviewMaterial, 0);
-                    lastMaskInput = mask; maskOutputDirty = false; maskDrawFrame = Time.frameCount;
-                }
-                finally { GL.sRGBWrite = srgb; RenderTexture.active = previous; }
+                BlitClothingMask(binding, clothingMaskPreviewMaterial, mask, clothingMaskPreviewRt);
+                lastMaskInput = mask; maskOutputDirty = false; maskDrawFrame = Time.frameCount;
             }
             BindLiveTexture("_MainTex", clothingMaskPreviewRt);
+        }
+
+        private static RenderTexture CreateClothingMaskImage(RenderTexture reference)
+        {
+            var result = new RenderTexture(reference.width, reference.height, 0, reference.format,
+                reference.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
+            result.name = "CF private clothing color preview"; result.hideFlags = HideFlags.HideAndDontSave;
+            result.wrapMode = reference.wrapMode; result.filterMode = reference.filterMode; result.useMipMap = reference.useMipMap;
+            if (result.Create()) return result;
+            UnityEngine.Object.Destroy(result);
+            throw new InvalidOperationException("Could not allocate the garment color preview.");
+        }
+
+        private static void BlitClothingMask(ClothingColorMaskBinding binding, Material copy, Texture input, RenderTexture output)
+        {
+            RenderTexture previous = RenderTexture.active;
+            bool srgb = GL.sRGBWrite;
+            try
+            {
+                copy.CopyPropertiesFromMaterial(binding.Creator);
+                copy.SetTexture("_ColorMask", input);
+                GL.sRGBWrite = true;
+                Graphics.Blit(binding.Base, output, copy, 0);
+            }
+            finally { GL.sRGBWrite = srgb; RenderTexture.active = previous; }
         }
 
         private void ReleaseClothingMaskPreview()

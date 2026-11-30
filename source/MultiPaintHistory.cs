@@ -12,6 +12,10 @@ namespace ClothingFitPreview
             internal WeakReference Document;
             internal object Before, After;
             internal bool ObserveOnly;
+            internal Func<bool,bool> GeometryReady;
+            internal Action<bool> MoveGeometry;
+            internal Action RefreshGeometry;
+            internal bool MemberClosed;
             internal bool Changed { get { return Before != After; } }
         }
 
@@ -51,6 +55,33 @@ namespace ClothingFitPreview
                     pending.Add(new Entry { Document = new WeakReference(viewed), Before = viewed.UndoToken, ObserveOnly = true });
             }
             catch { Cancel(); throw; }
+        }
+
+        // By Claude (0.50.123): one Undo step over steps that were already made one texture at a time
+        // (Copy texture to moved UVs opens each texture of the material in turn). The texture shown
+        // afterwards is observed, so its Ctrl+Z finds this group even when it took no part.
+        internal void RecordFinishedGroup(IList<TexturePaintDocument> docs, IList<object> before, IList<object> after, TexturePaintDocument viewed,
+            Func<bool,bool> geometryReady = null, Action<bool> moveGeometry = null, Action refreshGeometry = null)
+        {
+            if (IsOpen || docs == null || before == null || after == null || docs.Count != before.Count || docs.Count != after.Count) return;
+            var group = new List<Entry>();
+            bool changed = false, sawViewed = false;
+            for (int i = 0; i < docs.Count; i++)
+            {
+                if (docs[i] == null) continue;
+                group.Add(new Entry { Document = new WeakReference(docs[i]), Before = before[i], After = after[i] });
+                changed |= before[i] != after[i];
+                if (docs[i] == viewed) sawViewed = true;
+            }
+            if (!changed) return;
+            group[0].GeometryReady = geometryReady;
+            group[0].MoveGeometry = moveGeometry;
+            group[0].RefreshGeometry = refreshGeometry;
+            if (viewed != null && !sawViewed)
+                group.Add(new Entry { Document = new WeakReference(viewed), Before = viewed.UndoToken, After = viewed.UndoToken, ObserveOnly = true });
+            undo.Add(group);
+            if (undo.Count > 40) Prune(undo, false);
+            Prune(redo, true);
         }
 
         internal void Commit()
@@ -106,6 +137,8 @@ namespace ClothingFitPreview
         {
             Predicate<List<Entry>> contains = delegate(List<Entry> group)
             {
+                if (group[0].MoveGeometry != null && group.Exists(entry=>entry.Changed && entry.Document.Target==closed))
+                { group[0].MemberClosed = true; return false; }
                 group.RemoveAll(delegate(Entry entry) { return entry.ObserveOnly && entry.Document.Target == closed; });
                 return group.Exists(delegate(Entry entry) { return entry.Document.Target == closed; });
             };
@@ -187,7 +220,7 @@ namespace ClothingFitPreview
                 // its own Undo history (pushed out by later edits, or the texture is gone) can never be
                 // undone as a whole. Retire the link, so the remaining textures undo their own parts
                 // normally instead of staying blocked. A step still present under later edits is kept.
-                if (!forward && Expired(found)) { history.RemoveAt(index); continue; }
+                if (!forward && found[0].MoveGeometry == null && Expired(found)) { history.RemoveAt(index); continue; }
                 return found;
             }
             return null;
@@ -209,6 +242,7 @@ namespace ClothingFitPreview
             if (active == null || IsOpen) return false;
             var group = FindGroup(active, forward);
             if (group == null) return forward ? active.CanRedo : active.CanUndo;
+            if (group[0].MemberClosed) return false;
             foreach (var entry in group)
             {
                 if (!entry.Changed) continue;
@@ -225,6 +259,38 @@ namespace ClothingFitPreview
             if (group == null)
             {
                 if (forward) active.Redo(); else active.Undo();
+                return;
+            }
+            var paired = group[0];
+            if (paired.MoveGeometry != null)
+            {
+                if (!paired.GeometryReady(forward)) return;
+                paired.MoveGeometry(forward);
+                int completed = 0;
+                try
+                {
+                    for (; completed < group.Count; completed++)
+                    {
+                        var entry = group[completed];
+                        if (!entry.Changed) continue;
+                        var doc = (TexturePaintDocument)entry.Document.Target;
+                        if (forward) doc.Redo(); else doc.Undo();
+                    }
+                }
+                catch
+                {
+                    for(int i=completed-1;i>=0;i--)
+                    {
+                        var entry=group[i]; if(!entry.Changed)continue;
+                        var doc=(TexturePaintDocument)entry.Document.Target;
+                        if(forward) doc.Undo(); else doc.Redo();
+                    }
+                    paired.MoveGeometry(!forward);
+                    throw;
+                }
+                (forward ? redo : undo).Remove(group);
+                (forward ? undo : redo).Add(group);
+                paired.RefreshGeometry();
                 return;
             }
             foreach (var entry in group)

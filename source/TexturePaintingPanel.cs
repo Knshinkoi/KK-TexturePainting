@@ -35,7 +35,13 @@ namespace ClothingFitPreview
         private TexturePaintDocument document;
         private Renderer target;
         private ChaControl character;
-        private int slot, mode, tool, channels, inspect, lastInspect = -1, uvChannel;
+        private int selectedTool;
+        private int tool
+        {
+            get { return selectedTool; }
+            set { if (value != CloneTool) pickingCloneSource = false; selectedTool = value; }
+        }
+        private int slot, mode, channels, inspect, lastInspect = -1, uvChannel;
         private bool active, enabled, disposed, showMirror, showFiles, showHelp;
         private bool showInspect = true, disableBodyDynamics;
         private bool previewEnabled = true, originalShown, straight, stabilized, gesture, finishStroke;
@@ -87,9 +93,9 @@ namespace ClothingFitPreview
         {
             get
             {
-                return active && !PaintSourceBlocked && !characterReloadPending && character && target && document != null &&
+                return active && !PaintSourceBlocked && !characterReloadPending && PaintRoot && target && document != null &&
                     !PaintTargetsHidden && (!MultiMeshPainting || PaintAcrossCheckedMeshes || HasCheckedPaintFocus) &&
-                    target.transform.IsChildOf(character.transform);
+                    OwnsPaintTransform(target.transform);
             }
         }
 
@@ -107,16 +113,25 @@ namespace ClothingFitPreview
             catch (Exception ex) { CancelJobs(); StopEditing(); Message("Texture painting: " + ex.Message); }
         }
 
-        internal void Tick(ChaControl current, bool isActive)
+        internal void SetWindowActive(bool value)
+        {
+            if (active && !value) ReleaseModelTexturePreviews();
+            active = value;
+            if (!active) CameraInputGuard.Release(this);
+        }
+
+        private void UpdateCameraInput()
+        {
+            CameraInputGuard.Set(this, active && (HasPendingConfirmation || (enabled && CanEditTarget && !AltKey.Held)));
+        }
+
+        internal void Tick(ChaControl current, bool isActive, Studio.OCIItem selectedItem = null)
         {
             if (disposed) return;
+            // Wardrobe changes can queue a project prompt even on a hidden tick.
+            SetWindowActive(isActive);
+            TickRainbow(isActive); // By Claude (0.50.154)
             UpdateBrushAdjust();
-            try { TickImagePlacement(); }
-            catch (Exception ex)
-            {
-                try { CancelImagePlacement("The image placement stopped: " + ex.Message); }
-                catch (Exception) { DisposeImagePlacement(); Message("The image placement stopped: " + ex.Message); }
-            }
             try { SyncOverlayEdits(); }
             catch (Exception ex) { Message("Skin overlay preview paused: "+ex.Message); }
             ApplyRoundBrushRequest(isActive && character==current && InProjectWork && !characterReloadPending);
@@ -130,11 +145,12 @@ namespace ClothingFitPreview
             // By Claude (0.50.49, audit #1): a Uniform Type change no longer drops unsaved painting. The project
             // is held (no painting, no wardrobe tracking) until the user saves or discards it, and is then
             // closed through the normal project-close cleanup. A new card or character still resets below.
-            bool reloaded = character != current || characterReloadPending;
+            bool reloaded = character != current || studioItem != selectedItem || characterReloadPending;
             if (uniformChanged && !reloaded) HoldProjectForUniformChange();
             if (reloaded)
             {
                 uniformHeld = false;
+                characterSession++; // By Claude (0.50.128): body rows checked for the previous character no longer count
                 characterReloadPending = false; previewEnabled = true;
                 ForgetNamedProject(); ResetProjectBrowserContext();
                 ClearConfirmation(); DisposeEyedropper();
@@ -144,17 +160,16 @@ namespace ClothingFitPreview
                 ResetPaintSourceWatch(); documents.Clear(); target = null; surface = null; document = null; targets.Clear();
                 activeMaskBinding=null; maskProbeRenderer=null; maskProbeUntil=0; ClearClothingMaskLookup();
                 projectPath = ""; lastExport = ""; hasHover = hasMirroredHover = false;
-                character = current; slot = 0; if (character) RefreshTargets();
+                character = current; studioItem = selectedItem; studioOwner = null; slot = 0; if (PaintRoot) RefreshTargets();
             }
-            active = isActive;
             TickMaterialEditorSend();
-            if (active && ProjectOpen && character && !Busy && !gesture && !uniformHeld){ TickProjectWardrobe(); RestoreChangedCleanupEntries(); ReclaimUnusedCleanupBuffers(); }
+            if (active && ProjectOpen && PaintRoot && !Busy && !gesture && !uniformHeld){ if (character) TickProjectWardrobe(); RestoreChangedCleanupEntries(); ReclaimUnusedCleanupBuffers(); }
             if (!active) { ClearConfirmation(); StopEditing(); }
             AdoptCopiedMultiMaterials(); // By Claude (0.43.11)
-            if (active && character && !Busy && !gesture)
+            if (active && PaintRoot && !Busy && !gesture)
                 try { TickPaintSources(); }
                 catch(Exception ex) { StopEditing();Message("Material check paused. "+ex.Message); }
-            if(MultiMeshPainting && multiTargets.Count>0 && (!target || !character || !ActiveMultiTargetsCurrent()))
+            if(MultiMeshPainting && multiTargets.Count>0 && (!target || !PaintRoot || !ActiveMultiTargetsCurrent()))
             {
                 if(Busy || gesture)CancelJobs(false);
                 if(!target && document!=null)emptyViewReason="No mesh material selected.";
@@ -182,12 +197,19 @@ namespace ClothingFitPreview
                 StopEditing(); resumeVisibleTarget=editingWanted; hasHover = hasMirroredHover = false;
                 Message("Mesh is hidden. Painting resumes when a selected mesh is visible.");
             }
-            else if(resumeVisibleTarget && !Busy && CanEditTarget && !HasPendingConfirmation)
+            else if(active && resumeVisibleTarget && !Busy && CanEditTarget && !HasPendingConfirmation)
             {
                 Attempt(ResumeSelectedMaterial);
             }
             SyncFaceRestriction();
             TickColorSelection();
+            // Process queued Place and completed imports after owner, wardrobe, target and selection changes.
+            try { TickImagePlacement(); }
+            catch (Exception ex)
+            {
+                try { CancelImagePlacement("The image placement stopped: " + ex.Message); }
+                catch (Exception) { DisposeImagePlacement(); Message("The image placement stopped: " + ex.Message); }
+            }
             TickGpuWarmUp(); // By Claude (0.43.97): prepare the GPU before the first click
             TickNormals(); // By Claude (0.46.0): show painted normals while the stroke is held
             TickSpray(); // By Claude (0.43.96): spray dots keep coming while the click is held
@@ -198,8 +220,12 @@ namespace ClothingFitPreview
             TickBrushSelection();
             TickSelectionRecord(); // By Claude (0.43.34)
             TickUvTextureCopy(); // By Claude (0.43.21)
+            TickUvMultiResume(); // By Claude (0.50.121)
             TickLayerTransfer(); // By Claude (0.43.23)
+            TickLayerStackSwitch(); // By Claude (0.50.114)
             TickBakeWorkspace();
+            TickLayerRelief();
+            TickNoiseBake();
             PenPressure.SetListening(active && !disposed); PenPressure.SaveWhenIdle(); // By Claude (0.43.22)
             TickMemoryGuard(isActive);
             RefreshPaintingDimensions();
@@ -231,23 +257,28 @@ namespace ClothingFitPreview
             }
             if (enabled && !active) StopEditing();
             UpdateReferencePreviews();
-            CameraInputGuard.Set(this, HasPendingConfirmation || (enabled && CanEditTarget && !AltKey.Held));
+            UpdateCameraInput();
         }
         private void OnCamera(Camera camera)
         {
-            if (!CanEditTarget || !enabled || !camera || camera != Camera.main) return;
+            if (!camera) return;
+            if (camera != Camera.main)
+            {
+                if (camera == rawCamera) ReleaseModelTexturePreviews();
+                return;
+            }
+            if (!CanEditTarget || !enabled) { ReleaseModelTexturePreviews(); return; }
             try
             {
-                RefreshAccessoryPhysicsRoots();
-                if (dynamics == null)
+                if (character) RefreshAccessoryPhysicsRoots();
+                if (character && dynamics == null)
                 {
                     var skins = new List<SkinnedMeshRenderer>(); var skin = target as SkinnedMeshRenderer; if (skin) skins.Add(skin);
                     foreach(var item in multiTargets){skin=item.Renderer as SkinnedMeshRenderer;if(skin && item.Visible && !skins.Contains(skin))skins.Add(skin);}
                     dynamics = ClothingDynamicsFreeze.AcquireForEditing(character, skins, disableBodyDynamics,
                         freezeAccessoryPhysics ? accessoryPhysicsRoots : null);
                 }
-                dynamics.Hold();
-                UpdateGarmentGuide(); // By Claude (0.43.52): guide on garment, once per frame before rendering
+                if (dynamics != null) dynamics.Hold();
                 if (!Busy && !gesture && (!textureGeometryReady || surface == null || Time.realtimeSinceStartup >= nextCapture))
                 {
                     if (!textureGeometryReady) InvalidateGpuSeams(false); // By Claude (0.50.12): a new capture is not a layout change
@@ -257,16 +288,22 @@ namespace ClothingFitPreview
                     // captured while a texture was chosen before editing began.
                     textureGeometryReady = true;
                 }
+                RefreshRawTextureView(camera);
             }
             catch (Exception ex) { StopEditing(); Message("Texture editing paused: " + ex.Message); }
         }
         internal void StopEditing()
         {
+            CancelOmbrePick();
             StopEditingCore(false);
         }
 
         private void StopEditingCore(bool retainProjectReferences)
         {
+            CancelBrushBoxWork();
+            groupedSmearDab = null;
+            lastEraserShortcut = -10f;
+            pickingCloneSource = false;
             glossPickTarget = null;
             if (retainProjectReferences) nextReferenceRefresh = 0;
             else ClearReferencePreviews();
@@ -282,6 +319,9 @@ namespace ClothingFitPreview
             {
                 if(multiHistory.IsOpen)multiHistory.Commit();
                 else if(document!=null)document.EndStroke();
+                // The stop completed synchronously. Closing the last viewed texture
+                // leaves no document for PumpJobs to finish on the next frame.
+                finishStroke = false;
             }
             ReleaseEditingDynamics();
             accessoryPhysicsRoots.Clear();
@@ -307,6 +347,7 @@ namespace ClothingFitPreview
         // switchable in the 3D preview row.
         private void StartProjectPhysicsPause()
         {
+            if (!character) return;
             SetBodyDynamicsDisabled(true);
             SetAccessoryPhysicsFrozen(true);
         }
@@ -427,7 +468,9 @@ namespace ClothingFitPreview
         {
             InvalidateChecklistBindings();
             InvalidateWorkGarments();
-            targets.Clear(); if (!character) return;
+            targets.Clear();
+            if (studioItem != null) { RefreshStudioItemTargets(); return; }
+            if (!character) return;
             WorkAccessoryFingerprint(1);
             List<Transform> fitRoots = RuntimeGuards.FitRoots(character);
             foreach (Renderer renderer in character.GetComponentsInChildren<Renderer>(true))
@@ -470,6 +513,8 @@ namespace ClothingFitPreview
         }
         private string MaterialIdentity(Renderer piece,int index,Material material)
         {
+            if (studioItem != null && PaintRoot)
+                return ProjectPath(PaintRoot, piece) + "|" + index + "|" + CleanMultiMaterialName(material.name);
             string path = piece.name; Transform node = piece.transform.parent;
             while (node && character && node != character.transform) { path = node.name + "/" + path; node = node.parent; }
             return path + "|" + index + "|" + material.name.Replace(" (Instance)", "");
@@ -563,13 +608,28 @@ namespace ClothingFitPreview
             if(saved==null && ResolveProjectRival(target,slot,material,property,retry ?? delegate{ChooseTarget(renderer,selectedSlot,selectedMode,retainMulti);}))
             { Message("Choose whether to continue the saved texture or start a new one."); return; }
             if(saved==null && documents.TryGetValue(key,out saved))canonical=true;
+            if (saved == null && activeMaskBinding != null && MultiMeshPainting && multiMode == ClothingMaskMode)
+            {
+                // Keep 2D focus on the chosen mesh when its mask is already painted on a sibling.
+                // Resolve the saved checked slots before making a new blank document.
+                if (ResolveCheckedMaskRival(renderer, selectedSlot, material, activeMaskBinding,
+                    retry ?? delegate { ChooseTarget(renderer, selectedSlot, selectedMode, retainMulti); })) return;
+                var maskOwner = OpenMultiMaskOwner(renderer, selectedSlot, material, activeMaskBinding);
+                if (maskOwner != null) { saved = AttachSharedMaterial(maskOwner, renderer, selectedSlot, material, property, key); canonical = true; }
+                else if (documents.TryGetValue(key, out saved)) canonical = true;
+            }
             if(mode==HairGlossMode && (saved==null || input))
             {
                 string problem=HairGlossSourceProblem(input);
                 if(problem!=null){Message(problem);return;}
             }
             if(saved!=null)
-            { document=saved.Document; if(canonical){saved.Renderer=target; saved.Slot=slot;} }
+            {
+                document=saved.Document;
+                // A Maker Color mask can have one runtime key shared by several distinct saved mesh rows.
+                if (canonical && (activeMaskBinding==null || !saved.Renderer || saved.Renderer==target && saved.Slot==slot))
+                { saved.Renderer=target; saved.Slot=slot; }
+            }
             else if(mode==OverlayMode)
             {
                 document=CreateOverlayDocument(overlayType,Identity());
@@ -583,15 +643,8 @@ namespace ClothingFitPreview
                 if(input){width=input.width;height=input.height;EnsureDocumentBudget(width,height);pixels=ReadPaintPixels(input);}
                 else
                 {
-                    Texture main = mode==ClothingMaskMode ? AssignedPaintTexture(material,"_MainTex") : null;
-                    bool matchMain = main && main!=Texture2D.blackTexture && main!=Texture2D.whiteTexture;
-                    width=matchMain ? main.width : 1024; height=matchMain ? main.height : 1024;
-                    int longest = Math.Max(width,height);
-                    if (longest > 4096)
-                    {
-                        width = Math.Max(1,(int)Math.Round(width*4096.0/longest));
-                        height = Math.Max(1,(int)Math.Round(height*4096.0/longest));
-                    }
+                    width=height=1024;
+                    if (mode==ClothingMaskMode) BlankColorMaskSize(material, out width, out height);
                     EnsureDocumentBudget(width,height);pixels=new byte[width*height*4];
                     if(mode<2)for(int i=0;i<pixels.Length;i++)pixels[i]=255;
                     if(IsNormalTarget)NormalPaintMath.FillFlat(pixels,QualitySettings.activeColorSpace==ColorSpace.Linear);
@@ -641,7 +694,7 @@ namespace ClothingFitPreview
                     // A new link follows the existing layer structure without inventing
                     // strokes for edits made before this overlay was attached.
                     prepared.Layers.Clear();
-                    foreach(var layer in document.Layers)prepared.Layers.Add(new TexturePaintLayer(layer.Name){Visible=layer.Visible,Locked=layer.Locked,Opacity=layer.Opacity,Saturation=layer.Saturation, Brightness = layer.Brightness, Contrast = layer.Contrast,Imported=layer.Imported,ContentPixels=0,IsOriginal=layer.IsOriginal});
+                    foreach(var layer in document.Layers)prepared.Layers.Add(layer.EmptyCompanion());
                     prepared.FillOriginalPartners();
                     prepared.ActiveLayer=document.ActiveLayer;
                     document.AttachCompanion(prepared);
@@ -675,9 +728,15 @@ namespace ClothingFitPreview
         // transparency mode ChannelBits is alpha only (8), which made an opaque garment match
         // everywhere (the whole texture got selected); colors and alpha are compared instead.
         private int SelectionChannelBits { get { return mode == 0 && mainTransparency ? 15 : ChannelBits; } }
-        private int ChannelBits { get { return IsNormalTarget ? 15 : mode == OverlayMode ? 15 : mode == 1 || mode == ClothingMaskMode ? 7 : mode == 0 ? (mainTransparency ? 8 : 7) : channels == 0 ? 7 : 1 << (channels - 1); } }
+        // By Claude (0.50.109): a mask is painted on all four channels (its hidden amount is the largest coverage).
+        private bool PaintingMask { get { return document != null && document.ActiveIsMask; } }
+        // By Claude (0.50.110): on a mask Paint hides and the Eraser brings the layer back, inverted or not.
+        // (A normal mask's paint is the hidden amount; an inverted mask's paint is the shown amount.)
+        private bool StrokeErases { get { return PaintingMask && (tool == 0 || tool == 1) ? (document.Active.MaskInverted ? tool == 0 : tool == 1) : tool == 1; } }
+        private int ChannelBits { get { return PaintingMask ? 15 : IsNormalTarget ? 15 : mode == OverlayMode ? 15 : mode == 1 || mode == ClothingMaskMode ? 7 : mode == 0 ? (mainTransparency ? 8 : 7) : channels == 0 ? 7 : 1 << (channels - 1); } }
         private void BeginFill()
         {
+            if (FillAcrossCheckedMaterials) { BeginMultiFill(); return; }
             NotePaintForPathUndo(); // By Claude (0.43.65)
             if(IsNormalTarget)throw new InvalidOperationException("Use the normal painting actions to edit relief; color fills are unavailable for normal maps.");
             if (!enabled || !CanEditTarget || !textureGeometryReady || surface == null) return;
@@ -722,7 +781,7 @@ namespace ClothingFitPreview
                     if(multiHistory.IsOpen)
                     {
                         if(gpuStroke){if(FinishMultiGpuStroke())finishStroke=false;}
-                        else {multiHistory.Commit();finishStroke=false;}
+                        else {multiHistory.Commit();groupedSmearDab=null;finishStroke=false;}
                     }
                     else if(!gpuStroke) { document.EndStroke(); finishStroke=false; }
                     else if(FinishGpuStroke())finishStroke=false;
@@ -733,7 +792,7 @@ namespace ClothingFitPreview
                 // A rejected surface map says nothing about GPU availability.
                 // Keep the normal cancellation/undo path, but allow the next
                 // impression to use the user's chosen painting engine.
-                if(gpuStroke && !(ex is TexturePaintWrapException))
+                if(gpuStroke && !(ex is TexturePaintWrapException) && !(ex is GpuSmearCapacityException))
                 {gpuFailed=true;gpuFallback=ex.Message;if(multiHistory.IsOpen)multiGpuStatus="GPU stroke cancelled · "+ex.Message;}
                 CancelJobs(); StopEditing(); Message("Paint stroke cancelled: " + ex.Message);
             }
@@ -741,15 +800,40 @@ namespace ClothingFitPreview
         private void CancelCurrentPaint()
         {
             if (!Busy) return;
-            bool wasSelectingColors = selectingColors;
+            bool wasSelecting = selectingColors || multiBrushEdits != null;
             CancelJobs(false);
             nextUpload = 0; lastInspect = -1;
-            Message(wasSelectingColors?"Color selection cancelled. The previous selection was kept.":"Current stroke cancelled. Its unfinished paint was removed; earlier strokes and layers were kept. You can keep painting.");
+            Message(wasSelecting ? "Selection cancelled. The previous selection was kept." : "Current stroke cancelled. Its unfinished paint was removed; earlier strokes and layers were kept. You can keep painting.");
         }
+        private static void RestoreMultiBrushEdits(List<MultiSelectEdit> edits)
+        {
+            foreach (var edit in edits)
+            {
+                var doc = edit.Document;
+                var before = edit.Mark;
+                if (doc.InStroke || doc.Width != before.Width || doc.Height != before.Height) continue;
+                doc.SetColorSelection(before.Mask);
+                doc.SelectionByBrush = before.ByBrush;
+                doc.SelectionByColor = before.ByColor;
+                doc.ColorSelectionEnabled = before.Enabled;
+            }
+        }
+
         private void CancelJobs(bool recompose = true)
         {
+            CancelBrushBoxWork();
+            groupedSmearDab = null;
             CancelStampFitJobs();
             while (jobs.Count != 0) jobs.Dequeue().Dispose();
+            if (multiBrushEdits != null)
+            {
+                EndMultiSelectionGpu();
+                RestoreMultiBrushEdits(multiBrushEdits);
+                multiBrushEdits = null;
+                brushSelecting = false;
+                colorDisplayDirty = true;
+                colorDisplayRefreshAt = 0;
+            }
             CancelGpuPaint();
             if(multiHistory.IsOpen)multiHistory.Cancel();
             else if (document != null) document.CancelStroke(recompose);
@@ -760,6 +844,7 @@ namespace ClothingFitPreview
             RestoreEditingVisibility();
             if(!disposed){InvalidateMultiOccluders(true);multiHistory.Clear();multiAliases.Clear();}
             if (disposed) return;
+            EndProjectUv();
             ClearBakeWorkspace();
             CloseBrushEditor(); EndBrushAdjust(); try { DisposeImagePlacement(); } catch (Exception) { } try { ReleaseAllOverlayEdits(); } catch (Exception) { } ClearConfirmation(); ClearBrushShape(); DisposeBrushThumbnails(); DisposeEyedropper(); DisposeMirrorOverlay(); DisposeColorSelectionDisplay(); colorDisplayBuffer = null; /* By Claude (0.47.4) */ disposed = true; Camera.onPreCull -= OnCamera; Camera.onPostRender -= RenderMirrorPlane; Camera.onPostRender -= RenderColorSelection; Camera.onPostRender -= RenderMultiSelection; Camera.onPostRender -= RenderFaceSelectionEdges; Camera.onPostRender -= RenderNormalLines; DisposeNormalLines(); /* By Claude (0.50.18) */ KKAPI.Chara.CharacterApi.CharacterReloaded -= CharacterReloaded; CancelJobs(); stampFitWorker.Dispose(); DisposeStampFitHover(); selectionWorker.Dispose(); /* By Claude (0.43.40) */ StopEditing(); RestorePreview(); DestroyTextures(); picker.Dispose(); editorPicker.Dispose(); documents.Clear();
             activeMaskBinding=null; maskProbeRenderer=null; ClearClothingMaskLookup();

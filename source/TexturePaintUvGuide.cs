@@ -86,7 +86,9 @@ namespace ClothingFitPreview
         private void DrawInspectionUvOption()
         {
             GUILayout.BeginHorizontal();
-            bool next=GUILayout.Toggle(inspectionShowUvs,new GUIContent("Show UVs","Draw this material's mesh edges over 2D view to see where its faces sit in the image. Uses the active texture's UV layout, tiling and offset. On supported hair shaders it also shows the current Hair gloss shift. The guide follows preview zoom and pan. It does not change the mesh, painted layers or exported image."),GUILayout.ExpandWidth(false));
+            bool next=GUILayout.Toggle(inspectionShowUvs,new GUIContent("Show UVs",uvEditActive
+                ? "Show the UV edges and vertices while editing. Close the UV editor to return to your previous Show UVs setting."
+                : "Draw this material's mesh edges over 2D view to see where its faces sit in the image. Uses the active texture's UV layout, tiling and offset. On supported hair shaders it also shows the current Hair gloss shift. The guide follows preview zoom and pan. It does not change the mesh, painted layers or exported image."),GUILayout.ExpandWidth(false));
             if(next!=inspectionShowUvs){inspectionShowUvs=next;ClearInspectionUvCaches();}
             GUILayout.Space(16);
             DrawOtherUvsOption();

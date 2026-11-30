@@ -27,7 +27,7 @@ namespace ClothingFitPreview
 
         private long BakeWorkspaceBytes()
         {
-            long bytes = bakePreview == null ? 0 : bakePreview.ImageBytes;
+            long bytes = ReliefWorkspaceBytes + NoiseWorkspaceBytes + (bakePreview == null ? 0 : bakePreview.ImageBytes);
             var job = bakeJob;
             return bytes + (job == null ? 0 : job.Done ? job.ImageBytes : job.WorkspaceBytes);
         }
@@ -41,6 +41,9 @@ namespace ClothingFitPreview
 
         private void ChangeBakeView()
         {
+            ResetOmbrePoints();
+            if (bakePreview==null) bakeStatusText=null;
+            reliefSource = null; reliefRequest = null;
             // The layer and its Undo token can still be kept or discarded after
             // a switch. The masks were only needed for live color changes.
             ReleaseBakeImages();
@@ -54,6 +57,11 @@ namespace ClothingFitPreview
 
         private void ClearBakeWorkspace()
         {
+            ResetOmbrePoints();
+            bakeStatusText=null;
+            EndReliefEffect();
+            ResetNoiseBake();
+            reliefSource = null; reliefRequest = null;
             ReleaseBakeImages();
             bakePreview = null;
             if (bakeJob == null) return;
@@ -86,9 +94,11 @@ namespace ClothingFitPreview
                 stitchFollow.ToString(c), stitchSide.ToString(c), stitchCutoff.ToString(c), stitchInsetCm.ToString(c), stitchLengthCm.ToString(c), stitchGapCm.ToString(c), stitchThickness.ToString(c), stitchOpenEdges ? "1" : "0",
                 dirtWidthMm.ToString(c), dirtSoften.ToString(c), lightAround.ToString(c), lightHeight.ToString(c), lightSoften.ToString(c),
                 glowDepthCm.ToString(c), glowSoften.ToString(c), hemWidthCm.ToString(c), hemSoften.ToString(c),
+                effect == BakeOmbre && ombreTwoPoints ? "points" + ombrePinRevision.ToString(c) : "",
                 ombreAxis.ToString(c), ombreFlip ? "1" : "0", ombreStart.ToString(c), ombreEnd.ToString(c),
                 dustSpread.ToString(c), dustSoften.ToString(c), wetHeightCm.ToString(c), wetEdgeCm.ToString(c),
                 effect == BakeCavity ? taperedInk + "/" + inkCreaseAngle.ToString(c) + "/" + inkTaperMm.ToString(c) : "",
+                UsesSurfaceNormalMaps(effect) ? bakeNormalMap[effect] + "/" + bakeDetailNormalMap[effect] : "",
                 effect == BakeGloss ? glossPlacementRevision.ToString(c) + "/" + glossWidth.ToString(c) + "/" + glossSoften.ToString(c) : "",
                 effect == BakeShading && formShading ? FormGeometryKey(c) : "",
                 effect == BakePattern ? PatternGeometryKey() : "", FollowVisibleBakeEdges(effect) ? "visible" : "" }); // By Claude (0.50.5)
@@ -101,6 +111,11 @@ namespace ClothingFitPreview
             {
                 Color32 a = bakeColors[effect], b = BakeShadeColor;
                 int h = (a.r | a.g << 8 | a.b << 16) * 31 + (b.r | b.g << 8 | b.b << 16);
+                if (effect == BakeOmbre && ombreTwoPoints)
+                {
+                    Color32 start = ombreFirstColor, end = ombreLastColor;
+                    h = (start.r | start.g << 8 | start.b << 16) * 31 + (end.r | end.g << 8 | end.b << 16);
+                }
                 return (h * 397 + Mathf.RoundToInt(BakeStrengthFor(effect) * 1000)) * 31 + BakeColorModeKey(effect); // By Claude (0.43.94)
             }
         }
@@ -168,8 +183,17 @@ namespace ClothingFitPreview
                 }
                 if (!BakeLayerAvailable(preview, doc)) { skipped.Add("a texture already has 16 layers"); continue; }
                 Func<int, int, bool> allows = doc.ColorSelectionMask == null || ignoreSelectionLimit ? null : (Func<int, int, bool>)doc.ColorAllowsPixel;
+                // By Claude (0.50.120): the layer stays inside the UV pieces. The 4 px the bake spreads past
+                // the edges kept edge padding from filling those pixels, which showed a seam on the model.
+                if (texture.Inside != null && texture.Inside.Length == texture.Width * texture.Height)
+                {
+                    var inside = texture.Inside; int stride = texture.Width; var limit = allows;
+                    allows = (x, y) => inside[y * stride + x] != 0 && (limit == null || limit(x, y));
+                }
                 Dictionary<int, byte[]> tiles;
                 if (texture.Rgba != null) tiles = PatternTiles(texture.Image, texture.Rgba, texture.Width, texture.Height, strength, allows); // By Claude (0.50.5)
+                else if (texture.TwoPointOmbre)
+                    tiles = AmbientOcclusionBake.GradientTiles(texture.Image, texture.Width, texture.Height, ombreFirstColor, ombreLastColor, strength, allows);
                 else if (fromTexture)
                 {
                     doc.DirtyAll();
@@ -266,10 +290,19 @@ namespace ClothingFitPreview
             if (preview != null && preview.Multi) multiHistory.ForgetPreparedGroup(preview.Documents[0], preview.Tokens[0]);
         }
 
+        private void ReportPreviewOutcome(string text)
+        {
+            if (ReliefPreview) ReportBakeStatus(BakeReliefTile,text);
+            else if (NoisePreview) ReportBakeStatus(BakeNoiseTile,text);
+            else Message(text);
+        }
+
         private void KeepBakePreview()
         {
             if (bakePreview == null) return;
-            Message("Kept \"" + bakePreview.Name + "\" as a layer. Undo still removes it.");
+            if (ReliefPreview && bakePreview.Multi && bakePreview.Documents.Count > 1)
+                ReportPreviewOutcome("Kept relief on " + bakePreview.Documents.Count + " textures. One Undo removes the whole bake.");
+            else ReportPreviewOutcome("Kept \"" + bakePreview.Name + "\" as a layer. Undo still removes it.");
             ReleaseBakeImages();
             bakePreview = null;
         }
@@ -282,9 +315,14 @@ namespace ClothingFitPreview
             {
                 foreach (var remove in PrepareBakePreviewRemovals(bakePreview, null)) remove();
                 ForgetBakePreviewGroup(bakePreview);
-                Message("Discarded the \"" + name + "\" preview.");
+                if (ReliefPreview && bakePreview.Multi)
+                {
+                    nextUpload = nextMultiUpload = 0;
+                    if (document != null) rename = document.Active.Name;
+                }
+                ReportPreviewOutcome("Discarded the \"" + name + "\" preview.");
             }
-            else Message("The \"" + name + "\" preview was already changed or undone, so it was left as it is. Delete it in the layer list if you do not want it.");
+            else ReportPreviewOutcome("The \"" + name + "\" preview was already changed or undone, so it was left as it is. Delete it in the layer list if you do not want it.");
             ReleaseBakeImages();
             bakePreview = null;
         }

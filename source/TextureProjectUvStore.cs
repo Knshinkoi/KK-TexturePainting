@@ -5,24 +5,17 @@ using System.Text;
 
 namespace ClothingFitPreview
 {
-    // By Claude (0.39.0). A project's UV edits and its "Keep UV changes on
-    // character card" choice live in their own file next to the inventory, so
-    // projects saved by older versions (no file) open as before: no UV edits,
-    // keep ON. Older plugin versions ignore the file.
+    // A project's UV and normal edits live next to its texture inventory.
     internal sealed class TextureProjectUvEdits
     {
-        internal bool KeepOnCard = true;
-        // By Claude (0.49.3): "Keep normal changes on character card", separate from the UV choice.
-        // Files from before 0.49.3 (version 1) used one choice for both.
-        internal bool KeepNormalsOnCard = true;
         internal readonly List<UvProjectRecord> Records = new List<UvProjectRecord>();
     }
 
     internal static class TextureProjectUvStore
     {
         private const string FileName = "uv-edits.cfuv";
-        // By Claude (0.49.3): version 2 adds the normals choice after the UV choice. It is written only
-        // when the two differ, so files stay readable by older versions in every other case.
+        // Versions 1 and 2 stored automatic card-save preferences. Consume the flags
+        // for compatibility only. New files use the older layout with auto-keep off.
         private const int Magic = 0x56554643, Version = 2, MaxRecords = 4096;
         private const long MaxFileBytes = 256L * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
@@ -41,8 +34,8 @@ namespace ClothingFitPreview
                 if (stream.Length > MaxFileBytes || reader.ReadInt32() != Magic) throw new IOException("The project's UV edits could not be read.");
                 int version = reader.ReadInt32();
                 if (version < 1 || version > Version) throw new IOException("The project's UV edits were saved by a newer Clothing Fit version.");
-                result.KeepOnCard = reader.ReadBoolean();
-                result.KeepNormalsOnCard = version >= 2 ? reader.ReadBoolean() : result.KeepOnCard;
+                reader.ReadBoolean();
+                if (version >= 2) reader.ReadBoolean();
                 int count = reader.ReadInt32();
                 if (count < 0 || count > MaxRecords) throw new IOException("Invalid number of saved UV edits.");
                 var keys = new HashSet<string>(StringComparer.Ordinal);
@@ -74,9 +67,7 @@ namespace ClothingFitPreview
                 using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 using (var writer = new BinaryWriter(file))
                 {
-                    bool separate = edits.KeepNormalsOnCard != edits.KeepOnCard;
-                    writer.Write(Magic); writer.Write(separate ? 2 : 1); writer.Write(edits.KeepOnCard);
-                    if (separate) writer.Write(edits.KeepNormalsOnCard);
+                    writer.Write(Magic); writer.Write(1); writer.Write(false);
                     writer.Write(edits.Records.Count);
                     foreach (var record in edits.Records)
                     {

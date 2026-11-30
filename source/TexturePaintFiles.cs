@@ -25,7 +25,7 @@ namespace ClothingFitPreview
                 if (File.Exists(path)) File.Replace(temporary, path, null); else File.Move(temporary, path);
                 committed=true;saving.Modified=false;
                 if(saving==document)projectPath=path;
-                Message("Texture edits saved, including all layers and the original image."+(saving.Companion!=null?" Linked overtex1 edits are included in the same file.":""));
+                Message("Texture edits saved, including all layers and the base texture."+(saving.Companion!=null?" Linked overtex1 edits are included in the same file.":""));
                 return true;
             }
             finally { if(ProjectOpen||!committed){saving.Modified=wasModified;if(saving.Companion!=null)saving.Companion.Modified=linkedWasModified;} if (File.Exists(temporary)) File.Delete(temporary); }
@@ -85,7 +85,7 @@ namespace ClothingFitPreview
                     preparedCompanion=new TexturePaintDocument(overlay.width,overlay.height,ReadPaintPixels(overlay),document.Identity,"_overtex1",true);
                     preparedCompanion.Layers.Clear();
                     foreach(var layer in document.Layers)
-                        preparedCompanion.Layers.Add(new TexturePaintLayer(layer.Name){Visible=layer.Visible,Locked=layer.Locked,Opacity=layer.Opacity,Saturation=layer.Saturation, Brightness = layer.Brightness, Contrast = layer.Contrast,Imported=layer.Imported,ContentPixels=0,IsOriginal=layer.IsOriginal});
+                        preparedCompanion.Layers.Add(layer.EmptyCompanion());
                     preparedCompanion.FillOriginalPartners();
                     preparedCompanion.ActiveLayer=document.ActiveLayer;
                 }
@@ -100,7 +100,7 @@ namespace ClothingFitPreview
             // Invalidate private GPU/CPU previews, never the current document or
             // editing toggle. Undo can recover the import even if upload fails.
             DestroyTextures();document.DirtyAll();Upload();
-            Message("Added "+added+" saved layer(s) above your current layers. Your original texture and existing work were kept."+
+            Message("Added "+added+" saved layer(s) above your current layers. Your base texture and existing work were kept."+
                 (document.Companion!=null?" Linked overtex1 layers were added together.":"")+" Undo removes the added layers. Save texture edits to keep the combined result.");
         }
         private void OpenExportFolder()

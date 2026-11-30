@@ -47,7 +47,7 @@ namespace ClothingFitPreview
 
         private Vector3 FormLightDirection()
         {
-            Transform frame = character ? character.transform : null;
+            Transform frame = PaintRoot;
             return BakeLightDirection(frame ? frame.up : Vector3.up, frame ? frame.forward : Vector3.forward,
                 frame ? frame.right : Vector3.right, formLightAround, formLightHeight);
         }

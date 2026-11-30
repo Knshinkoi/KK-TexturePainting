@@ -71,20 +71,23 @@ namespace ClothingFitPreview
         {
             byte[] before = doc.NormalBefore ?? doc.Composite;
             int at = pixel * 4;
-            float x = before[at + 3] / 255f * 2 - 1, y = Decode(before[at + 1] / 255f, doc.NormalLinear) * 2 - 1;
-            float z = Mathf.Sqrt(Mathf.Max(.0001f, 1 - x * x - y * y));
-            var slope = new Vector2(x / z, y / z);
             if (doc.NormalAction >= 2)
-                slope *= doc.NormalAction == 2 ? 1 + doc.Relief : Mathf.Max(0, 1 - doc.Relief);
-            else
-            {
-                const float e = .01f;
-                float gx = (Height(local + dx * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief) - Height(local - dx * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief)) / (2 * e);
-                float gy = (Height(local + dy * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief) - Height(local - dy * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief)) / (2 * e);
-                slope -= (heightGradient ?? new Vector2(gx, gy)) * doc.Relief * (doc.NormalAction == 1 ? -1 : 1);
-            }
+                return AddSlope(before, at, 0, 0, doc.NormalLinear,
+                    doc.NormalAction == 2 ? 1 + doc.Relief : Mathf.Max(0, 1 - doc.Relief));
+            const float e = .01f;
+            float gx = (Height(local + dx * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief) - Height(local - dx * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief)) / (2 * e);
+            float gy = (Height(local + dy * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief) - Height(local - dy * e, shape, footprint, softness, doc.RoundedRelief, doc.ImageRelief)) / (2 * e);
+            Vector2 gradient = (heightGradient ?? new Vector2(gx, gy)) * doc.Relief * (doc.NormalAction == 1 ? 1 : -1);
+            return AddSlope(before, at, gradient.x, gradient.y, doc.NormalLinear);
+        }
+
+        internal static Color32 AddSlope(byte[] before, int at, float dx, float dy, bool linear, float multiplier = 1)
+        {
+            float x = before[at + 3] / 255f * 2 - 1, y = Decode(before[at + 1] / 255f, linear) * 2 - 1;
+            float z = Mathf.Sqrt(Mathf.Max(.0001f, 1 - x * x - y * y));
+            var slope = new Vector2(x / z * multiplier + dx, y / z * multiplier + dy);
             var normal = new Vector3(slope.x, slope.y, 1).normalized;
-            return new Color32(255, (byte)Mathf.RoundToInt(Encode(normal.y * .5f + .5f, doc.NormalLinear) * 255), 255, (byte)Mathf.RoundToInt((normal.x * .5f + .5f) * 255));
+            return new Color32(255, (byte)Mathf.RoundToInt(Encode(normal.y * .5f + .5f, linear) * 255), 255, (byte)Mathf.RoundToInt((normal.x * .5f + .5f) * 255));
         }
     }
 }

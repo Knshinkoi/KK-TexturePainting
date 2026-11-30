@@ -5,6 +5,14 @@ using System.Text;
 
 namespace ClothingFitPreview
 {
+    internal struct TextureProjectLayerLink
+    {
+        internal readonly int Layer, Number;
+        internal readonly Guid Id;
+        internal TextureProjectLayerLink(int layer, Guid id, int number)
+        { Layer = layer; Id = id; Number = number; }
+    }
+
     internal sealed class TextureProjectEntry
     {
         internal string Key, ItemKey, Garment, Mesh, Material, Property, TextureLabel, Geometry, CharacterKey, MeshPath;
@@ -16,6 +24,9 @@ namespace ClothingFitPreview
         internal bool IsAccessory, IsCharacter;
         // Null means a legacy index whose layers have not yet been inspected.
         internal bool? HasPaint;
+        // Immutable alongside the corresponding texture payload. Empty for pre-link projects.
+        internal TextureProjectLayerLink[] LayerLinks;
+        internal bool HasLayerLinks { get { return LayerLinks != null && LayerLinks.Length > 0; } }
         internal string GarmentGroupKey
         {
             get { return ItemKey.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + ItemKey + "|" + ItemSlot.ToString(System.Globalization.CultureInfo.InvariantCulture) + "|" + CharacterKey; }
@@ -43,10 +54,20 @@ namespace ClothingFitPreview
         internal string Folder { get; set; }
         internal string DisplayName;
         internal string Name { get { return DisplayName ?? Path.GetFileName(Folder); } }
-        internal Guid Revision;
+        internal Guid Revision, SelectionPayload;
+        internal int LastLinkGroupNumber;
+        internal bool SkipLinkedDeleteConfirmation, SavedSkipLinkedDeleteConfirmation;
+        internal int NextLinkGroupNumber()
+        {
+            if (LastLinkGroupNumber == int.MaxValue) throw new InvalidOperationException("This project has used all linked layer numbers.");
+            return LastLinkGroupNumber + 1;
+        }
         internal TextureProjectChecklist Checklist;
         internal bool OwnsFolder;
         internal string RequestedName;
+        internal Guid RequestedLibraryFolder;
+        internal string CreatedFor;
+        internal bool CreatedForItem;
         internal bool IsSaved { get { return Revision != Guid.Empty; } }
         internal List<TextureProjectEntry> Entries = new List<TextureProjectEntry>();
         // Explicit Material Editor sends can occur after the last project save.
@@ -84,7 +105,7 @@ namespace ClothingFitPreview
         private const string IndexName = "project.cfindex", PayloadDirectory = "textures";
         // Version 4 (By Claude, 0.43.34): each entry adds character name, body
         // (uncensor) name and save time; a flag then says whether a checklist follows.
-        private const int Magic = 0x50465443, Version = 4, MaxEntries = 8192, MaxStringBytes = 8192;
+        private const int Magic = 0x50465443, Version = 6, MaxEntries = 8192, MaxStringBytes = 8192;
         private const long MaxIndexBytes = 16 * 1024 * 1024;
         private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -196,6 +217,32 @@ namespace ClothingFitPreview
             return result;
         }
 
+        internal static DateTime SavedIndexTime(TextureProject p) { return File.GetLastWriteTime(Path.Combine(p.Folder,IndexName)); }
+
+        internal static bool IsCurrentLibraryProject(TextureProject project)
+        {
+            return ReadIndex(project.Folder).Revision == project.Revision;
+        }
+
+        private const string OriginFile = "project.cforigin";
+        private static void ReadLibraryOrigin(TextureProject project)
+        {
+            string path=Path.Combine(project.Folder,OriginFile);
+            if (!File.Exists(path)) return;
+            try
+            {
+                using (var r=new BinaryReader(new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete)))
+                {
+                    if (r.BaseStream.Length>4096) return;
+                    bool item=r.ReadBoolean();
+                    project.CreatedFor=r.ReadString();
+                    project.CreatedForItem=item;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
         private static void ReserveFolder(TextureProject project)
         {
             if (project.OwnsFolder) return;
@@ -206,17 +253,31 @@ namespace ClothingFitPreview
             Directory.CreateDirectory(staging);
             try
             {
+                if (project.CreatedFor!=null)
+                    using (var w=new BinaryWriter(new FileStream(Path.Combine(staging,OriginFile),FileMode.CreateNew,FileAccess.Write)))
+                    {
+                        w.Write(project.CreatedForItem);
+                        w.Write(project.CreatedFor.Substring(0,Math.Min(512,project.CreatedFor.Length)));
+                    }
                 while (true)
                 {
                     string folder = AvailableFolder(root, name);
                     try { Directory.Move(staging, folder); }
                     catch (IOException) { if (!Directory.Exists(folder) && !File.Exists(folder)) throw; continue; }
+                    try { TextureProjectLibrary.PlaceNew(folder,project.RequestedLibraryFolder); }
+                    catch
+                    {
+                        TryDeleteFile(Path.Combine(folder,OriginFile));
+                        TryDeleteFile(Path.Combine(folder,TextureProjectLibrary.IdentityFile));
+                        TryDeleteEmpty(folder);
+                        throw;
+                    }
                     project.Folder = folder;
                     project.OwnsFolder = true;
                     break;
                 }
             }
-            finally { TryDeleteEmpty(staging); }
+            finally { TryDeleteFile(Path.Combine(staging,OriginFile)); TryDeleteEmpty(staging); }
         }
 
         internal static string ProjectExportFolder(string projectFolder)
@@ -313,6 +374,45 @@ namespace ClothingFitPreview
 
         internal static void DeleteProject(string root, TextureProject project, TextureProject openProject)
         {
+            using (var deletion=PrepareDeletion(root,project,openProject)) deletion.Commit();
+        }
+
+        internal sealed class PreparedDeletion : IDisposable
+        {
+            internal readonly TextureProject Current;
+            private readonly FileStream lease;
+            private bool removed;
+            internal PreparedDeletion(TextureProject current,FileStream lease) { Current=current; this.lease=lease; }
+
+            internal void Commit()
+            {
+                string folder=Current.Folder;
+                File.Delete(Path.Combine(folder,IndexName));
+                removed=true;
+                foreach (var entry in Current.Entries) { TryDeleteFile(PayloadPath(folder,entry.Payload)); TryDeleteFile(PreviewPath(folder,entry.Payload)); }
+                TryDeleteFile(Path.Combine(folder,SendFile));
+                TryDeleteFile(Path.Combine(folder,DisplayNameFile));
+                TryDeleteFile(Path.Combine(folder,OriginFile));
+                TryDeleteFile(Path.Combine(folder,TextureProjectLibrary.IdentityFile));
+                TryDeleteFile(Path.Combine(folder,UntouchedFile));
+                TryDeleteFile(Path.Combine(folder, LinkedDeletePreferenceFile));
+                if (Current.SelectionPayload != Guid.Empty) TryDeleteFile(SelectionPath(folder, Current.SelectionPayload));
+                TextureProjectUvStore.Delete(folder);
+            }
+
+            public void Dispose()
+            {
+                string folder=Current.Folder;
+                lease.Dispose();
+                TryDeleteFile(Path.Combine(folder,".saving"));
+                if (!removed) return;
+                TryDeleteEmpty(Path.Combine(folder,PayloadDirectory));
+                TryDeleteEmpty(folder);
+            }
+        }
+
+        internal static PreparedDeletion PrepareDeletion(string root,TextureProject project,TextureProject openProject)
+        {
             if (project == null || !project.IsSaved) throw new IOException("Choose a saved project first.");
             string folder = Path.GetFullPath(project.Folder);
             if (!String.Equals(Path.GetDirectoryName(folder), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar), StringComparison.OrdinalIgnoreCase) ||
@@ -324,30 +424,20 @@ namespace ClothingFitPreview
             if (Directory.Exists(payloads) && (File.GetAttributes(payloads) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("This project uses a linked textures folder and cannot be deleted here.");
             string lockFile = Path.Combine(folder, ".saving");
+            var lease=new FileStream(lockFile,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
             try
             {
-                using (var writing = new FileStream(lockFile,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
-                {
-                    var current = ReadIndex(folder);
-                    if (current.Revision != project.Revision || current.Name != project.Name)
-                        throw new IOException("This project changed on disk. Refresh the list before deleting it.");
-                    // Removing the index commits the deletion. Only retire files owned by this
-                    // index. Exports and anything the user stored alongside them stay in place.
-                    File.Delete(Path.Combine(folder,IndexName));
-                    foreach (var entry in current.Entries) { TryDeleteFile(PayloadPath(folder,entry.Payload)); TryDeleteFile(PreviewPath(folder,entry.Payload)); }
-                    TryDeleteFile(Path.Combine(folder,SendFile));
-                    TryDeleteFile(Path.Combine(folder,DisplayNameFile));
-                    TryDeleteFile(Path.Combine(folder,UntouchedFile));
-                    TextureProjectUvStore.Delete(folder);
-                }
+                var current=ReadIndex(folder);
+                if (current.Revision!=project.Revision || current.Name!=project.Name)
+                    throw new IOException("This project changed on disk. Refresh the list before deleting it.");
+                return new PreparedDeletion(current,lease);
             }
-            finally { TryDeleteFile(lockFile); }
-            TryDeleteEmpty(payloads);
-            TryDeleteEmpty(folder);
+            catch { lease.Dispose(); TryDeleteFile(lockFile); throw; }
+
         }
 
         private static void Commit(TextureProject project, IList<TextureProjectWrite> changes, HashSet<string> removals, IDictionary<string,bool> knownPaint, TextureProjectChecklist checklist,
-            IDictionary<string,Guid> witnessedUntouched = null)
+            IDictionary<string,Guid> witnessedUntouched = null, bool replaceSelections = false, Action<Stream> writeSelections = null)
         {
             bool reserved = project.OwnsFolder;
             string originalFolder = project.Folder;
@@ -358,9 +448,12 @@ namespace ClothingFitPreview
                 using (var saving = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
                     string index = Path.Combine(project.Folder, IndexName);
-                    if ((File.Exists(index) ? ReadIndex(project.Folder).Revision : Guid.Empty) != project.Revision)
+                    var disk = File.Exists(index) ? ReadIndex(project.Folder) : null;
+                    if ((disk != null ? disk.Revision : Guid.Empty) != project.Revision)
                         throw new IOException("This project changed on disk. Refresh the project list or reopen it before trying again.");
-                    SaveLocked(project, changes, index, removals, knownPaint, checklist);
+                    if (disk != null && disk.SkipLinkedDeleteConfirmation)
+                        project.SkipLinkedDeleteConfirmation = project.SavedSkipLinkedDeleteConfirmation = true;
+                    SaveLocked(project, changes, index, removals, knownPaint, checklist, replaceSelections, writeSelections);
                     UpdateUntouchedProofs(project, witnessedUntouched);
                 }
             }
@@ -370,6 +463,8 @@ namespace ClothingFitPreview
                 if (!reserved && !project.IsSaved)
                 {
                     TryDeleteEmpty(Path.Combine(project.Folder, PayloadDirectory));
+                    TryDeleteFile(Path.Combine(project.Folder,OriginFile));
+                    TryDeleteFile(Path.Combine(project.Folder,TextureProjectLibrary.IdentityFile));
                     TryDeleteEmpty(project.Folder);
                     project.OwnsFolder = false;
                     project.Folder = originalFolder;
@@ -379,7 +474,60 @@ namespace ClothingFitPreview
             TryDeleteFile(lockFile);
         }
 
-        private static void SaveLocked(TextureProject project, IList<TextureProjectWrite> changes, string index, HashSet<string> removals, IDictionary<string,bool> knownPaint, TextureProjectChecklist checklist)
+        internal static string SelectionPath(string folder, Guid id)
+        {
+            return Path.Combine(folder, "selections-" + id.ToString("N") + ".cfsel");
+        }
+
+        private const string LinkedDeletePreferenceFile = "skip-linked-layer-delete.cfpref";
+
+        // This is a project UI preference. Remember it even if the user later discards
+        // the painting session. A new project first needs a successfully saved identity.
+        internal static void RememberLinkedDeleteConfirmation(TextureProject project)
+        {
+            project.SkipLinkedDeleteConfirmation = true;
+            if (!project.IsSaved || project.SavedSkipLinkedDeleteConfirmation) return;
+            string lockFile = Path.Combine(project.Folder, ".saving");
+            bool locked = false;
+            try
+            {
+                using (new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    locked = true;
+                    if (ReadIndex(project.Folder).Revision != project.Revision) return;
+                    TrySaveLinkedDeletePreference(project);
+                }
+            }
+            // Keep the option for the current session if a different editor is saving or
+            // the project is read-only. A later successful save retries it.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally { if (locked) TryDeleteFile(lockFile); }
+        }
+
+        private static void TrySaveLinkedDeletePreference(TextureProject project)
+        {
+            if (!project.SkipLinkedDeleteConfirmation || project.SavedSkipLinkedDeleteConfirmation) return;
+            try
+            {
+                string path = Path.Combine(project.Folder, LinkedDeletePreferenceFile);
+                if (!File.Exists(path))
+                    using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+                project.SavedSkipLinkedDeleteConfirmation = true;
+            }
+            // Preference storage is best effort. It must never block an artwork save.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        internal static void SaveWithSelections(TextureProject project, IList<TextureProjectWrite> changes, IDictionary<string,bool> knownPaint,
+            TextureProjectChecklist checklist, HashSet<string> removals, IDictionary<string,Guid> witnesses, Action<Stream> writeSelections)
+        {
+            Commit(project, changes, removals, knownPaint, checklist ?? project.Checklist, witnesses, true, writeSelections);
+        }
+
+        private static void SaveLocked(TextureProject project, IList<TextureProjectWrite> changes, string index, HashSet<string> removals,
+            IDictionary<string,bool> knownPaint, TextureProjectChecklist checklist, bool replaceSelections, Action<Stream> writeSelections)
         {
             var merged = new List<TextureProjectEntry>(project.Entries.Count);
             var retired = new HashSet<Guid>();
@@ -407,6 +555,8 @@ namespace ClothingFitPreview
             var created = new List<Guid>();
             Guid revision = Guid.NewGuid();
             string swap = Path.Combine(project.Folder, ".index-" + revision.ToString("N") + ".tmp");
+            Guid oldSelections = project.SelectionPayload;
+            Guid selections = replaceSelections ? Guid.Empty : oldSelections;
             bool committed = false;
             try
             {
@@ -441,19 +591,30 @@ namespace ClothingFitPreview
                     }
                     else merged.Add(saved);
                 }
-                WriteIndex(swap, revision, merged, checklist);
+                if (replaceSelections && writeSelections != null)
+                {
+                    selections = Guid.NewGuid();
+                    using (var stream = new FileStream(SelectionPath(project.Folder, selections), FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                        writeSelections(stream);
+                }
+                WriteIndex(swap, revision, merged, checklist, selections, project.LastLinkGroupNumber);
                 if (project.IsSaved) File.Replace(swap, index, null); else File.Move(swap, index);
                 committed = true;
                 project.Entries = merged;
                 project.Checklist = checklist;
+                project.SelectionPayload = selections;
                 project.Revision = revision;
             }
             finally
             {
                 TryDeleteFile(swap);
+                if (!committed && selections != oldSelections && selections != Guid.Empty)
+                    TryDeleteFile(SelectionPath(project.Folder, selections));
                 if (!committed)
                     foreach (Guid id in created) { TryDeleteFile(PayloadPath(project.Folder, id)); TryDeleteFile(PreviewPath(project.Folder, id)); }
             }
+            TrySaveLinkedDeletePreference(project);
+            if (replaceSelections && oldSelections != Guid.Empty) TryDeleteFile(SelectionPath(project.Folder, oldSelections));
             foreach (var entry in merged) retired.Remove(entry.Payload);
             foreach (Guid id in retired) { TryDeleteFile(PayloadPath(project.Folder, id)); TryDeleteFile(PreviewPath(project.Folder, id)); }
         }
@@ -532,12 +693,15 @@ namespace ClothingFitPreview
             catch (UnauthorizedAccessException) { }
         }
 
-        private static void WriteIndex(string path, Guid revision, IList<TextureProjectEntry> entries, TextureProjectChecklist checklist)
+        private static void WriteIndex(string path, Guid revision, IList<TextureProjectEntry> entries, TextureProjectChecklist checklist, Guid selections, int lastLinkNumber)
         {
             if (entries.Count > MaxEntries) throw new IOException("The project contains too many saved textures.");
+            ValidateLayerLinks(entries, lastLinkNumber);
+            int version = lastLinkNumber != 0 ? Version : selections != Guid.Empty ? 5 : 4;
             using (var w = new BinaryWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write)))
             {
-                w.Write(Magic); w.Write(Version); w.Write(revision.ToByteArray()); w.Write(entries.Count);
+                w.Write(Magic); w.Write(version); w.Write(revision.ToByteArray()); w.Write(entries.Count);
+                if (version >= 6) w.Write(lastLinkNumber);
                 foreach (var e in entries)
                 {
                     WriteText(w,e.Key); WriteText(w,e.ItemKey); WriteText(w,e.Garment); WriteText(w,e.Mesh);
@@ -547,6 +711,12 @@ namespace ClothingFitPreview
                     w.Write(e.IsAccessory); w.Write(e.IsCharacter); w.Write(e.Payload.ToByteArray());
                     w.Write((byte)(!e.HasPaint.HasValue ? 0 : e.HasPaint.Value ? 2 : 1));
                     WriteText(w,e.CharacterName); WriteText(w,e.BodyName); w.Write(e.SavedAt);
+                    if (version >= 6)
+                    {
+                        w.Write((byte)(e.HasLayerLinks ? e.LayerLinks.Length : 0));
+                        if (e.HasLayerLinks) foreach (var link in e.LayerLinks)
+                        { w.Write((byte)link.Layer); w.Write(link.Id.ToByteArray()); w.Write(link.Number); }
+                    }
                     if (w.BaseStream.Length > MaxIndexBytes) throw new IOException("The project inventory is too large.");
                 }
                 w.Write(checklist!=null);
@@ -565,6 +735,34 @@ namespace ClothingFitPreview
                         w.Write(e.IsCharacter);w.Write(e.IsAccessory);w.Write(row.Checked);
                         if(w.BaseStream.Length>MaxIndexBytes)throw new IOException("The project inventory is too large.");
                     }
+                }
+                if (version >= 6) w.Write(selections != Guid.Empty);
+                if (selections != Guid.Empty) w.Write(selections.ToByteArray());
+                if (w.BaseStream.Length > MaxIndexBytes) throw new IOException("The project inventory is too large.");
+            }
+        }
+
+        private static void ValidateLayerLinks(IList<TextureProjectEntry> entries, int lastNumber)
+        {
+            if (lastNumber < 0) throw new IOException("Invalid linked layer counter.");
+            var ids = new Dictionary<int,Guid>();
+            var numbers = new Dictionary<Guid,int>();
+            foreach (var entry in entries)
+            {
+                if (!entry.HasLayerLinks) continue;
+                var members = new HashSet<Guid>();
+                int previous = -1;
+                foreach (var link in entry.LayerLinks)
+                {
+                    Guid id;
+                    int number;
+                    if (link.Layer <= previous || link.Layer >= entry.LayerCount || link.Layer >= 16 ||
+                        link.Number < 1 || link.Number > lastNumber || link.Id == Guid.Empty || !members.Add(link.Id) ||
+                        (ids.TryGetValue(link.Number, out id) && id != link.Id) ||
+                        (numbers.TryGetValue(link.Id, out number) && number != link.Number))
+                        throw new IOException("The project contains inconsistent linked layer information.");
+                    ids[link.Number] = link.Id; numbers[link.Id] = link.Number;
+                    previous = link.Layer;
                 }
             }
         }
@@ -587,8 +785,10 @@ namespace ClothingFitPreview
                 int version = r.ReadInt32();
                 if (version < 1 || version > Version) throw new IOException("Unrecognized project inventory version.");
                 var result = new TextureProject(folder) { Revision = ReadGuid(r), OwnsFolder = true, DisplayName = ReadDisplayName(folder) };
+                ReadLibraryOrigin(result);
                 int count = r.ReadInt32();
                 if (count < 0 || count > MaxEntries) throw new IOException("Invalid project inventory size.");
+                if (version >= 6) result.LastLinkGroupNumber = r.ReadInt32();
                 var keys = new HashSet<string>(StringComparer.Ordinal);
                 for (int i = 0; i < count; i++)
                 {
@@ -611,6 +811,17 @@ namespace ClothingFitPreview
                     }
                     if (e.Key.Length == 0 || !keys.Add(e.Key) || e.LayerCount < 1)
                         throw new IOException("Invalid saved texture entry.");
+                    if (version >= 6)
+                    {
+                        int links = r.ReadByte();
+                        if (links > 16 || links > e.LayerCount) throw new IOException("Invalid linked layer count.");
+                        if (links > 0)
+                        {
+                            e.LayerLinks = new TextureProjectLayerLink[links];
+                            for (int l = 0; l < links; ++l)
+                                e.LayerLinks[l] = new TextureProjectLayerLink(r.ReadByte(), ReadGuid(r), r.ReadInt32());
+                        }
+                    }
                     result.Entries.Add(e);
                 }
                 if(version==3 || (version>=4 && r.ReadBoolean()))
@@ -629,7 +840,10 @@ namespace ClothingFitPreview
                     }
                     result.Checklist=checklist;
                 }
+                if (version == 5 || (version >= 6 && r.ReadBoolean())) result.SelectionPayload = ReadGuid(r);
+                if (version >= 6) ValidateLayerLinks(result.Entries, result.LastLinkGroupNumber);
                 if (r.BaseStream.Position != r.BaseStream.Length) throw new IOException("Unexpected data after project inventory.");
+                result.SkipLinkedDeleteConfirmation = result.SavedSkipLinkedDeleteConfirmation = File.Exists(Path.Combine(folder, LinkedDeletePreferenceFile));
                 return result;
             }
         }

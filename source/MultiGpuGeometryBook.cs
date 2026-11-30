@@ -6,7 +6,7 @@ namespace ClothingFitPreview
 {
     // A single scene supplies visibility to every texture. Dab candidates come
     // only from checked slots contributing to that image, in CPU stroke order.
-    internal sealed class MultiGpuGeometryBook
+    internal sealed partial class MultiGpuGeometryBook
     {
         internal struct Target
         {
@@ -44,7 +44,30 @@ namespace ClothingFitPreview
         private readonly int[] faceCounts;
         internal MultiWrapGeometry WrapGeometry { get; private set; } // By Claude (0.43.47): replaced by Refresh when the wrap groups are the same
         internal IEnumerable<TexturePaintDocument> Documents { get { return groups.Keys; } }
+        internal TexturePaintGpuNative.CloneFace[] CloneFaces(Dictionary<TexturePaintDocument,int> ids, TexturePaintSurface donor = null)
+        {
+            return CloneFacesForSource(ids, donor, null);
+        }
+
+        internal TexturePaintGpuNative.CloneFace[] CloneFacesForSource(Dictionary<TexturePaintDocument,int> ids,
+            TexturePaintSurface donor, TexturePaintDocument donorDocument)
+        {
+            Part last = parts[parts.Count-1];
+            var faces = new TexturePaintGpuNative.CloneFace[last.Offset + last.Target.Surface.Surface.FaceCount];
+            foreach (Part part in parts)
+                // Leave every other face in the scene for depth testing. Document ID
+                // zero is the GPU locator's existing "no donor" address.
+                if ((donor == null || part.Target.Surface == donor) && (donorDocument == null || part.Target.Document == donorDocument))
+                    part.Target.Surface.CopyCloneFaces(faces, part.Offset, part.Target.Document, ids[part.Target.Document]);
+            return faces;
+        }
+
         internal bool Repeat(TexturePaintDocument doc) { return groups[doc][0].Repeat; }
+        internal int StartFace(TexturePaintSurface surface)
+        {
+            foreach(var part in parts) if(part.Target.Surface==surface) return part.Offset;
+            throw new InvalidOperationException("The checked lining geometry changed during the stroke.");
+        }
         private static readonly TexturePaintGpuNative.Triangle[] Empty = new TexturePaintGpuNative.Triangle[0];
 
         // By Claude (0.43.89): the same face restriction as when the scene was built.
@@ -259,7 +282,19 @@ namespace ClothingFitPreview
         }
 
         internal TexturePaintGpuNative.Triangle[] Dab(TexturePaintDocument doc,TexturePaintSurface.Hit hit,
-            float radius,Vector3 right,Vector3 up,TextureBrushShape shape,Vector3? view=null,MultiWrapGeometry.PreparedPatch wrapPatch=null)
+            float radius,Vector3 right,Vector3 up,TextureBrushShape shape,Vector3? view=null,MultiWrapGeometry.PreparedPatch wrapPatch=null,TexturePaintSurface only=null,bool smearLookup=false)
+        {
+            return CollectDab(doc,hit,radius,right,up,shape,view,wrapPatch,only,smearLookup,false);
+        }
+
+        internal TexturePaintGpuNative.Triangle[] SelectionDab(TexturePaintDocument doc,TexturePaintSurface.Hit hit,float radius,Vector3 view)
+        {
+            // Selection uses a hard sphere in world space. Existing face selections limit paint only.
+            return CollectDab(doc,hit,radius,Vector3.zero,Vector3.zero,null,view,null,null,false,true);
+        }
+
+        private TexturePaintGpuNative.Triangle[] CollectDab(TexturePaintDocument doc,TexturePaintSurface.Hit hit,
+            float radius,Vector3 right,Vector3 up,TextureBrushShape shape,Vector3? view,MultiWrapGeometry.PreparedPatch wrapPatch,TexturePaintSurface only,bool smearLookup,bool ignoreFaceSelection)
         {
             if(view.HasValue)ValidateView(view.Value);
             var group=groups[doc];
@@ -269,19 +304,20 @@ namespace ClothingFitPreview
             foreach(var part in group)
             {
                 var s=part.Target.Surface;
+                if(only!=null && only!=s) continue;
                 ITexturePaintWrapMap map=wrapPatch==null ? null : wrapPatch.ForSurface(s);
                 if(wrapPatch!=null && map==null)continue;
                 Vector3 offset=hit.Point-s.Bounds.center, extents=s.Bounds.extents;
                 float dx=Math.Max(0,Math.Abs(offset.x)-extents.x), dy=Math.Max(0,Math.Abs(offset.y)-extents.y),
                     dz=Math.Max(0,Math.Abs(offset.z)-extents.z);
                 if(wrapPatch==null && dx*dx+dy*dy+dz*dz>radiusSquared) continue;
-                var faces=s.PrepareGpuDab(hit,radius,right,up,doc.Width,doc.Height,shape,false,TexturePaintWrapPatch.DefaultMaximumBend,map);
+                var faces=s.PrepareGpuDab(hit,radius,right,up,doc.Width,doc.Height,shape,false,TexturePaintWrapPatch.DefaultMaximumBend,map,ignoreFaceSelection);
                 if(faces.Length==0) continue;
                 for(int j=0;j<faces.Length;j++)
                 {
                     int localFace=(int)faces[j].Pad0-1;
                     faces[j].Pad0+=part.Offset; // local face + 1 becomes global scene face + 1
-                    faces[j].Pad1=wrapPatch==null ? part.Owner : WrapGeometry.ComponentFor(s,localFace);
+                    faces[j].Pad1=wrapPatch==null || smearLookup ? part.Owner : WrapGeometry.ComponentFor(s,localFace);
                 }
                 if(first==null)first=faces;
                 else

@@ -16,8 +16,8 @@ namespace ClothingFitPreview
         private string cleanupReviewNote;
         private static readonly GUIContent[] CleanupScopes =
         {
-            new GUIContent("This material","Review untouched texture entries on the selected mesh and material slot."),
-            new GUIContent("Whole project","Review untouched texture entries on every item in this project, including unequipped items.")
+            new GUIContent("This material","Both cleanup buttons use the selected mesh and material slot."),
+            new GUIContent("Whole project","Both cleanup buttons use every item in this project, including unequipped items.")
         };
 
         private sealed class WholeProjectCleanupPlan
@@ -55,7 +55,7 @@ namespace ClothingFitPreview
             if(doc.Width!=width || doc.Height!=height || doc.Modified || doc.CanRedo || doc.CanUndo ||
                 doc.InStroke || doc.HasPendingOpacity || doc.ColorSelectionMask!=null || doc.Layers.Count!=1)return false;
             var layer=doc.Active;
-            return layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 &&
+            return string.IsNullOrEmpty(layer.LinkGroupId) && layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 && layer.Hue==0 && !layer.LockTransparency &&
                 !layer.HasAdjustments && !layer.IsOriginal && layer.Blend==0 && layer.Tiles.Count==0;
         }
 
@@ -141,9 +141,11 @@ namespace ClothingFitPreview
             }
         }
 
+        private bool HasCleanupMaterial { get { return cleanupBrowserSlotVisible && chooserGarment!=null && browsedWorkMesh && browsedWorkSlot>=0; } }
+
         private bool WorkCleanupInScope(NamedTexture record)
         {
-            return !record.CleanupHidden && cleanupBrowserSlotVisible && chooserGarment!=null && browsedWorkMesh &&
+            return !record.CleanupHidden && HasCleanupMaterial &&
                 record.Edit.Renderer==browsedWorkMesh && record.Edit.Slot==browsedWorkSlot &&
                 EquippedForProjectExport(record.Edit.Renderer,record.Edit.Slot,record.Info.ItemKey,record.Info.Material);
         }
@@ -152,7 +154,7 @@ namespace ClothingFitPreview
         {
             bool ready=wholeProjectCleanup;
             // Use the open slot's existing rows. Project-wide checks run only on click.
-            if(!wholeProjectCleanup && cleanupBrowserSlotVisible && chooserGarment!=null && browsedWorkMesh)
+            if(!wholeProjectCleanup && HasCleanupMaterial)
                 foreach(var row in chooserGarment.Textures)
                 {
                     NamedTexture rec;
@@ -166,10 +168,14 @@ namespace ClothingFitPreview
             bool before=GUI.enabled;
             GUILayout.BeginHorizontal();
             if(GUILayout.Button(new GUIContent(CleanupScopes[wholeProjectCleanup?1:0].text+(cleanupScopeOpen?"  ▲":"  ▼"),
-                "Choose where to look for textures with no edits."),theme.SubTabSelected,GUILayout.Width(140)))
+                "Set the scope for both texture cleanup buttons."),theme.SubTabSelected,GUILayout.Width(140)))
                 cleanupScopeOpen=!cleanupScopeOpen;
             GUI.enabled=before && ready;
             bool remove=GUILayout.Button(new GUIContent("Remove textures with no edits",help),theme.WrappedButton);
+            GUI.enabled=before && ProjectOpen && (wholeProjectCleanup || HasCleanupMaterial) && !Busy && !gesture && !finishStroke && bakePreview==null && bakeJob==null && !Placing;
+            bool removePaint=GUILayout.Button(new GUIContent("Remove painted textures…",
+                wholeProjectCleanup ? "Review textures with painted layers throughout the project, including unequipped items." :
+                "Review painted textures for this mesh and material slot. The confirmation identifies other slots sharing those edits."),theme.DangerWrappedButton);
             GUI.enabled=before;
             GUILayout.EndHorizontal();
             if(cleanupScopeOpen)
@@ -183,8 +189,9 @@ namespace ClothingFitPreview
                 }
                 GUILayout.EndHorizontal();
             }
-            if(wholeProjectCleanup && !String.IsNullOrEmpty(cleanupReviewNote))
+            if(!String.IsNullOrEmpty(cleanupReviewNote))
                 GUILayout.Label(cleanupReviewNote,theme.MeshDetail);
+            if(removePaint){cleanupScopeOpen=false;Attempt(ReviewPaintedRemoval);return;}
             if(!remove)return;
             cleanupScopeOpen=false;
             if(wholeProjectCleanup)Attempt(ReviewWholeProjectCleanup);
@@ -220,7 +227,7 @@ namespace ClothingFitPreview
         {
             // HasPaint alone can't distinguish native dimensions or a default layer
             // from a resized texture or a layer with only setting changes.
-            if(saved.HasPaint==true || saved.LayerCount>1)return CleanupStatus.Edited;
+            if(saved.HasLayerLinks || saved.HasPaint==true || saved.LayerCount>1)return CleanupStatus.Edited;
             return saved.Payload!=Guid.Empty && saved.LayerCount==1 && provenUntouched.Contains(saved.Key)
                 ?CleanupStatus.Untouched:CleanupStatus.Unverified;
         }

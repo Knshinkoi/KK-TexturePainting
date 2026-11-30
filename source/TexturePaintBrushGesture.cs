@@ -34,7 +34,7 @@ namespace ClothingFitPreview
         {
             get
             {
-                return tool == 0 || tool == 1 || tool == 4 || tool == 5;
+                return tool == 0 || tool == 1 || tool == 4 || tool == 5 || tool == CloneTool;
             }
         }
 
@@ -142,11 +142,11 @@ namespace ClothingFitPreview
             }
             else if (brushAdjustAxis == 2 && dy != 0)
             {
-                softness = Mathf.Clamp01(softness + dy * BrushAdjustPerPixel);
+                softness = Mathf.Clamp(softness + dy * BrushAdjustPerPixel, 0f, 2f);
                 brushAdjustShown = 2;
             }
             float wheel = Input.mouseScrollDelta.y;
-            if (wheel != 0)
+            if (wheel != 0 && !DragPainting)
             {
                 if (tool != 4 && tool != 5)
                     flow = Mathf.Clamp(flow + Mathf.Sign(wheel) * BrushAdjustWheelStep, .01f, 1f);
@@ -159,6 +159,7 @@ namespace ClothingFitPreview
         {
             get
             {
+                if (DragPainting && PaintingMask) return 0;
                 if (tool == 5) return 4; // By Claude (0.43.57): middle-drag up/down changes Blur amount
                 if (IsNormalTarget)
                     return tool == 0 ? 1 : 0;
@@ -167,6 +168,21 @@ namespace ClothingFitPreview
                 return mode == 0 && mainTransparency ? 2 : mode == 1 && !unlockAlphaColors ? 3 : 0;
             }
         }
+        private string ContextualBrushSettingName
+        {
+            get
+            {
+                switch (ContextualBrushSetting)
+                {
+                    case 1: return "Relief strength";
+                    case 2: return "Target opacity";
+                    case 3: return "Mask visibility";
+                    case 4: return "Blur amount";
+                    default: return null;
+                }
+            }
+        }
+
         private void AdjustContextualBrush(float delta)
         {
             int setting = ContextualBrushSetting;

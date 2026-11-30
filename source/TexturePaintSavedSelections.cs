@@ -8,7 +8,7 @@ namespace ClothingFitPreview
     // By Claude (0.50.0): Saved selections. The whole current selection (brushed and color-picked
     // areas of each texture, and picked faces of each mesh; in multi-mesh across every checked mesh)
     // can be kept in a named slot and brought back later: Load replaces the selection, Add and Subtract
-    // combine it with what is selected now. Slots live in memory until the game closes; areas are
+    // combine it with what is selected now. Slots are saved with their project; areas are
     // packed (a small area takes a few KB). Each load is one Undo step.
     internal static class SelectionPack
     {
@@ -31,23 +31,42 @@ namespace ClothingFitPreview
 
         internal static byte[] Unpack(byte[] packed, int length)
         {
-            var mask = new byte[length]; int at = 0, p = 0;
+            var mask = new byte[length];
+            Decode(packed, length, mask);
+            return mask;
+        }
+
+        internal static void Validate(byte[] packed, int pixels, int selected)
+        {
+            if (Decode(packed, pixels, null) != selected)
+                throw new System.IO.IOException("Invalid saved selection pixel count.");
+        }
+
+        private static int Decode(byte[] packed, int length, byte[] mask)
+        {
+            int at = 0, p = 0, selected = 0;
             while (p < packed.Length)
             {
                 byte value = packed[p++]; uint run = 0; int shift = 0;
                 while (true)
                 {
                     if (p >= packed.Length || shift > 28) throw new InvalidOperationException("A saved selection is damaged.");
-                    byte b = packed[p++]; run |= (uint)(b & 0x7f) << shift;
+                    byte b = packed[p++];
+                    if (shift == 28 && (b & 0xf0) != 0) throw new System.IO.IOException("Invalid saved selection run.");
+                    run |= (uint)(b & 0x7f) << shift;
                     if ((b & 0x80) == 0) break;
                     shift += 7;
                 }
-                if (run > (uint)(length - at)) throw new InvalidOperationException("A saved selection does not fit this texture.");
-                if (value != 0) for (int k = 0; k < run; k++) mask[at + k] = value;
+                if (run == 0 || run > (uint)(length - at)) throw new InvalidOperationException("A saved selection does not fit this texture.");
+                if (value != 0)
+                {
+                    selected += (int)run;
+                    if (mask != null) for (int k = 0; k < run; k++) mask[at + k] = value;
+                }
                 at += (int)run;
             }
             if (at != length) throw new InvalidOperationException("A saved selection does not fit this texture.");
-            return mask;
+            return selected;
         }
 
         // 0 replace, 1 add, 2 subtract. Returns the new mask (a new array), or null when nothing is left.
@@ -76,10 +95,8 @@ namespace ClothingFitPreview
     {
         private sealed class SlotBinding
         {
-            internal Renderer Renderer;
-            internal int Material;
-            internal Material Original;
             internal SelectionTransferMapping Mapping;
+            internal string TargetKey;
             private WeakReference lastTriangles, lastSourceFaces;
             private int lastVertexCount = -1;
             private bool lastTopologyFit;
@@ -102,10 +119,11 @@ namespace ClothingFitPreview
 
         private sealed class SlotArea
         {
-            internal TexturePaintDocument Document;
+            internal WeakReference SourceDocument;
             internal int Width, Height, Count;
             internal byte[] Packed;
             internal bool ByBrush, ByColor;
+            internal readonly List<string> TextureKeys = new List<string>();
             internal readonly List<SlotBinding> Bindings = new List<SlotBinding>();
         }
 
@@ -139,7 +157,7 @@ namespace ClothingFitPreview
         private string selectionSlotName = "";
         private int selectionSlotCount;
 
-        private struct SlotTarget { internal TexturePaintDocument Document; internal TexturePaintSurface Surface; internal Renderer Renderer; internal int Material; internal Material Original; }
+        private struct SlotTarget { internal TexturePaintDocument Document; internal TexturePaintSurface Surface; internal Renderer Renderer; internal int Material; internal Material Original; internal string TextureKey, TargetKey; }
 
         // The textures and meshes the Select tool works on now.
         private List<SlotTarget> SelectionSlotTargets()
@@ -147,12 +165,12 @@ namespace ClothingFitPreview
             var list = new List<SlotTarget>();
             if (!PaintAcrossCheckedMeshes)
             {
-                if (document != null) list.Add(new SlotTarget { Document = document, Surface = surface, Renderer = target, Material = slot, Original = LookupOriginalMaskMaterial(target, slot) });
+                if (document != null) list.Add(SelectionSlotTarget(document, surface, target, slot, LookupOriginalMaskMaterial(target, slot)));
                 return list;
             }
             foreach (var item in multiTargets)
                 if (item.Visible && item.Document != null)
-                    list.Add(new SlotTarget { Document = item.Document, Surface = item.Surface, Renderer = item.Renderer, Material = item.Slot, Original = item.Original });
+                    list.Add(SelectionSlotTarget(item.Document, item.Surface, item.Renderer, item.Slot, item.Original));
             return list;
         }
 
@@ -168,21 +186,27 @@ namespace ClothingFitPreview
                 SlotArea area;
                 if (!areas.TryGetValue(t.Document, out area))
                 {
-                    area = new SlotArea { Document = t.Document, Width = t.Document.Width, Height = t.Document.Height, ByBrush = t.Document.SelectionByBrush, ByColor = t.Document.SelectionByColor };
+                    area = new SlotArea { SourceDocument = new WeakReference(t.Document), Width = t.Document.Width, Height = t.Document.Height, ByBrush = t.Document.SelectionByBrush, ByColor = t.Document.SelectionByColor };
                     areas.Add(t.Document, area);
                     saved.Areas.Add(area);
                     if (t.Document.ColorSelectionMask != null && t.Document.ColorSelectionCount > 0)
                     {
+                        EnsureWorkspaceGrowth(saved.Bytes + 6L * t.Document.ColorSelectionMask.Length);
                         area.Packed = SelectionPack.Pack(t.Document.ColorSelectionMask);
                         area.Count = t.Document.ColorSelectionCount;
                         saved.Bytes += area.Packed.Length;
                         any = true;
                     }
                 }
+                if (string.IsNullOrEmpty(t.TextureKey)) throw new InvalidOperationException("Reopen this painting target before saving its selection.");
+                if (!area.TextureKeys.Contains(t.TextureKey)) area.TextureKeys.Add(t.TextureKey);
                 if (!t.Renderer || t.Surface == null) continue;
+                if (t.Surface.Positions != null && t.Surface.Triangles != null)
+                    EnsureWorkspaceGrowth(saved.Bytes + 8L * t.Surface.Positions.Length + 4L * t.Surface.Triangles.Length +
+                        4L * (t.Surface.SourceFaces == null ? 0 : t.Surface.SourceFaces.Length) + 4L * t.Surface.SelectedFaces.Count);
                 var mapping = CaptureSelectionTransferMapping(t.Surface);
                 if (mapping == null) continue;
-                var binding = new SlotBinding { Renderer = t.Renderer, Material = t.Material, Original = t.Original, Mapping = mapping };
+                var binding = new SlotBinding { Mapping = mapping, TargetKey = t.TargetKey };
                 area.Bindings.Add(binding);
                 var faces = new int[t.Surface.SelectedFaces.Count];
                 t.Surface.SelectedFaces.CopyTo(faces);
@@ -193,23 +217,25 @@ namespace ClothingFitPreview
             if (!any) { Message("Nothing is selected to save. Select an area or faces first."); return; }
             string name = (selectionSlotName ?? "").Trim();
             saved.Name = name.Length > 0 ? name : "Selection " + (++selectionSlotCount);
-            selectionSlots.Add(saved); selectionSlotName = ""; chosenSlot = selectionSlots.Count - 1; // By Claude (0.50.1): the new tile is chosen
-            Message("Saved the selection as “" + saved.Name + "”.");
+            CheckSelectionSlotCapacity(saved);
+            selectionSlots.Add(saved); selectionSlotsDirty = true; selectionSlotName = ""; chosenSlot = selectionSlots.Count - 1; // By Claude (0.50.1): the new tile is chosen
+            Message("Added “" + saved.Name + "”. Save the project to keep this selection.");
         }
 
-        private static bool ExactSavedArea(SlotArea area, TexturePaintDocument into)
+        private static bool ExactSavedArea(SlotArea area, SlotTarget target)
         {
-            return area.Document == into && area.Width == into.Width && area.Height == into.Height;
+            return area.Width == target.Document.Width && area.Height == target.Document.Height &&
+                ((area.SourceDocument != null && area.SourceDocument.Target == target.Document) || (target.TextureKey != null && area.TextureKeys.Contains(target.TextureKey)));
         }
 
         private static bool SameSavedBinding(SlotBinding binding, SlotTarget into)
         {
-            return into.Renderer && into.Original && binding.Renderer == into.Renderer && binding.Material == into.Material && binding.Original == into.Original;
+            return binding.TargetKey != null && binding.TargetKey == into.TargetKey;
         }
 
         private bool SavedAreaFits(SlotArea area, SlotTarget into)
         {
-            if (ExactSavedArea(area, into.Document)) return true;
+            if (ExactSavedArea(area, into)) return true;
             foreach (var binding in area.Bindings)
                 if (SameSavedBinding(binding, into) && binding.Mapping.HasUvs && binding.TopologyFitsForDisplay(into.Surface) && HasSelectionTransferUvs(into.Surface))
                     return true;
@@ -319,7 +345,7 @@ namespace ClothingFitPreview
                 long pixels = (long)into.Width * into.Height;
                 foreach (var area in saved.Areas)
                 {
-                    bool exact = ExactSavedArea(area, into);
+                    bool exact = targets.Exists(candidate => candidate.Document == into && ExactSavedArea(area, candidate));
                     if (area.Packed == null)
                     {
                         compatibleEmptyArea |= exact;
@@ -450,7 +476,7 @@ namespace ClothingFitPreview
             theme.PrepareSlotStyles();
             if (Event.current.type == EventType.Layout)
             {
-                if (pendingSlotDelete != null) { selectionSlots.Remove(pendingSlotDelete); pendingSlotDelete = null; chosenSlot = -1; }
+                if (pendingSlotDelete != null) { selectionSlotsDirty |= selectionSlots.Remove(pendingSlotDelete); pendingSlotDelete = null; chosenSlot = -1; }
                 if (pendingSlotSave) { pendingSlotSave = false; Attempt(SaveSelectionSlot); }
                 if (pendingChosenSlot != -2) { chosenSlot = pendingChosenSlot; pendingChosenSlot = -2; }
             }
@@ -461,7 +487,7 @@ namespace ClothingFitPreview
             UiExplanations.RememberLabel("Selection name", "Name for the next saved selection (for example “left nail”). Leave it empty to number it.");
             selectionSlotName = GUILayout.TextField(selectionSlotName ?? "", 40, GUILayout.MinWidth(110));
             GUI.enabled = before && idle;
-            if (GUILayout.Button(new GUIContent("Save selection", "Keep everything selected now (brushed and color-picked areas, and picked faces" + (PaintAcrossCheckedMeshes ? ", on every checked mesh" : "") + ") in a named slot. You can load it on other texture maps of the same material and mesh. Slots are kept until the game closes."), GUILayout.ExpandWidth(false)))
+            if (GUILayout.Button(new GUIContent("Save selection", "Keep everything selected now (brushed and color-picked areas, and picked faces" + (PaintAcrossCheckedMeshes ? ", on every checked mesh" : "") + ") in a named slot. You can load it on other texture maps of the same material and mesh. Use Save project to keep it for next time."), GUILayout.ExpandWidth(false)))
                 pendingSlotSave = true;
             GUI.enabled = before;
             GUILayout.EndHorizontal();
@@ -510,7 +536,8 @@ namespace ClothingFitPreview
                 GUILayout.BeginVertical(theme.SlotBar);
                 GUILayout.BeginHorizontal();
                 UiExplanations.RememberLabel("Saved selection", "The chosen slot's name. Click to rename it.");
-                saved.Name = GUILayout.TextField(saved.Name ?? "", 40, GUILayout.MinWidth(90));
+                string newName = GUILayout.TextField(saved.Name ?? "", 40, GUILayout.MinWidth(90));
+                if (newName != saved.Name) { saved.Name = newName; selectionSlotsDirty = true; }
                 GUI.enabled = before && idle && fits > 0;
                 if (GUILayout.Button(new GUIContent("Load", "Replace the selection on matching textures and meshes. Selected areas follow the mesh onto other texture maps of the same material. Undo with Ctrl+Z."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 0); });
                 if (GUILayout.Button(new GUIContent("Add", "Add this selection on matching textures and meshes. Undo with Ctrl+Z."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 1); });
@@ -533,8 +560,8 @@ namespace ClothingFitPreview
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
             }
-            GUILayout.Label(selectionSlots.Count == 0 ? "No saved selections yet. Select something, then save it here. Slots are kept until the game closes." :
-                selectionSlots.Count + " saved · " + Math.Max(1, (bytes + 1023) / 1024).ToString("N0") + " KB · kept until the game closes.", theme.MeshDetail);
+            GUILayout.Label(selectionSlots.Count == 0 ? "No saved selections yet. Save a selection here, then save the project to keep it for next time." :
+                selectionSlots.Count + " saved · " + Math.Max(1, (bytes + 1023) / 1024).ToString("N0") + " KB · stored with Save project.", theme.MeshDetail);
             GUILayout.EndVertical();
         }
     }

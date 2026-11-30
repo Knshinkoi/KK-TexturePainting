@@ -40,31 +40,37 @@ namespace ClothingFitPreview
             // Scale only the main window. Its origin stays in screen pixels,
             // and all the width thresholds and preview controls keep layout units.
             Matrix4x4 previous = GUI.matrix;
+            float previousTextScale = ScaledWindowText.Scale;
             try
             {
+                ScaledWindowText.Scale = Mathf.Min(windowScale, 1f);
                 GUIUtility.ScaleAroundPivot(new Vector2(windowScale, windowScale), window.position);
                 GUI.Window(0x4346501, window, draw, title, style);
             }
-            finally { GUI.matrix = previous; }
+            finally
+            {
+                ScaledWindowText.Scale = previousTextScale;
+                GUI.matrix = previous;
+            }
         }
 
         private void DrawScaleControls()
         {
             string percent = Mathf.RoundToInt(windowScale * 100) + "%";
             Rect toggle = new Rect(window.width - 289, window.height - 23, 166, 21);
-            bool scale = GUI.Toggle(toggle, proportionalResize.Value, UiExplanations.Content(new GUIContent("Scale proportionally",
+            bool scale = ScaledWindowControls.Toggle(toggle, proportionalResize.Value, UiExplanations.Content(new GUIContent("Scale proportionally",
                 "Drag the bottom-right corner to resize the text, controls, and preview together. At " + percent +
                 " now. Turn this off to change the available space instead. Your scale is remembered.")));
             if (scale != proportionalResize.Value) proportionalResize.Value = scale;
             bool before = GUI.enabled;
             GUI.enabled = before && windowScale != 1f;
-            if (GUI.Button(new Rect(window.width - 120, window.height - 23, 94, 20),
+            if (ScaledWindowControls.Button(new Rect(window.width - 120, window.height - 23, 94, 20),
                 UiExplanations.Content(new GUIContent("Reset to 100%", "Return the main window and its controls to their original scale."))))
                 resetWindowScaleRequested = true;
             GUI.enabled = before;
             if (windowScale != 1f)
-                GUI.Label(new Rect(toggle.x - 42, toggle.y, 42, toggle.height), percent, theme.MeshDetail);
-            GUI.Label(new Rect(window.width - 22, window.height - 22, 20, 20),
+                ScaledWindowControls.Label(new Rect(toggle.x - 42, toggle.y, 42, toggle.height), percent, theme.MeshDetail);
+            ScaledWindowControls.Label(new Rect(window.width - 22, window.height - 22, 20, 20),
                 UiExplanations.Content(new GUIContent("◢", proportionalResize.Value
                     ? "Drag to make this window and its controls larger or smaller together."
                     : "Drag to change the width and height available to the controls.")));

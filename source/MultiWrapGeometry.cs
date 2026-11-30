@@ -55,12 +55,13 @@ namespace ClothingFitPreview
                 { return Patch.TryGetSurfaceDistances(face+Offset,out a,out b,out c); }
             }
             private readonly Dictionary<TexturePaintSurface,PartMap> maps = new Dictionary<TexturePaintSurface,PartMap>();
+            private readonly MultiWrapGeometry geometry;
             internal readonly TexturePaintWrapPatch Patch;
             internal readonly int Component;
             internal readonly float WorldReach;
             internal PreparedPatch(MultiWrapGeometry owner, TexturePaintWrapPatch patch, int component, Vector3 center)
             {
-                Patch = patch; Component = component;
+                geometry = owner; Patch = patch; Component = component;
                 float reachSquared = 0;
                 foreach (int globalFace in patch.Faces)
                 {
@@ -82,6 +83,46 @@ namespace ClothingFitPreview
             }
             internal ITexturePaintWrapMap ForSurface(TexturePaintSurface surface)
             { PartMap map; return maps.TryGetValue(surface, out map) ? map : null; }
+
+            internal int WriteSmearChart(MultiGpuGeometryBook book, ref TexturePaintGpuNative.LookupChart[] chart)
+            {
+                var faces = Patch.Faces;
+                if (chart.Length < faces.Count)
+                    Array.Resize(ref chart, Math.Max(faces.Count, chart.Length * 2));
+                Part last = null;
+                int offset = 0;
+                for (int i = 0; i < faces.Count; i++)
+                {
+                    int face = faces[i];
+                    var part = geometry.parts[geometry.faceParts[face]];
+                    if (part != last)
+                    {
+                        offset = book.StartFace(part.Surface) - part.FaceOffset;
+                        last = part;
+                    }
+                    if (!Patch.TryGetTriangle(face, out chart[i].A, out chart[i].B, out chart[i].C))
+                        throw new InvalidOperationException("A checked face could not be located in the Smear chart.");
+                    chart[i].SceneFace = face + offset;
+                }
+                return faces.Count;
+            }
+
+            internal bool TrySmearPosition(TexturePaintSurface surface, TexturePaintSurface.Hit hit, out Vector2 point)
+            {
+                point = Vector2.zero;
+                TexturePaintSurface.Hit mapped;
+                return geometry.TryGetCombinedHit(surface, hit, out mapped) && Patch.TryMap(mapped.Face, mapped.Point, out point);
+            }
+
+            internal bool TrySmearDonor(Vector2 point, out TexturePaintSurface surface, out int face, out Vector3 bary)
+            {
+                surface = null;
+                if (!Patch.TryFindChartFace(point, out face, out bary)) return false;
+                Part part = geometry.parts[geometry.faceParts[face]];
+                surface = part.Surface;
+                face -= part.FaceOffset;
+                return true;
+            }
         }
 
         private readonly List<Part> parts = new List<Part>();
@@ -90,6 +131,7 @@ namespace ClothingFitPreview
         private readonly TexturePaintWrapTopology topology;
         private readonly float seamDistance, cornerLimit;
         private List<Blocker> blockers;
+        private Dictionary<TexturePaintSurface,List<Bounds>> smearJoins;
         internal readonly TexturePaintSurface Geometry;
 
         internal MultiWrapGeometry(IList<TexturePaintSurface> surfaces)
@@ -198,6 +240,33 @@ namespace ClothingFitPreview
             if (!lookup.TryGetValue(surface, out part) || face < 0 || face >= part.FaceCount)
                 throw new TexturePaintWrapException("The wrapped stroke no longer has its original checked surface.");
             return components[part.FaceOffset + face];
+        }
+
+        internal bool NearSmearJoin(TexturePaintSurface surface, Vector3 point, float radius)
+        {
+            if (smearJoins == null)
+            {
+                smearJoins = new Dictionary<TexturePaintSurface,List<Bounds>>();
+                for (int face = 0; face < faceParts.Length; face++)
+                for (int edge = 0; edge < 3; edge++)
+                {
+                    int neighbor = topology.Next(face, edge);
+                    if (neighbor < 0 || faceParts[neighbor] == faceParts[face]) continue;
+                    var owner = parts[faceParts[face]].Surface;
+                    List<Bounds> joins;
+                    if (!smearJoins.TryGetValue(owner, out joins))
+                        smearJoins.Add(owner, joins = new List<Bounds>());
+                    var bounds = new Bounds(Geometry.Positions[Geometry.Triangles[face * 3 + edge]], Vector3.zero);
+                    bounds.Encapsulate(Geometry.Positions[Geometry.Triangles[face * 3 + (edge + 1) % 3]]);
+                    joins.Add(bounds);
+                }
+            }
+            List<Bounds> edges;
+            if (surface == null || !smearJoins.TryGetValue(surface, out edges)) return false;
+            float squared = radius * radius;
+            foreach (Bounds edge in edges)
+                if (edge.SqrDistance(point) <= squared) return true;
+            return false;
         }
 
         internal PreparedPatch CreatePatch(TexturePaintSurface source, TexturePaintSurface.Hit hit, float radius,

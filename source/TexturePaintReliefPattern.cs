@@ -304,7 +304,7 @@ namespace ClothingFitPreview
             if (!IsNormalTarget) throw new InvalidOperationException("Relief pattern fill is for normal maps.");
             if (Busy || multiHistory.IsOpen) throw new InvalidOperationException("Let the current stroke finish first.");
             if (!enabled || !CanEditTarget || !textureGeometryReady) throw new InvalidOperationException("Turn editing on and wait for the garment to be ready.");
-            TexturePatternProjection projection = CurrentPatternProjection();
+            TexturePatternProjection projection = CurrentPatternProjection(patternFromView);
             ReliefPattern pattern = ReliefPattern.From(brushShape);
             float strength = reliefPatternDepth * (normalAction == 1 ? -1f : 1f);
             float strokeOpacity = opacity;

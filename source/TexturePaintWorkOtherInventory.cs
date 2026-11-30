@@ -67,6 +67,7 @@ namespace ClothingFitPreview
             // An equipped item might have zero currently available meshes. Its catalog
             // identity still belongs to the equipped browser, including hidden objects.
             var equipped=new Dictionary<string,HashSet<int>>(StringComparer.Ordinal);
+            if (studioOwner != null) RememberEquippedItem(equipped, studioOwner);
             if(character)
             {
                 if(character.objClothes!=null)foreach(var root in character.objClothes)

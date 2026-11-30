@@ -49,6 +49,7 @@ namespace ClothingFitPreview
                     if(GUILayout.Button(new GUIContent((i==referenceScope?"✓  ":"")+ReferenceScopes[i],ReferenceHelp[i]),i==referenceScope?theme.JewelButtonsSelected[8]:theme.JewelButtons[8]))
                     { referenceScope=i;referenceScopeOpen=false;nextReferenceRefresh=0; }
             GUI.enabled=before;
+            if (studioItem != null) { GUILayout.EndVertical(); return; }
             // By Claude (0.44.4): moved here from under the editing switch, so it is always in view.
             GUILayout.BeginHorizontal();
             bool pauseBody=GUILayout.Toggle(disableBodyDynamics,new GUIContent("Disable body dynamic bones","Also pause the character's bust and bottom (siri) physics while editing, so the body holds still under the brush. Clothing physics always pauses while editing. Uncheck or stop editing to restore the body physics."),GUILayout.ExpandWidth(false));

@@ -19,6 +19,8 @@ namespace ClothingFitPreview
         internal readonly GUIStyle EngineGpuButton; // By Claude (0.43.60): "Painting engine: GPU" in deep marine blue
         internal readonly GUIStyle TargetSelector,TargetLabel,OptionPanel;
         internal readonly GUIStyle[] JewelButtons=new GUIStyle[9],JewelButtonsSelected=new GUIStyle[9];
+        private static readonly Color[] jewels={Rgb(87,155,246),Rgb(74,206,184),Rgb(226,181,87),Rgb(199,134,225),Rgb(197,211,229),Rgb(230,115,123),Rgb(102,197,139),Rgb(104,158,242),Rgb(176,155,231)};
+        private readonly GUIStyle[,] textureEditCards = new GUIStyle[jewels.Length,2];
         internal readonly GUIStyle[] InspectionButtonsSelected=new GUIStyle[9];
         internal readonly GUIStyle EmptyInspectionMessage;
         internal readonly GUIStyle[] MainTabs=new GUIStyle[4],MainTabsSelected=new GUIStyle[4];
@@ -117,7 +119,6 @@ namespace ClothingFitPreview
             TargetSelector.fontStyle=FontStyle.Bold;TargetSelector.padding=new RectOffset(11,32,8,8);
             TargetLabel=new GUIStyle(Skin.label);TargetLabel.normal.textColor=Rgb(167,185,206);
             TargetLabel.padding=new RectOffset(3,3,3,1);
-            Color[] jewels={Rgb(87,155,246),Rgb(74,206,184),Rgb(226,181,87),Rgb(199,134,225),Rgb(197,211,229),Rgb(230,115,123),Rgb(102,197,139),Rgb(104,158,242),Rgb(176,155,231)};
             for(int i=0;i<jewels.Length;i++)
             {
                 JewelButtons[i]=JewelStyle(jewels[i],false);
@@ -177,6 +178,19 @@ namespace ClothingFitPreview
             SubTabSelected=NavigationStyle(raised,SectionAccents[0],true);
         }
         private static Color Rgb(int r,int g,int b){return new Color(r/255f,g/255f,b/255f,1f);}
+        internal GUIStyle TextureEditCard(int tint, bool current)
+        {
+            if(tint<0 || tint>=jewels.Length)tint=0;
+            int state=current?1:0;
+            var card=textureEditCards[tint,state];
+            if(card!=null)return card;
+            Color accent=jewels[tint];
+            card=PanelStyle(Rgb(34,51,70),current?accent:Rgb(61,82,102),current?2:1);
+            card.padding=OptionPanel.padding;
+            card.margin=OptionPanel.margin;
+            return textureEditCards[tint,state]=card;
+        }
+
         private GUIStyle JewelStyle(Color accent,bool active,bool quiet=false)
         {
             var style=new GUIStyle(WrappedButton);

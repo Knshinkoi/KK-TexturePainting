@@ -67,7 +67,7 @@ namespace ClothingFitPreview
             {
                 var name=new GUIContent(caption);
                 float width=Mathf.Min(area.width,theme.TargetLabel.CalcSize(name).x+8);
-                GUI.Label(new Rect(area.center.x-width*.5f,area.yMax-22,width,22),name,theme.TargetLabel);
+                ScaledWindowControls.Label(new Rect(area.center.x-width*.5f,area.yMax-22,width,22),name,theme.TargetLabel);
             }
         }
         private TextureBrushShape brushShape;
@@ -212,7 +212,7 @@ namespace ClothingFitPreview
         }
 
 
-        private void DrawBrushSettings(UiTheme theme)
+        private void DrawBrushSettings(UiTheme theme, bool pathArtwork = false)
         {
             if(tool==2||tool==3)return;
             if(toolbarFlow)
@@ -236,7 +236,10 @@ namespace ClothingFitPreview
                 brushAspect = (float)Math.Pow(2, aspectPosition);
                 brushRotation=PaintSlider("Brush rotation",brushRotation,-180,180,"°","Rotate the current brush shape around its center. A circular round brush looks the same at every angle; changing its proportions makes the rotation visible.",theme);
             }
-            if(brushShape!=null)
+            if (pathArtwork)
+                pathRepeatSpacing = PaintSlider("Repeat spacing", pathRepeatSpacing * 100, 25, 500, "% of stamp size",
+                    "Distance between stamp centers along the fabric. At 100% they are one stamp size apart.", theme) / 100;
+            else if(brushShape!=null)
             {
                 bool spacingLive=GUI.enabled;GUI.enabled=spacingLive&&!Spraying; // By Claude (0.43.96): Spray places its own dots
                 imageSpacing=PaintSlider("Image spacing",imageSpacing*100,150,500,"% of image width","Distance between separate image impressions while dragging. Click once for one image; holding still adds no paint. The minimum leaves a gap.",theme)/100;
@@ -276,6 +279,7 @@ namespace ClothingFitPreview
         }
         private void ClearBrushShape()
         {
+            dragPaintMode = false;
             if(settingsBrushPreview)UnityEngine.Object.Destroy(settingsBrushPreview);settingsBrushPreview=null;settingsPreviewShape=null;settingsPreviewSoftness=-1f;
             skippedBrushChoice=-1;activeBrushFile=null;hoverBrush=null;hoverBrushFile=null;hoverBrushError=null;
             brushShape=null;brushShapeName="Round";brushRotation=0;aspectShape=null;aspectSource=null;

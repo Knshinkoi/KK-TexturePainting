@@ -120,6 +120,20 @@ namespace ClothingFitPreview
             return ProjectKey(card.charaFileName, ProjectDigest(card.pngData,card.pngData.Length));
         }
 
+        private static bool IsFaceOrBodyTexture(TextureProjectEntry entry)
+        {
+            return entry.IsCharacter && (entry.ItemKey == "character:Face" || entry.ItemKey == "character:Body");
+        }
+
+        // Call after the renderer, material and UV layout have passed the compatibility checks.
+        private static bool ProjectCharacterMatches(TextureProjectEntry saved, string cardKey, string characterName)
+        {
+            if (!String.IsNullOrEmpty(saved.CharacterKey) && !String.IsNullOrEmpty(cardKey))
+                return saved.CharacterKey == cardKey;
+            return IsFaceOrBodyTexture(saved) && !String.IsNullOrEmpty(saved.CharacterName) && saved.CharacterName.Trim().Length > 0 &&
+                String.Equals(saved.CharacterName, characterName, StringComparison.Ordinal);
+        }
+
         private static int ProjectRootSlot(GameObject[] roots, Transform node)
         {
             if (roots != null)
@@ -175,6 +189,7 @@ namespace ClothingFitPreview
 
         private ProjectItem ProjectOwnerAt(Transform node)
         {
+            if (studioItem != null) return OwnsPaintTransform(node) ? studioOwner : null;
             if (!character || !node || !node.IsChildOf(character.transform)) return null;
             for (Transform t=node; t && t!=character.transform; t=t.parent)
             {
@@ -242,7 +257,7 @@ namespace ClothingFitPreview
             if (geometry.Length==0) throw new InvalidOperationException("The UV layout for this material slot could not be verified.");
             int count=0;
             foreach(var r in owner.Root.GetComponentsInChildren<Renderer>(true))
-                if (ClothingUvController.MeshForRenderer(r) && !IsProjectGuide(r,owner.Root)) count++;
+                if ((studioItem == null || OwnsPaintTransform(r.transform)) && ClothingUvController.MeshForRenderer(r) && !IsProjectGuide(r,owner.Root)) count++;
             var e=new TextureProjectEntry { ItemKey=owner.Key, ItemSlot=owner.Slot, IsAccessory=owner.Accessory, IsCharacter=owner.Character,
                 Garment=ProjectLabels.Display(owner.Name), Mesh=piece.name, MeshPath=ProjectPath(owner.Root,piece), VertexCount=mesh.vertexCount, Geometry=geometry,
                 MeshCount=count, Slot=slot, Material=CleanMultiMaterialName(mat.name), Property=property, TextureLabel=textureLabel,
@@ -280,7 +295,7 @@ namespace ClothingFitPreview
         {
             var matches=new List<Renderer>();
             status="Missing";
-            if(!character || saved==null) return matches;
+            if(!PaintRoot || saved==null) return matches;
             // Include disabled clothing states. Only actual item identity is used
             // for matching; names supplied by Maker/translators are for display.
             foreach(var t in targets)
@@ -314,7 +329,7 @@ namespace ClothingFitPreview
             }
             if(matches.Count==0) return matches;
             if(matches.Count>1) status="Choose accessory";
-            else if(saved.IsCharacter && (String.IsNullOrEmpty(saved.CharacterKey) || saved.CharacterKey!=ProjectCharacterKey())) status="Confirm character";
+            else if(saved.IsCharacter && !ProjectCharacterMatches(saved, ProjectCharacterKey(), ProjectCharacterName())) status="Confirm character";
             else status="Equipped";
             return matches;
         }

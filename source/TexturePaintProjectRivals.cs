@@ -84,7 +84,7 @@ namespace ClothingFitPreview
         // then finds and continues it.
         private bool ResolveProjectRival(Renderer piece, int index, Material material, string property, Action retry)
         {
-            if (!ProjectOpen || !character || !piece) return false;
+            if (!ProjectOpen || !PaintRoot || !piece) return false;
             TextureProjectEntry info;
             try { info = DescribeProjectTarget(piece, index, material, property, PropertyLabel(property)); }
             catch (InvalidOperationException) { return false; }
@@ -101,9 +101,10 @@ namespace ClothingFitPreview
                 if (rival == null || time > rivalTime) { rival = e; rivalTime = time; }
             }
             if (rival == null) return false;
-            bool sameCharacter = !rival.IsCharacter || rival.Key == info.Key ||
-                (!String.IsNullOrEmpty(rival.CharacterKey) && rival.CharacterKey == info.CharacterKey) ||
-                (!String.IsNullOrEmpty(rival.CharacterName) && rival.CharacterName == info.CharacterName);
+            bool sameCharacter = !rival.IsCharacter ||
+                ProjectCharacterMatches(rival, info.CharacterKey, info.CharacterName) ||
+                (!IsFaceOrBodyTexture(rival) && (rival.Key == info.Key ||
+                    (!String.IsNullOrEmpty(rival.CharacterName) && rival.CharacterName == info.CharacterName)));
             if (sameCharacter) { LoadProjectRival(rival, piece); return false; }
             var chosen = rival; string newKey = info.Key;
             string name = String.IsNullOrEmpty(rival.CharacterName) ? "a character whose name was not recorded" : rival.CharacterName;

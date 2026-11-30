@@ -12,12 +12,26 @@ namespace ClothingFitPreview
         private Rect inputWindow;
         private int paintHotControl;
         private bool inputSuspended;
+        private const float RapidToolPressSeconds = 1f;
+        private float lastEraserShortcut = -10f;
+        private int lastEraserShortcutFrame = -1;
+
+        private void HandleEraserShortcut(bool freshPress, int frame, float now)
+        {
+            if (!freshPress || frame == lastEraserShortcutFrame) return;
+            lastEraserShortcutFrame = frame;
+            bool toggle = mode == 0 && now - lastEraserShortcut < RapidToolPressSeconds;
+            lastEraserShortcut = mode == 0 ? now : -10f;
+            tool = toggle ? 0 : 1;
+            if (toggle) SetMainPaintTransparency(!mainTransparency);
+        }
+
         private readonly TextureBrushSpacing imageStrokeSpacing=new TextureBrushSpacing();
         private readonly List<float> imageStrokeFractions=new List<float>();
         private PointerEventData paintUiPointer;
         private EventSystem paintUiSystem;
         private readonly List<RaycastResult> paintUiHits = new List<RaycastResult>();
-        private void ReleasePaintControl() { canvasStroke = false; canvasMesh = canvasCompanion = canvasFootprint = null; CancelFaceSelection(); if (paintHotControl != 0 && GUIUtility.hotControl == paintHotControl) GUIUtility.hotControl = 0; paintHotControl = 0; }
+        private void ReleasePaintControl() { brushBoxPress = null; canvasStroke = false; canvasMesh = canvasCompanion = canvasFootprint = null; CancelFaceSelection(); if (paintHotControl != 0 && GUIUtility.hotControl == paintHotControl) GUIUtility.hotControl = 0; paintHotControl = 0; }
         private static bool TextureTextFocused()
         {
             if (GUIUtility.keyboardControl != 0) return true;
@@ -53,20 +67,21 @@ namespace ClothingFitPreview
             // refreshed once per second (or when the screen size changes) instead
             // of every frame. A window that appears within that second may briefly
             // be painted under; accepted for the frame-rate gain.
-            if (Time.realtimeSinceStartup >= paintUiRectsDue || paintUiRectsScreen.x != Screen.width || paintUiRectsScreen.y != Screen.height)
-            {
-                paintUiRectsDue = Time.realtimeSinceStartup + 1f;
-                paintUiRectsScreen = new Vector2(Screen.width, Screen.height);
-                CollectPaintUiRects();
-            }
+            RefreshPaintUiRects();
             // By Claude (0.43.43): only the UI layers (raycasters) that have an element box
             // under this point are asked. A layer with no box here cannot report a hit,
             // so the answer is the same; a stroke's first frame can test dozens of points.
             paintUiCandidates.Clear();
             if (!paintUiRectsUnbounded)
             {
-                for (int i = 0; i < paintUiRects.Count; i++)
-                    if (paintUiRects[i].Contains(paintUiPointer.position) && !paintUiCandidates.Contains(paintUiRectOwners[i])) paintUiCandidates.Add(paintUiRectOwners[i]);
+                Vector2 position = paintUiPointer.position;
+                foreach (var group in paintUiGroups)
+                {
+                    if (group.Unbounded) { paintUiCandidates.Add(group.Owner); continue; }
+                    if (!group.Bounds.Contains(position)) continue;
+                    for (int i = group.First; i < group.End; i++)
+                        if (paintUiRects[i].Contains(position)) { paintUiCandidates.Add(group.Owner); break; }
+                }
                 if (paintUiCandidates.Count == 0) { paintUiAnswers[key] = false; return false; }
             }
             else paintUiCandidates.AddRange(PaintUiRaycasters());
@@ -86,24 +101,39 @@ namespace ClothingFitPreview
         private Vector2 paintUiRectsScreen;
         private bool paintUiRectsUnbounded;
         private readonly List<Rect> paintUiRects = new List<Rect>();
-        // By Claude (0.43.43): the raycaster each box belongs to (parallel to paintUiRects).
-        private readonly List<UnityEngine.UI.GraphicRaycaster> paintUiRectOwners = new List<UnityEngine.UI.GraphicRaycaster>();
+        private struct PaintUiGroup
+        {
+            internal UnityEngine.UI.GraphicRaycaster Owner;
+            internal Rect Bounds;
+            internal int First, End;
+            internal bool Unbounded;
+        }
+        private readonly List<PaintUiGroup> paintUiGroups = new List<PaintUiGroup>();
         private readonly List<UnityEngine.UI.GraphicRaycaster> paintUiCandidates = new List<UnityEngine.UI.GraphicRaycaster>();
         private readonly Vector3[] paintUiCorners = new Vector3[4];
+
+        private void RefreshPaintUiRects()
+        {
+            if (Time.realtimeSinceStartup < paintUiRectsDue && paintUiRectsScreen.x == Screen.width && paintUiRectsScreen.y == Screen.height) return;
+            paintUiRectsDue = Time.realtimeSinceStartup + 1f;
+            paintUiRectsScreen = new Vector2(Screen.width, Screen.height);
+            CollectPaintUiRects();
+        }
 
         // Screen boxes of every graphic a GraphicRaycaster could report: the same
         // skips it applies (depth -1, not a raycast target, culled), enlarged by a
         // pixel. When a box cannot be computed safely, every point is raycast.
         private void CollectPaintUiRects()
         {
-            paintUiRects.Clear(); paintUiRectOwners.Clear(); paintUiRectsUnbounded = false;
+            paintUiRects.Clear(); paintUiGroups.Clear(); paintUiRectsUnbounded = false;
             try
             {
                 foreach (var raycaster in PaintUiRaycasters())
                 {
                     if (!raycaster || !raycaster.IsActive()) continue;
                     Canvas canvas = raycaster.GetComponent<Canvas>();
-                    if (!canvas) { paintUiRectsUnbounded = true; return; }
+                    var group = new PaintUiGroup { Owner = raycaster, First = paintUiRects.Count };
+                    if (!canvas) { group.Unbounded = true; paintUiGroups.Add(group); continue; }
                     Camera camera = raycaster.eventCamera;
                     IList<UnityEngine.UI.Graphic> graphics = UnityEngine.UI.GraphicRegistry.GetGraphicsForCanvas(canvas);
                     if (graphics == null) continue;
@@ -116,12 +146,19 @@ namespace ClothingFitPreview
                         for (int c = 0; c < 4; c++)
                         {
                             Vector3 p = paintUiCorners[c];
-                            if (camera) { p = camera.WorldToScreenPoint(p); if (p.z < 0) { paintUiRectsUnbounded = true; return; } }
-                            if (float.IsNaN(p.x) || float.IsNaN(p.y) || float.IsInfinity(p.x) || float.IsInfinity(p.y)) { paintUiRectsUnbounded = true; return; }
+                            if (camera) { p = camera.WorldToScreenPoint(p); if (p.z < 0) { group.Unbounded = true; break; } }
+                            if (float.IsNaN(p.x) || float.IsNaN(p.y) || float.IsInfinity(p.x) || float.IsInfinity(p.y)) { group.Unbounded = true; break; }
                             minX = Mathf.Min(minX, p.x); minY = Mathf.Min(minY, p.y); maxX = Mathf.Max(maxX, p.x); maxY = Mathf.Max(maxY, p.y);
                         }
-                        paintUiRects.Add(Rect.MinMaxRect(minX - 1f, minY - 1f, maxX + 1f, maxY + 1f)); paintUiRectOwners.Add(raycaster);
+                        if (group.Unbounded) break;
+                        Rect box = Rect.MinMaxRect(minX - 1f, minY - 1f, maxX + 1f, maxY + 1f);
+                        group.Bounds = paintUiRects.Count == group.First ? box : Rect.MinMaxRect(
+                            Mathf.Min(group.Bounds.xMin, box.xMin), Mathf.Min(group.Bounds.yMin, box.yMin),
+                            Mathf.Max(group.Bounds.xMax, box.xMax), Mathf.Max(group.Bounds.yMax, box.yMax));
+                        paintUiRects.Add(box);
                     }
+                    group.End = paintUiRects.Count;
+                    if (group.Unbounded || group.End > group.First) paintUiGroups.Add(group);
                 }
             }
             catch (Exception) { paintUiRectsUnbounded = true; }
@@ -161,10 +198,18 @@ namespace ClothingFitPreview
         // pixel. It is widened to one pixel and painted fully soft at Fade times
         // the opacity, so very thin lines stay continuous (anti-aliased).
         // By Claude (0.43.22): OpacityScale and FlowScale carry pen pressure; 0 means unchanged.
-        private struct PaintSample { internal TexturePaintSurface.Hit Hit; internal TexturePaintSurface OwnerSurface; internal Vector3 View, Right, Up, Delta; internal float Radius, Fade, OpacityScale, FlowScale; internal bool StableRound; }
+        private struct PaintSample
+        {
+            internal TexturePaintSurface.Hit Hit, PreviousSmearHit;
+            internal TexturePaintSurface OwnerSurface, PreviousSmearSurface;
+            internal Vector3 View, Right, Up, Delta;
+            internal float Radius, Fade, OpacityScale, FlowScale, LiningMaximum;
+            internal bool StableRound;
+            internal PaintLining Lining;
+        }
         private static float DabOpacity(PaintSample s,float value){if(s.OpacityScale>0)value*=s.OpacityScale;return s.Fade>0?value*s.Fade:value;}
         private static float DabFlow(PaintSample s,float value){return s.FlowScale>0?value*s.FlowScale:value;}
-        private static float DabSoftness(PaintSample s,float value){return s.Fade>0?1f:value;}
+        private static float DabSoftness(PaintSample s,float value){return s.Fade>0?Mathf.Max(1f,value):value;}
         // World size of one texture pixel on this face; 0 when unknown.
         private static float TexelWorldSize(TexturePaintSurface s,int face,int width,int height)
         {
@@ -186,7 +231,7 @@ namespace ClothingFitPreview
         }
         private PaintSample WorldPaintDab(float worldRadius, TexturePaintSurface owner, int face, TexturePaintDocument ownerDoc)
         {
-            var sample = new PaintSample { Radius = worldRadius, StableRound = brushShape == null &&
+            var sample = new PaintSample { Radius = worldRadius, LiningMaximum = LiningTool && LiningPreferences.Enabled ? LiningPreferences.Millimeters * .001f : 0f, StableRound = brushShape == null &&
                 Mathf.Abs(brushAspect - 1f) <= .001f && (tool == 0 || tool == 1) && !IsNormalTarget };
             if (!sample.StableRound && ownerDoc != null)
                 ApplyThinBrush(ref sample, TexelWorldSize(owner, face, ownerDoc.Width, ownerDoc.Height));
@@ -195,12 +240,12 @@ namespace ClothingFitPreview
 
         private void CenterMirror()
         {
-            if (!character || surface == null) return;
-            mirrorPosition = character.transform.InverseTransformPoint(surface.Bounds.center);
+            if (!PaintRoot || surface == null) return;
+            mirrorPosition = PaintRoot.InverseTransformPoint(surface.Bounds.center);
             mirrorPosition.x = 0; mirrorRotation = Vector3.zero;
         }
-        private Vector3 MirrorOrigin { get { return character.transform.TransformPoint(mirrorPosition); } }
-        private Quaternion MirrorOrientation { get { return character.transform.rotation * Quaternion.Euler(mirrorRotation); } }
+        private Vector3 MirrorOrigin { get { return PaintRoot.TransformPoint(mirrorPosition); } }
+        private Quaternion MirrorOrientation { get { return PaintRoot.rotation * Quaternion.Euler(mirrorRotation); } }
         private Vector3 MirrorNormal { get { return MirrorOrientation * Vector3.right; } }
         private void AdjustBrushSize(Vector2 wheel)
         {
@@ -214,6 +259,24 @@ namespace ClothingFitPreview
             Event e = Event.current;
             inputWindow = window; inputSuspended = suspended;
             if (disposed || !active || e == null) return;
+            if ((ModelBrushBoxPending || pendingCanvasBrushBox != null || pendingCanvasDragPaint != null) && e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape)
+            { CancelBrushBoxWork(); UseBrushBoxEvent(e); return; }
+            if (brushBoxPress != null)
+            {
+                if (!brushBoxPress.OnCanvas)
+                    ContinueBrushBox(e,new Rect(0,0,Screen.width,Screen.height),new Rect(),
+                        !suspended && brushBoxPress.View && brushBoxPress.View == Camera.main);
+                // The canvas owns its hot control inside the window's GUI scope.
+                else if (e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape || e.alt || AltKey.Held)
+                {
+                    CancelBrushBoxPress();
+                    if (e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape) UseBrushBoxEvent(e);
+                }
+                return;
+            }
+            if (e.rawType == EventType.MouseDown ||
+                (e.rawType == EventType.KeyDown && e.keyCode != KeyCode.None && e.keyCode != KeyCode.W))
+                lastEraserShortcut = -10f;
             if (HasPendingConfirmation) return;
             if(IsNormalTarget&&tool==3)tool=0;
             if (makerFraming) return;
@@ -241,17 +304,36 @@ namespace ClothingFitPreview
                         Attempt(delegate { CompleteFaceSelection(view, released); });
                     }
                 }
-                if (!suspended && !e.alt && !TextureTextFocused() && !PointerOverPaintUi(e.mousePosition) && (tool < 2 || tool == 4 || tool == 5) && !Spraying && (straight || Vector2.Distance(lastStrokePoint,e.mousePosition)>.1f))
+                if (!suspended && !e.alt && !TextureTextFocused() && !PointerOverPaintUi(e.mousePosition) && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool) && !Spraying && (straight || Vector2.Distance(lastStrokePoint,e.mousePosition)>.1f))
                     Attempt(delegate { QueueLine(straight ? lineStart : lastStrokePoint, e.mousePosition); });
+                if (tool == CloneTool && !suspended && !e.alt) { Vector2 end = e.mousePosition; Camera view = Camera.main; Attempt(delegate { EndCloneModelStroke(view, end); }); } // By Claude (0.50.77)
                 gesture = false; finishStroke = true; ReleasePaintControl(); if (e.type != EventType.Used) e.Use(); return;
             }
             // By Claude (0.43.62): a Path drag ends wherever the button is released.
             if (pathDragKind != 0 && (suspended || tool != PathTool || (e.rawType == EventType.MouseUp && e.button == 0))) { EndPathDrag(); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
             // By Claude (0.46.0): a Normals stroke ends wherever the button is released.
             if ((normalsStroke || normalsGizmoDrag) && (suspended || tool != NormalsTool || (e.rawType == EventType.MouseUp && e.button == 0))) { Attempt(EndNormalsStroke); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
+            if (HandleOmbrePoints(e, control)) return;
             if (suspended) { if (gesture) { gesture = false; finishStroke = true; ReleasePaintControl(); } return; }
             if (picker.HandleOutsideInput(window)) return;
-            if (picker.IsOpen || !enabled || !CanEditTarget || document == null || surface == null || !textureGeometryReady) return;
+            if (PickingReliefColor && !picker.IsOpen && !AltKey.Held && !Busy && !gesture && CanEditTarget && textureGeometryReady &&
+                e.type == EventType.MouseDown && e.button == 0 && GUIUtility.hotControl == 0 && !PointerOverPaintUi(e.mousePosition))
+            {
+                TexturePaintSurface.Hit picked;
+                Camera view=Camera.main;
+                if(view && PickVisibleSelectionPoint(view,e.mousePosition,out picked))
+                {
+                    var owner=PaintAcrossCheckedMeshes?multiHitSurface:surface;
+                    if(owner!=null && (!PaintAcrossCheckedMeshes || MultiDocumentFor(owner)==document))
+                        PickReliefColor(Vector2.Scale(picked.UV,owner.Scale)+owner.Offset,owner.Repeat);
+                    else Message("Pick artwork on the texture shown in 2D.");
+                }
+                e.Use();return;
+            }
+            // Switching paint mode can queue a fresh mesh capture. The next W only
+            // changes the tool or mode and can be handled while that capture is pending.
+            bool mainPaintKey = mode == 0 && e.type == EventType.KeyDown && e.keyCode == KeyCode.W;
+            if (picker.IsOpen || !enabled || !CanEditTarget || document == null || surface == null || (!textureGeometryReady && !mainPaintKey)) return;
             if (AltKey.Held)
             { if (gesture) { gesture = false; finishStroke = true; ReleasePaintControl(); } CameraInputGuard.Release(this); return; }
             if (GUIUtility.hotControl != 0 && GUIUtility.hotControl != paintHotControl) return;
@@ -283,29 +365,35 @@ namespace ClothingFitPreview
                     // By Claude (0.43.65): keys follow the user's layout Q W E / A S D / Z X C
                     // (R reset the game camera): Paint Q, Eraser W, Smear E, Blur A, Select area S,
                     // Eyedropper D, Path tool Z.
+                    // By Claude (0.50.109): F / V move the active layer up / down the stack.
+                    if (e.keyCode == KeyCode.F || e.keyCode == KeyCode.V)
+                    { int step = e.keyCode == KeyCode.F ? 1 : -1; Attempt(delegate { SwitchLayerByKey(step); }); e.Use(); return; }
                     if (e.keyCode == KeyCode.Z && PathToolAvailable) tool = PathTool;
+                    else if (e.keyCode == KeyCode.C && CloneToolAvailable) tool = CloneTool; // By Claude (0.50.77)
                     else if (e.keyCode == KeyCode.X && NormalsToolAvailable) tool = NormalsTool; // By Claude (0.46.0)
-                    else if (e.keyCode == KeyCode.Q) { NotePaintShortcut(); tool = 0; } else if (e.keyCode == KeyCode.W) tool = 1;
-                    else if (PaintAcrossCheckedMeshes) { if (e.keyCode == KeyCode.D && !IsNormalTarget) tool = 3; else if (e.keyCode == KeyCode.A) tool = 5; else if (e.keyCode == KeyCode.S) tool = 2; else return; } // By Claude (0.43.88): Select area S
+                    else if (e.keyCode == KeyCode.Q) { NotePaintShortcut(); tool = 0; }
+                    else if (e.keyCode == KeyCode.W) HandleEraserShortcut(Input.GetKeyDown(KeyCode.W), Time.frameCount, Time.realtimeSinceStartup);
                     else if (e.keyCode == KeyCode.E) tool = 4; else if (e.keyCode == KeyCode.A) tool = 5; else if (e.keyCode == KeyCode.S) tool = 2; else if (e.keyCode == KeyCode.D && !IsNormalTarget) tool = 3; else return;
                     e.Use(); return;
                 }
             }
             if (overUi) return;
-            if(!PaintAcrossCheckedMeshes && TiledPaintTarget && (tool==0||tool==1||tool==4||tool==5))return;
+            if(!PaintAcrossCheckedMeshes && TiledPaintTarget && (tool==0||tool==1||tool==4||tool==5||tool==CloneTool))return;
             if (e.type == EventType.MouseDown && e.button == 0) { GUIUtility.keyboardControl = 0; text = TextureTextFocused(); }
             if (text) return;
             if (BeginBrushAdjust(e, false)) return;
             lastPointer = e.mousePosition;
             Camera camera = Camera.main; if (!camera) return;
-            if (e.type == EventType.ScrollWheel) { AdjustBrushSize(e.delta); e.Use(); return; }
+            if (e.type == EventType.ScrollWheel) { if(!UsingBrushBox)AdjustBrushSize(e.delta); e.Use(); return; }
             if (tool == PathTool) { HandlePathInput(e, camera, control); return; } // By Claude (0.43.62)
             if (tool == NormalsTool) { HandleNormalsInput(e, camera, control); return; } // By Claude (0.46.0)
             if (e.type == EventType.MouseDown && e.button == 0)
             {
                 if (Busy || multiHistory.IsOpen) { Message("Let the current stroke finish before starting another."); e.Use(); return; }
+                if (MaskToolBlocked()) { e.Use(); return; } // By Claude (0.50.109)
                 GUIUtility.keyboardControl = 0;
-                if (tool == 3) { RequestScreenColor(e.mousePosition); e.Use(); return; }
+                if (tool == 3) { Attempt(delegate { PickEyedropper3D(camera, e.mousePosition); }); e.Use(); return; }
+                if (UsingBrushBox) { Attempt(delegate { BeginBrushBox(e,control,camera,false); }); e.Use(); return; }
                 // By Claude (0.43.88): Select area across the checked meshes.
                 if (PaintAcrossCheckedMeshes && tool == 2)
                 {
@@ -337,7 +425,7 @@ namespace ClothingFitPreview
                     }
                     e.Use(); return;
                 }
-                if (PaintAcrossCheckedMeshes && tool!=0 && tool!=1 && tool!=5) {e.Use();return;}
+                if (PaintAcrossCheckedMeshes && !BrushLikeTool) {e.Use();return;}
                 // The gloss can move when the camera is unlocked. Use the
                 // current projection when the first mark lands on any mesh.
                 bool captured = PaintAcrossCheckedMeshes && multiMode != HairGlossMode;
@@ -364,6 +452,13 @@ namespace ClothingFitPreview
                     Vector2 uv = Vector2.Scale(hit.UV,surface.Scale)+surface.Offset;
                     Attempt(delegate { PickSelectionColor(uv,e.control,e.shift,SelectionChannelBits); }); // By Claude (0.43.76)
                     e.Use(); return;
+                }
+                // By Claude (0.50.77): Clone. Ctrl+click sets the source; a stroke needs one on screen.
+                if (tool == CloneTool)
+                {
+                    TexturePaintSurface owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
+                    if (WantsCloneSource(e.control)) { TexturePaintSurface.Hit picked = hit; Attempt(delegate { SetCloneSourceOnModel(picked, owner, true); }); e.Use(); return; }
+                    if (!BeginCloneModelStroke(camera, e.mousePosition)) { e.Use(); return; }
                 }
                 if (tool == 2)
                 {
@@ -419,7 +514,12 @@ namespace ClothingFitPreview
             bool image=brushShape!=null;
             if(image){imageStrokeSpacing.Positions(distance,spacedRadius*2*Mathf.Max(1.5f,imageSpacing),imageStrokeFractions);count=imageStrokeFractions.Count;if(count==0)return;}
             var samples=new List<PaintSample>();
-            TexturePaintSurface.Hit previousHit;bool hasPrevious=PaintRaycast(camera,from,out previousHit);
+            bool grouped = PaintAcrossCheckedMeshes;
+            bool groupedSmear = grouped && tool == 4;
+            bool joinedSmear = groupedSmear && !IsNormalTarget;
+            TexturePaintSurface.Hit previousHit = default(TexturePaintSurface.Hit);
+            bool hasPrevious = (!groupedSmear || !PointerOverPaintUi(from)) && PaintRaycast(camera,from,out previousHit);
+            var previousOwner = groupedSmear && hasPrevious ? multiHitSurface : null;
             Quaternion turn=Quaternion.AngleAxis(brushRotation,camera.transform.forward);
             Vector3 brushRight=turn*camera.transform.right,brushUp=turn*camera.transform.up;
             // Resolve screen positions while the camera has its current pose.
@@ -427,45 +527,68 @@ namespace ClothingFitPreview
             for (int i=1;i<=count;i++)
             {
                 float along=image?imageStrokeFractions[i-1]:i/(float)count,pen=Mathf.Lerp(penFrom,penTo,along);
-                Vector2 screen=Vector2.Lerp(from,to,along); if(PointerOverPaintUi(screen))continue;
+                Vector2 screen=Vector2.Lerp(from,to,along);
+                if (PointerOverPaintUi(screen))
+                {
+                    if (groupedSmear) hasPrevious = false;
+                    continue;
+                }
                 TexturePaintSurface.Hit hit;if(!PaintRaycast(camera,screen,out hit)){hasPrevious=false;continue;}
                 float worldRadius=WorldRadius(camera,hit.Point)*PenPressure.SizeScale(pen);
                 TexturePaintSurface owner=surface;TexturePaintDocument ownerDoc=document;
-                if(PaintAcrossCheckedMeshes){owner=multiHitSurface;ownerDoc=null;foreach(var t in multiTargets)if(t.Surface==owner){ownerDoc=t.Document;break;}}
+                if(grouped){owner=multiHitSurface;ownerDoc=null;foreach(var t in multiTargets)if(t.Surface==owner){ownerDoc=t.Document;break;}}
                 var thin = WorldPaintDab(worldRadius, owner, hit.Face, ownerDoc);
-                Vector3 delta=hasPrevious?hit.Point-previousHit.Point:Vector3.zero;
+                bool continuous = hasPrevious && (!groupedSmear || joinedSmear || HasMultiSmearDelta(previousOwner, owner));
+                Vector3 delta=continuous?hit.Point-previousHit.Point:Vector3.zero;
                 // Do not smear across a screen-space gap or jump to a distant fold.
                 if(delta.magnitude>worldRadius*2)delta=Vector3.zero;
-                var dab=new PaintSample{Hit=hit,OwnerSurface=owner,View=camera.transform.position,Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,Right=brushRight,Up=brushUp,Delta=delta};
+                var dab=new PaintSample{Hit=hit,OwnerSurface=owner,View=camera.transform.position,Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningMaximum=thin.LiningMaximum,Right=brushRight,Up=brushUp,Delta=delta};
+                if (joinedSmear && continuous)
+                {
+                    dab.PreviousSmearSurface = previousOwner;
+                    dab.PreviousSmearHit = previousHit;
+                }
                 ApplyPen(ref dab,pen);samples.Add(dab);
-                previousHit=hit;hasPrevious=true;
                 if(showMirror) // By Claude (0.50.2): also across several meshes
                 {
                     TexturePaintSurface.Hit mirror;TexturePaintSurface mirrorOwner;
                     if(MirrorDabHit(hit,worldRadius,out mirror,out mirrorOwner))
                     {
-                        var mirrored=new PaintSample{Hit=mirror,OwnerSurface=PaintAcrossCheckedMeshes?mirrorOwner:null,View=TexturePaintSurface.ReflectPoint(camera.transform.position,MirrorOrigin,MirrorNormal),Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,Right=TexturePaintSurface.ReflectDirection(brushRight,MirrorNormal),Up=TexturePaintSurface.ReflectDirection(brushUp,MirrorNormal),Delta=TexturePaintSurface.ReflectDirection(delta,MirrorNormal)};
+                        var mirrored=new PaintSample{Hit=mirror,OwnerSurface=PaintAcrossCheckedMeshes?mirrorOwner:null,View=TexturePaintSurface.ReflectPoint(camera.transform.position,MirrorOrigin,MirrorNormal),Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningMaximum=thin.LiningMaximum,Right=TexturePaintSurface.ReflectDirection(brushRight,MirrorNormal),Up=TexturePaintSurface.ReflectDirection(brushUp,MirrorNormal),Delta=TexturePaintSurface.ReflectDirection(delta,MirrorNormal)};
+                        if (joinedSmear && delta.sqrMagnitude > 1e-14f)
+                        {
+                            TexturePaintSurface.Hit previousMirror;
+                            TexturePaintSurface previousMirrorOwner;
+                            if (MirrorDabHit(previousHit, worldRadius, out previousMirror, out previousMirrorOwner) &&
+                                (mirror.Point - previousMirror.Point).sqrMagnitude <= 4f * worldRadius * worldRadius)
+                            {
+                                mirrored.PreviousSmearSurface = previousMirrorOwner;
+                                mirrored.PreviousSmearHit = previousMirror;
+                            }
+                            else mirrored.Delta = Vector3.zero;
+                        }
                         ApplyPen(ref mirrored,pen);samples.Add(mirrored);
                     }
                 }
+                previousHit=hit;hasPrevious=true;previousOwner=owner;
             }
             if(samples.Count==0)return;
             float feather=brushShape==null&&Mathf.Abs(brushAspect-1f)>.001f?0:softness;
             // By Claude (0.43.5): across meshes the brush paints the texture type shown in 2D view.
-            if(PaintAcrossCheckedMeshes)jobs.Enqueue(RunMultiSamples(samples,WorldBrushColor,MultiPaintsMainColor?7:ChannelBits,tool==5?1:flow,opacity,feather,tool==1,StrokeShape(true),
+            if(grouped)jobs.Enqueue(CloneJob(RunMultiSamples(samples,WorldBrushColor,MultiPaintsMainColor&&!PaintingMask?7:ChannelBits,tool==4||tool==5?1:flow,opacity,feather,StrokeErases,StrokeShape(true),
                 MultiPaintsMainColor?GroupBrushHasColors:UsesOriginalBrushColors,wrapSurface,EffectiveWrapMaximumBend,
-                tool==5?BlurRadius:0,stampFitStrokeEnabled && CanFitImageStamp,brushAspect).GetEnumerator());
+                tool==5?BlurRadius:0,stampFitStrokeEnabled && CanFitImageStamp,brushAspect,groupedSmear).GetEnumerator()));
             else
             {
-                bool linked = PrepareCompanion();
+                bool linked = PrepareCompanion() && tool != CloneTool; // By Claude (0.50.77): Clone copies one texture's colors
                 // Only ordinary 3D image impressions opt in. Spray and Path
                 // also call RunSamples, but retain its default existing path.
                 bool fitStamp = stampFitStrokeEnabled && CanFitImageStamp && !linked;
-                jobs.Enqueue(RunSamples(samples,paintColor,ChannelBits,tool==4||tool==5?1:flow,opacity,feather,tool==1,tool==4,StrokeShape(),linked,wrapSurface,EffectiveWrapMaximumBend,UsesOriginalBrushColors,tool==5?BlurRadius:0,fitStamp?new StampFitTarget(surface,document):null,brushAspect).GetEnumerator());
+                jobs.Enqueue(CloneJob(RunSamples(samples,paintColor,ChannelBits,tool==4||tool==5?1:flow,opacity,feather,StrokeErases,tool==4,StrokeShape(),linked,wrapSurface,EffectiveWrapMaximumBend,UsesOriginalBrushColors,tool==5?BlurRadius:0,fitStamp?new StampFitTarget(surface,document):null,brushAspect).GetEnumerator()));
             }
         }
         private bool UsesOriginalBrushColors
-        { get { return tool == 0 && OriginalColorBrush; } }
+        { get { return tool == 0 && !DragPainting && OriginalColorBrush; } }
         private bool OriginalColorBrush
         { get { return !IsNormalTarget && mode!=4 && brushShape!=null && brushShape.HasColors && (ChannelBits & 7)!=0 && (mode!=1 || unlockAlphaColors); } }
         private bool GroupBrushHasColors { get { return tool==0 && brushShape!=null && brushShape.HasColors; } }
@@ -477,42 +600,68 @@ namespace ClothingFitPreview
         private IEnumerable<int> RunSamples(List<PaintSample> samples,Color color,int bits,float strokeFlow,float strokeOpacity,float strokeSoftness,bool erase,bool smear,TextureBrushShape shape,bool linked,bool wrap,float wrapMaximumBend,bool useOriginalColors,int blur=0,StampFitTarget fitTarget=null,float stampAspect=1f)
         {
             if (fitTarget!=null && !fitTarget.Matches(surface,document)) yield break;
-            bool gpu=(blur==0||TexturePaintGpuNative.SupportsGpuBlur)&&TexturePaintGpuNative.PaintsShape(shape)&&TryPrepareGpu(linked,null,null,wrap,samples[0].StableRound); // By Claude (0.43.56): Blur on the GPU with helper 2026-11-15d
+            bool liningEnabled = samples[0].LiningMaximum > 0f;
+            bool gpu=(blur==0||TexturePaintGpuNative.SupportsGpuBlur)&&TexturePaintGpuNative.PaintsShape(shape)&&TryPrepareGpu(linked,null,null,wrap,samples[0].StableRound,liningEnabled);
             if(gpu)foreach(int work in WaitGpuReady())yield return work;
             gpu=gpuStroke;
-            foreach(var sample in samples)
+            foreach (var mainSample in samples)
             {
-                TexturePaintWrapPatch fittedPatch = null;
-                if (fitTarget!=null)
+                // overtex1 may use subdivided faces and different UVs. Resolve each
+                // lining on the same surface as its outer dab, then paint both sides
+                // through the same coverage, selection and shared-UV checks.
+                int targetCount = linked && companionSurface != null && document.Companion != null ? 2 : 1;
+                for (int index = 0; index < targetCount; index++)
                 {
-                    if (!fitTarget.Matches(surface,document)) yield break;
-                    var fitted = new StampFitOutcome();
-                    foreach (int work in PrepareImageStampFit(surface,sample,shape,stampAspect,wrapMaximumBend,fitted)) yield return work;
-                    if (fitted.Cancelled || !fitTarget.Matches(surface,document)) yield break;
-                    fittedPatch = fitted.Patch;
-                }
-                if(gpu) { foreach(int work in SubmitGpuSample(gpuMain,surface,sample,color,bits,strokeFlow,strokeOpacity,strokeSoftness,erase,smear,shape,wrap,wrapMaximumBend,useOriginalColors,blur,fittedPatch))yield return work; }
-                else
-                {
-                    // A rejected fit falls back for this whole impression,
-                    // before either painting engine receives any pixels.
-                    var patch=fittedPatch ?? (wrap?TexturePaintWrapPatch.Create(surface,sample.Hit,sample.Radius,sample.Right,sample.Up,wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int f,Vector3 bary){return WrapReceiverVisible(surface,f,bary);}):null);
-                    if (fittedPatch == null) RememberWrapMode(patch);
-                    // By Claude (0.43.36): other meshes block texels, as in multi-mesh painting.
-                    foreach(int work in surface.StampWithCoverage(document,sample.Hit,sample.View,sample.Radius,color,bits,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,wrapMaximumBend,useOriginalColors,null,wrap?null:SingleTexelBlocker(sample,shape),patch,blur,sample.StableRound))yield return work; // By Claude (0.43.50): wrapped paint ignores other meshes
-                }
-                if(linked&&companionSurface!=null&&document.Companion!=null)
-                {
-                    TexturePaintSurface.Hit mapped;float offset=Mathf.Max(.0005f,sample.Radius*.1f);
-                    if(companionSurface.Raycast(new Ray(sample.Hit.Point+sample.Hit.Normal*offset,-sample.Hit.Normal),out mapped))
-                        if(gpu) { var companionSample=sample;companionSample.Hit=mapped;foreach(int work in SubmitGpuSample(gpuLinked,companionSurface,companionSample,color,7,strokeFlow,strokeOpacity,strokeSoftness,erase,smear,shape,wrap,wrapMaximumBend,useOriginalColors,blur))yield return work; }
-                        else
+                    bool overlay = index == 1;
+                    var geometry = overlay ? companionSurface : surface;
+                    var paintDocument = overlay ? document.Companion : document;
+                    var gpuTarget = overlay ? gpuLinked : gpuMain;
+                    int channels = overlay ? 7 : bits;
+                    var sample = mainSample;
+                    if (overlay)
+                    {
+                        float offset = Mathf.Max(.0005f, sample.Radius * .1f);
+                        var ray = new Ray(sample.Hit.Point + sample.Hit.Normal * offset, -sample.Hit.Normal);
+                        if (!geometry.Raycast(ray, out sample.Hit)) continue;
+                        sample.OwnerSurface = geometry;
+                    }
+                    var lining = liningEnabled ? PairLining(sample,false) : null;
+                    TexturePaintWrapPatch fittedPatch = null, liningPatch = null;
+                    if (fitTarget!=null)
+                    {
+                        if (!fitTarget.Matches(geometry,paintDocument)) yield break;
+                        var fitted = new StampFitOutcome();
+                        foreach (int work in PrepareImageStampFit(geometry,sample,shape,stampAspect,wrapMaximumBend,fitted)) yield return work;
+                        if (fitted.Cancelled || !fitTarget.Matches(geometry,paintDocument)) yield break;
+                        fittedPatch = fitted.Patch;
+                        if (lining != null)
                         {
-                            var patch=wrap?TexturePaintWrapPatch.Create(companionSurface,mapped,sample.Radius,sample.Right,sample.Up,wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int f,Vector3 bary){return WrapReceiverVisible(companionSurface,f,bary);}):null;
-                            RememberWrapMode(patch);
-                            var companionSample=sample;companionSample.Hit=mapped; // By Claude (0.43.36)
-                            foreach(int work in companionSurface.StampWithCoverage(document.Companion,mapped,sample.View,sample.Radius,color,7,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,wrapMaximumBend,useOriginalColors,null,wrap?null:SingleTexelBlocker(companionSample,shape),patch,blur,sample.StableRound))yield return work;
+                            var reverseFit = new StampFitOutcome();
+                            foreach (int work in PrepareImageStampFit(lining.Inner,LiningSample(sample,lining),shape,stampAspect,wrapMaximumBend,reverseFit)) yield return work;
+                            if (reverseFit.Cancelled || !fitTarget.Matches(geometry,paintDocument)) yield break;
+                            liningPatch = reverseFit.Patch;
                         }
+                    }
+                    if (lining != null && wrap && liningPatch == null)
+                        liningPatch = TexturePaintWrapPatch.Create(lining.Inner,lining.Hit,sample.Radius,sample.Right,sample.Up,
+                            wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int face,Vector3 bary){return WrapReceiverVisible(lining.Inner,face,bary);});
+                    if(gpu) {
+                        bool outerSent=false;
+                        foreach(int work in SubmitGpuSample(gpuTarget,geometry,sample,color,channels,strokeFlow,strokeOpacity,strokeSoftness,erase,smear,shape,wrap,wrapMaximumBend,useOriginalColors,blur,fittedPatch)) { if(work==1)outerSent=true; yield return work; }
+                        if(lining!=null)
+                            foreach(int work in SubmitGpuSample(gpuTarget,geometry,LiningSample(sample,lining),color,channels,strokeFlow,strokeOpacity,strokeSoftness,false,false,shape,wrap,wrapMaximumBend,useOriginalColors,0,liningPatch,outerSent)) yield return work;
+                    }
+                    else
+                    {
+                        // A rejected fit falls back for this whole impression,
+                        // before either painting engine receives any pixels.
+                        var patch=fittedPatch ?? (wrap?TexturePaintWrapPatch.Create(geometry,sample.Hit,sample.Radius,sample.Right,sample.Up,wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int f,Vector3 bary){return WrapReceiverVisible(geometry,f,bary);}):null);
+                        if (fittedPatch == null) RememberWrapMode(patch);
+                        // By Claude (0.43.36): other meshes block texels, as in multi-mesh painting.
+                        foreach(int work in geometry.StampWithCoverage(paintDocument,sample.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,wrapMaximumBend,useOriginalColors,null,wrap?null:SingleTexelBlocker(sample,shape),patch,blur,sample.StableRound))yield return work;
+                        if(lining!=null)
+                            foreach(int work in geometry.StampLiningCoverage(paintDocument,lining.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),false,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,wrapMaximumBend,useOriginalColors,geometry,null,liningPatch,0,sample.StableRound,lining)) yield return work;
+                    }
                 }
             }
         }
@@ -532,8 +681,9 @@ namespace ClothingFitPreview
             {DrawTextureToolCursor(window,false);return;}
             Camera camera = Camera.main; if (!camera){DrawTextureToolCursor(window,false);return;}
             Vector2 mouse = Event.current.mousePosition;
+            if (DrawOmbrePoints(camera, mouse)) { hasHover = hasMirroredHover = false; return; }
             bool pointSelection = tool == 2 && (SelectingFacesOrIslands || PickingSelectionColor);
-            hasHover = tool != 3 && !inputSuspended && !TextureTextFocused() &&
+            hasHover = tool != 3 && !UsingBrushBox && !inputSuspended && !TextureTextFocused() &&
                 (GUIUtility.hotControl == 0 || GUIUtility.hotControl == paintHotControl) && !PointerOverPaintUi(mouse) &&
                 (pointSelection ? PickVisibleSelectionPoint(camera, mouse, out hover) : PaintRaycast(camera, mouse, out hover, tool == NormalsTool));
             hasMirroredHover = false;
@@ -543,13 +693,13 @@ namespace ClothingFitPreview
                 hoverRadius = WorldRadius(camera, hover.Point);
                 TexturePaintSurface normalHoverSurface = tool == NormalsTool ? (PaintAcrossCheckedMeshes ? multiHitSurface : surface) : null;
                 if (tool == NormalsTool) DrawNormalLines(camera, hover.Point, hoverRadius); // By Claude (0.46.0)
-                bool brushCursor = tool != 2 || selectionMethod == 0;
+                bool brushCursor = tool != 2 || (selectionMethod == 0 && !SelectingBrushBox);
                 if (brushCursor) DrawBrushBoundary(mouse, radius, tool == 1 ? new Color(1,.6f,.4f) : WorldBrushColor, 2);
                 if (PaintAcrossCheckedMeshes && wrapSurface && showMultiBrushCoverage && (tool==0 || tool==1))
                     DrawMultiWrappedBrushPreview(camera, multiHitSurface, hover, hoverRadius);
                 else if (PaintAcrossCheckedMeshes && showMultiBrushCoverage && brushCursor && tool != NormalsTool)
                     DrawMultiFootprint(camera, mouse);
-                else if (tool < 2 || tool == 4 || tool == 5)
+                else if (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)
                 {
                     if (!PaintAcrossCheckedMeshes && wrapSurface) DrawWrappedBrushPreview(camera, hover, hoverRadius, false);
                     else DrawShapePreview(mouse, tool == 1 ? Color.white : WorldBrushColor, false);
@@ -566,7 +716,7 @@ namespace ClothingFitPreview
                     {
                         Vector2 mirrorPoint = new Vector2(point.x, Screen.height-point.y);
                         DrawBrushBoundary(mirrorPoint,radius,mirrorColor,2);
-                        if (tool < 2 || tool == 4 || tool == 5)
+                        if (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)
                         {
                             if (wrapSurface && !PaintAcrossCheckedMeshes)
                                 DrawWrappedBrushPreview(camera,mirroredHover,hoverRadius,true);
@@ -577,8 +727,11 @@ namespace ClothingFitPreview
                     }
                 }
             }
-            if (gesture && straight && !Spraying && (tool < 2 || tool == 4 || tool == 5)) Line(lineStart, lastPointer, paintColor, 2);
+            if (gesture && straight && !UsingBrushBox && !Spraying && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)) Line(lineStart, lastPointer, paintColor, 2);
+            DrawCloneMarker(camera, mouse); // By Claude (0.50.77)
             DrawFaceSelectionBox();
+            if (brushBoxPress != null && !brushBoxPress.OnCanvas)
+                OutlineCanvasRect(brushBoxPress.Start,brushBoxPress.End,selectedEdgeColor);
             if (tool == PathTool) DrawPathOverlay(camera, mouse, !inputSuspended && !PointerOverPaintUi(mouse)); // By Claude (0.43.62)
             DrawTextureToolCursor(window,hasHover);
             // The mirror guide is drawn once in RenderMirrorPlane against scene

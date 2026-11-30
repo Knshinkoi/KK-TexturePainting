@@ -243,7 +243,7 @@ namespace ClothingFitPreview
                     foreach (var bend in segment.Bends) key = PatternPathPointKey(key, bend);
                 }
                 key = key * 31 + (showMirror ? 1 : 0);
-                if (!showMirror || !character) return key;
+                if (!showMirror || !PaintRoot) return key;
                 key = key * 31 + MirrorOrigin.GetHashCode();
                 key = key * 31 + MirrorNormal.GetHashCode();
                 if (PaintAcrossCheckedMeshes)

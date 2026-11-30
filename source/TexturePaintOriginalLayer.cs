@@ -11,7 +11,8 @@ namespace ClothingFitPreview
     // its opacity fades edits back toward the base, never into transparency.
     internal sealed partial class TexturePaintDocument
     {
-        internal const string OriginalLayerName = "Original texture";
+        // By Claude: shown as "Base texture" (was "Original texture"); saved projects find this layer by its IsOriginal flag.
+        internal const string OriginalLayerName = "Base texture";
 
         internal bool UsesOriginalLayer
         {
@@ -23,12 +24,12 @@ namespace ClothingFitPreview
         internal void AddOriginalLayer()
         {
             EndStroke(); SyncCompanion();
-            if (UsesOriginalLayer) throw new InvalidOperationException("This texture already has an Original texture layer.");
+            if (UsesOriginalLayer) throw new InvalidOperationException("This texture already has a Base texture layer.");
             if (Layers.Count >= MaxLayers) throw new InvalidOperationException("Each texture supports up to 16 painting layers.");
             long bytes = OriginalLayerBytes + (Companion == null ? 0 : Companion.OriginalLayerBytes);
             if (LayerBytes(Layers) + OriginalLayerBytes > MaxEditableBytes ||
                 (Companion != null && LayerBytes(Companion.Layers) + Companion.OriginalLayerBytes > MaxEditableBytes))
-                throw new InvalidOperationException("The Original texture layer would exceed the 256 MB editable-paint limit. Combine visible layers or remove a layer first.");
+                throw new InvalidOperationException("The Base texture layer would exceed the 256 MB editable-paint limit. Combine visible layers or remove a layer first.");
             CheckOperationMemory(bytes);
             // Prepare both copies before changing either stack.
             TexturePaintLayer layer = BuildOriginalLayer();
@@ -205,7 +206,7 @@ namespace ClothingFitPreview
         // holding only their edits, so they never cover the current stack.
         private TexturePaintLayer OriginalEdits(TexturePaintLayer layer)
         {
-            var result = new TexturePaintLayer("Original texture edits") { Visible = layer.Visible, Opacity = layer.Opacity, Saturation = layer.Saturation, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, Imported = true };
+            var result = new TexturePaintLayer("Base texture edits") { Visible = layer.Visible, Opacity = layer.Opacity, Saturation = layer.Saturation, Hue = layer.Hue, LockTransparency = layer.LockTransparency, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, Imported = true };
             foreach (var pair in layer.Tiles)
             {
                 var tile = (byte[])pair.Value.Clone(); bool content = false;
@@ -216,7 +217,7 @@ namespace ClothingFitPreview
                         int at = ((y - y0) * TileSize + x - x0) * 8, pixel = (y * Width + x) * 4;
                         for (int c = 0; c < 4; c++)
                         {
-                            if ((c==3 || (layer.Saturation==1 && !layer.HasAdjustments)) && tile[at + 4 + c] != 0 && Math.Abs(tile[at + c] - Original[pixel + c]) <= 1) tile[at + 4 + c] = 0;
+                            if ((c==3 || (layer.Saturation==1 && layer.Hue==0 && !layer.HasAdjustments)) && tile[at + 4 + c] != 0 && Math.Abs(tile[at + c] - Original[pixel + c]) <= 1) tile[at + 4 + c] = 0;
                             if (tile[at + 4 + c] != 0) content = true;
                         }
                     }

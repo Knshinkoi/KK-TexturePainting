@@ -82,13 +82,35 @@ namespace ClothingFitPreview
         {
             var layers = source.Layers;
             var result = new List<TexturePaintLayer>(layers.Count);
+            bool firstPainted = true; // By Claude (0.50.109): the lowest imported layer has nothing of its own stack to clip to
             foreach (var layer in layers)
-                result.Add(empty ? new TexturePaintLayer(layer.IsOriginal ? "Original texture edits" : layer.Name) { Visible = layer.Visible, Locked = layer.Locked && !layer.IsOriginal, Opacity = layer.Opacity, Saturation = layer.Saturation, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, Imported = true, ContentPixels = 0 }
-                    : layer.IsOriginal ? source.OriginalEdits(layer) : ImportedCopy(layer));
+            {
+                if (!empty)
+                {
+                    var added = layer.IsOriginal ? source.OriginalEdits(layer) : ImportedCopy(layer);
+                    if (!added.IsMask) { if (firstPainted) added.ClipToBelow = false; firstPainted = false; }
+                    result.Add(added);
+                    continue;
+                }
+                var partner = layer.EmptyCompanion();
+                partner.Imported = true;
+                if (partner.IsOriginal)
+                {
+                    partner.Name = "Base texture edits";
+                    partner.Locked = partner.IsOriginal = false;
+                }
+                result.Add(partner);
+            }
             return result;
         }
         private static TexturePaintLayer ImportedCopy(TexturePaintLayer layer)
-        { var copy = layer.Copy(); copy.Imported = true; return copy; }
+        {
+            var copy = layer.Copy();
+            copy.CloneIdentity = new object();
+            copy.LinkGroupId = null; copy.LinkGroupNumber = 0;
+            copy.Imported = true;
+            return copy;
+        }
 
         private static void ValidateSavedStack(TexturePaintDocument saved, TexturePaintDocument target)
         {

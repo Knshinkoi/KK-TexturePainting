@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -11,7 +11,7 @@ namespace ClothingFitPreview
         {
             internal TextureProjectEntry Info;
             internal DocumentEntry Edit;
-            internal string RuntimeKey;
+            internal string RuntimeKey, SelectionBindingKey, MaskEditIdentity;
             internal bool BaseChanged, CleanupHidden;
             internal long LastViewed;
             internal int ExpectedWidth, ExpectedHeight, ExpectedOverlayWidth, ExpectedOverlayHeight;
@@ -29,7 +29,7 @@ namespace ClothingFitPreview
         {
             get
             {
-                if(removedWorkingItem || checklistDirty || removedEmptyKeys.Count>0 || projectUvDirty)return true;
+                if(selectionSlotsDirty || removedWorkingItem || checklistDirty || removedEmptyKeys.Count>0 || projectUvDirty)return true;
                 foreach (var t in namedTextures.Values)
                     if (NeedsNamedSave(t)) return true;
                 return false;
@@ -46,7 +46,7 @@ namespace ClothingFitPreview
             if(t.Info.Payload!=Guid.Empty)return false;
             // Newly added aliases of already-saved artwork carry content even after a fresh load with no Undo history.
             var layer=doc.Active;
-            return doc.HasContentUndo || doc.Layers.Count!=1 || layer.Tiles.Count!=0 || layer.Name!="Layer 1" ||
+            return doc.HasContentUndo || doc.Layers.Count!=1 || layer.LinkGroupId!=null || layer.Tiles.Count!=0 || layer.Name!="Layer 1" ||
                 !layer.Visible || layer.Locked || layer.Opacity!=1;
         }
         private void CheckProjectIdle()
@@ -64,19 +64,23 @@ namespace ClothingFitPreview
             ResetWardrobeView();
             ReleaseWorkGarments();
             CloseExportChecklist();
-            ForgetProjectUv();
+            EndProjectUv();
+            ClearSelectionSlots();
             wholeProjectCleanup=cleanupScopeOpen=false;cleanupReviewNote=null;
             activeProject=null; namedTextures.Clear(); removedEmptyKeys.Clear(); replacedProjectKeys.Clear(); dormantCleanupCount=0;workViewSerial=0; skippedProjectKeys.Clear(); closedProjectKeys.Clear(); projectUniform=-1; nextWardrobeCheck=0;
         }
         private void ClearProjectWork()
         {
             EndUvEditing(); EndProjectUv();
-            ClearConfirmation(); EndUvEditing(); DisposeEyedropper(); StopEditing(); CancelJobs(); RestorePreview(); DestroyTextures();
+            ResetMeshSendStatus(); // By Claude (0.50.141): SENT tags belong to one project session
+            ClearConfirmation(); DisposeEyedropper(); StopEditing(); CancelJobs(); RestorePreview(); DestroyTextures();
             LeaveMultiPainting(); multiHistory.Clear(); multiAliases.Clear();
             foreach(var edit in documents.Values) edit.Document.MemoryAllowance=null;
             documents.Clear(); target=null; surface=null; companionSurface=null; companionCache=null; document=null;
             activeMaskBinding=null; maskProbeRenderer=null; maskProbeUntil=0; ClearClothingMaskLookup();
             slot=mode=0; projectPath=lastExport=""; hasHover=hasMirroredHover=false;
+            selectionOutlineWidth = DefaultSelectionOutlineWidth;
+            colorSelectionOpacity = DefaultSelectionFillOpacity;
             ForgetNamedProject();
         }
         internal void CloseNamedProject()
@@ -87,11 +91,15 @@ namespace ClothingFitPreview
         {
             CheckProjectIdle();
             var created=TextureProjectStore.New(OutputFolder,name);
+            created.RequestedLibraryFolder=libraryFolder;
+            created.CreatedForItem=studioItem!=null;
+            created.CreatedFor=created.CreatedForItem ? "" : ProjectCharacterName();
             ClearProjectWork(); activeProject=created;
+            ApplyNewProjectGuideDefaults(); // By Claude (0.50.130)
             projectUniform=character ? character.fileStatus.coordinateType : -1;
             BeginProjectUv(null);
             StartProjectPhysicsPause(); // By Claude (0.50.64)
-            Message("Choose a mesh and texture to start painting. Save project before changing Uniform Type.");
+            Message("Choose a mesh and texture to start painting.");
         }
         private void RegisterProjectTexture(DocumentEntry edit,Renderer piece,int index,Material material,string property)
         {
@@ -112,7 +120,7 @@ namespace ClothingFitPreview
             ClothingColorMaskBinding mask;
             Texture input;
             string key=ProjectTextureKey(info,piece,material,out mask,out input);
-            var added=new NamedTexture{Info=info,RuntimeKey=key,Edit=new DocumentEntry{Document=edit.Document,Renderer=piece,Slot=index,MainSource=edit.MainSource}};
+            var added=new NamedTexture{Info=info,RuntimeKey=key,MaskEditIdentity=mask==null?null:mask.EditIdentity,Edit=new DocumentEntry{Document=edit.Document,Renderer=piece,Slot=index,MainSource=edit.MainSource}};
             SetCleanupBaseSize(added,material,input);
             namedTextures.Add(info.Key,added);
             InvalidateWorkGarments();
@@ -132,6 +140,13 @@ namespace ClothingFitPreview
                 if(edit.Renderer==piece && edit.Slot==index && record.Info.Property==property)
                 {
                     DocumentEntry bound;
+                    if(property==ClothingMaskProperty)
+                    {
+                        var mask=ClothingColorMaskBinding.Find(character,piece,index,material);
+                        if(!RecordMatchesMask(record,mask) || MaskAliasesDiverged(edit.Document,piece,index,material,mask) ||
+                            documents.TryGetValue(key,out bound) && bound.Document!=edit.Document)
+                            throw new InvalidOperationException("This material no longer shares the saved Color mask. The existing layers were kept.");
+                    }
                     if(documents.TryGetValue(key,out bound) && bound.Document==edit.Document)return;
                     multiAliases.Remove(key); documents[key]=edit; record.RuntimeKey=key; return;
                 }
@@ -193,6 +208,7 @@ namespace ClothingFitPreview
                 }
                 var info=t.Info.Copy();
                 info.HasPaint=doc.HasLayerPaint;
+                info.LayerLinks=doc.ProjectLayerLinks();
                 info.LayerCount=doc.Layers.Count; info.SavedIdentity=doc.Identity;
                 // By Claude (0.43.34): who and when, shown in the Projects inspector.
                 info.SavedAt=DateTime.Now.Ticks; info.CharacterName=ProjectCharacterName();
@@ -207,7 +223,15 @@ namespace ClothingFitPreview
                 writes.Add(write);
             }
             var removals=ProjectRemovals(writes); // By Claude (0.43.34): includes replaced saved textures
-            try { TextureProjectStore.SaveWithCleanupEvidence(activeProject,writes,knownPaint,SnapshotChecklist(),removals,witnessedUntouched); removedEmptyKeys.Clear();checklistDirty=false;removedWorkingItem=false;cleanupReviewNote=null;
+            try {
+                if (selectionSlotsDirty)
+                {
+                    Action<Stream> write = selectionSlots.Count == 0 ? null : (Action<Stream>)WriteProjectSelections;
+                    TextureProjectStore.SaveWithSelections(activeProject,writes,knownPaint,SnapshotChecklist(),removals,witnessedUntouched,write);
+                    selectionSlotsDirty = false;
+                }
+                else TextureProjectStore.SaveWithCleanupEvidence(activeProject,writes,knownPaint,SnapshotChecklist(),removals,witnessedUntouched);
+                removedEmptyKeys.Clear();checklistDirty=false;removedWorkingItem=false;cleanupReviewNote=null;
                 foreach(string gone in removals){skippedProjectKeys.Remove(gone);closedProjectKeys.Remove(gone);}
                 var settled=new List<string>();foreach(var pair in replacedProjectKeys)if(removals.Contains(pair.Value))settled.Add(pair.Key);
                 foreach(string done in settled)replacedProjectKeys.Remove(done); }
@@ -233,8 +257,9 @@ namespace ClothingFitPreview
             if(Time.realtimeSinceStartup<nextWardrobeCheck)return;
             nextWardrobeCheck=Time.realtimeSinceStartup+.5f;
             if(projectUniform<0)projectUniform=character.fileStatus.coordinateType;
+            bool acquiredPreview=StartProjectPreview();
             int key=unchecked((int)WardrobeRootHash(WardrobeRootHash(WorkAccessoryFingerprint(WardrobeRootHash(1,character.objClothes)),character.objParts),character.objHair));
-            if(key==wardrobeFingerprint)return;
+            if(key==wardrobeFingerprint && !acquiredPreview && !ProjectCoordinateChanged)return;
             wardrobeFingerprint=key;
             RefreshTargets();
             // A removed renderer may survive under the character for another
@@ -253,17 +278,19 @@ namespace ClothingFitPreview
         }
         private void SyncReturningProjectTargets()
         {
-            if(!ProjectOpen || !character)return;
+            if(!ProjectOpen || !PaintRoot)return;
             ApplyReturningProjectUvs();
             foreach(var t in namedTextures.Values)
             {
-                if(t.Edit.Renderer && t.Edit.Renderer.transform.IsChildOf(character.transform))continue;
+                if(t.Edit.Renderer && OwnsPaintTransform(t.Edit.Renderer.transform))continue;
                 string state;var matches=FindProjectTargets(t.Info,out state);
                 if(state!="Equipped" || matches.Count!=1)continue;
                 var piece=matches[0]; var mat=MultiOriginalMaterial(piece,t.Info.Slot);
                 ClothingColorMaskBinding mask;
                 Texture input; string nextKey=ProjectTextureKey(t.Info,piece,mat,out mask,out input);
                 EnsureDistinctProjectSlot(nextKey,t);
+                if(mask!=null && MaskAliasesDiverged(t.Edit.Document,piece,t.Info.Slot,mat,mask))
+                    throw new IOException("The returning material no longer shares the other meshes' Color mask. Its layers were kept.");
                 RebaseProjectTexture(t.Edit.Document,input,t.Info.Property,TextureProjectStore.SentImage(activeProject,t.Info.Key));
                 if(t.Edit.Document.Companion!=null)
                     RebaseProjectTexture(t.Edit.Document.Companion,AssignedPaintTexture(mat,"_overtex1"),"_overtex1",TextureProjectStore.SentImage(activeProject,t.Info.Key+"/overtex1"));
@@ -272,7 +299,11 @@ namespace ClothingFitPreview
                 if(previous!=null)documents.Remove(previous);
                 t.Edit.Renderer=piece;t.Edit.Slot=t.Info.Slot;t.Edit.MainSource=t.Info.Property=="_MainTex"?input:null;
                 InvalidateWorkGarments();
-                t.Edit.Document.Identity=mask!=null?mask.EditIdentity:MaterialIdentity(piece,t.Info.Slot,mat);
+                if(mask!=null) t.MaskEditIdentity=mask.EditIdentity;
+                // A shared direct mask can have one material identity per renderer. Keep the
+                // shared document's stable identity and retain the slot-specific identity above.
+                if(mask==null || !HasOtherLiveMaskSlot(t.Edit.Document,piece,t.Info.Slot))
+                    t.Edit.Document.Identity=mask!=null?mask.EditIdentity:MaterialIdentity(piece,t.Info.Slot,mat);
                 if(t.Edit.Document.Companion!=null)t.Edit.Document.Companion.Identity=t.Edit.Document.Identity;
                 documents[nextKey]=t.Edit;t.RuntimeKey=nextKey;
             }
@@ -289,7 +320,9 @@ namespace ClothingFitPreview
         private void EnsureDistinctProjectSlot(string key,NamedTexture arriving)
         {
             foreach(var other in namedTextures.Values)
-                if(other!=arriving && other.Info.Key!=arriving.Info.Key && other.RuntimeKey==key && other.Edit.Renderer)
+                if(other!=arriving && other.Info.Key!=arriving.Info.Key && other.RuntimeKey==key && other.Edit.Renderer &&
+                    !(other.Info.Property==ClothingMaskProperty && arriving.Info.Property==ClothingMaskProperty &&
+                    other.Edit.Document==arriving.Edit.Document && (other.Edit.Renderer!=arriving.Edit.Renderer || other.Info.Slot!=arriving.Info.Slot)))
                     throw new IOException("Two project edits match this equipped slot. Choose which one to open in Projects.");
         }
         // By Claude (0.50.49, audit #7): leftOutItems = garments unticked in Projects (ProjectItemIdentity).
@@ -315,7 +348,11 @@ namespace ClothingFitPreview
                 staged.Add(next);changed|=next.BaseChanged;
             }
             if(opening.Checklist==null && opening.Entries.Count!=0 && staged.Count==0)throw new InvalidOperationException("No compatible texture is available.");
-            ClearProjectWork();activeProject=opening;projectUniform=character?character.fileStatus.coordinateType:-1;
+            var savedSlots = ReadProjectSelections(opening);
+            ClearProjectWork();
+            selectionSlots.AddRange(savedSlots);
+            selectionSlotCount = savedSlots.Count;
+            activeProject=opening;projectUniform=character?character.fileStatus.coordinateType:-1;
             foreach(var key in skip)skippedProjectKeys.Add(key);
             string uvNote=BeginProjectUv(layouts);
             foreach(var working in staged)AttachProjectTexture(working);
@@ -327,7 +364,10 @@ namespace ClothingFitPreview
         {
             namedTextures.Add(working.Info.Key,working);
             InvalidateWorkGarments();
-            documents[working.RuntimeKey]=working.Edit;
+            DocumentEntry registered;
+            if(working.Info.Property!=ClothingMaskProperty || !documents.TryGetValue(working.RuntimeKey,out registered) ||
+                !registered.Renderer || registered.Document!=working.Edit.Document)
+                documents[working.RuntimeKey]=working.Edit;
             var edit=working.Edit;
             var material=MultiOriginalMaterial(edit.Renderer,edit.Slot);
             Texture source=AssignedPaintTexture(material,working.Info.Property);
@@ -371,10 +411,12 @@ namespace ClothingFitPreview
             Material mat=MultiOriginalMaterial(piece,info.Slot);Texture input;ClothingColorMaskBinding mask;
             string key=ProjectTextureKey(info,piece,mat,out mask,out input);
             var edit=new DocumentEntry{Renderer=piece,Slot=info.Slot,MainSource=info.Property=="_MainTex"?input:null};
-            var result=new NamedTexture{Info=info.Copy(),Edit=edit,RuntimeKey=key};
+            var result=new NamedTexture{Info=info.Copy(),Edit=edit,RuntimeKey=key,MaskEditIdentity=mask==null?null:mask.EditIdentity};
             long stagedPixels=0,stagedBytes=0;var seen=new HashSet<TexturePaintDocument>();
             foreach(var other in staged)
             {
+                if(mask!=null && SavedMaskAlias(info,piece,mat,mask,other))
+                { edit.Document=other.Edit.Document; return result; }
                 if(other.RuntimeKey==key && other.Info.Key!=info.Key)
                     throw new IOException("Two saved entries would use the same equipped slot. Choose separate targets.");
                 if(info.Property!=ClothingMaskProperty && other.Info.Property==info.Property &&
@@ -396,6 +438,7 @@ namespace ClothingFitPreview
                 },delegate(long bytes){EnsureWorkspaceGrowth(stagedBytes+incomingPixels*2+bytes);});
             }
             var doc=edit.Document;
+            doc.RestoreProjectLayerLinks(info);
             result.BaseChanged=RebaseProjectTexture(doc,input,info.Property,TextureProjectStore.SentImage(opening,info.Key));
             doc.Identity=mask!=null?mask.EditIdentity:MaterialIdentity(piece,info.Slot,mat);
             if(doc.Companion!=null)
@@ -422,7 +465,8 @@ namespace ClothingFitPreview
             byte[] fresh;
             bool resized=input && (input.width!=doc.Width || input.height!=doc.Height);
             if(resized && MatchesSentImage(receipt,doc,input,null))return false;
-            if(input)fresh=ReadPaintPixels(input,doc.Width,doc.Height);
+            if(input)fresh=ReadWorkingBase(doc,input);
+            else if(doc.AtlasExpanded)return false; // The project contains the base for an unassigned map.
             else
             {
                 fresh=new byte[doc.Original.Length];
@@ -437,6 +481,16 @@ namespace ClothingFitPreview
                 doc.RefreshBase(fresh); doc.Modified=modified; doc.RecomposeDirty();return true;
             }
             return false;
+        }
+        private static byte[] ReadWorkingBase(TexturePaintDocument doc, Texture input)
+        {
+            if (doc.AtlasExpanded && (input.width != doc.Width || input.height != doc.Height))
+            {
+                // The garment may still supply the original image. It occupies just the
+                // original panel of the wider/taller canvas, including after a project reload.
+                return doc.AtlasReplacementBase(ReadPaintPixels(input, doc.AtlasBaseWidth, doc.AtlasBaseHeight));
+            }
+            return ReadPaintPixels(input, doc.Width, doc.Height);
         }
         private static string SentFingerprint(int width,int height,byte[] pixels)
         {

@@ -43,14 +43,15 @@ namespace ClothingFitPreview
         private void DrawTextureSelectionMethodOptions(UiTheme theme)
         {
             // Face and island selection edit the same set of faces.
-            bool byBrush = document != null && document.ColorSelectionMask != null && document.SelectionByBrush;
-            bool byFaces = surface != null && surface.SelectedFaces.Count > 0;
-            bool byColor = document != null && document.ColorSelectionMask != null && document.SelectionByColor;
+            // By Claude (0.50.113): every method that holds part of the selection is lit green.
+            bool byBrush, byFaces, byIslands, byColor;
+            SelectionMethodsHeld(out byBrush, out byFaces, out byIslands, out byColor);
             DrawSelectionMethods(new[] {
-                SelectionMethodButton("Brush selection", "Brush", "Paint or erase a hard-edged area on the mesh or in the 2D view. Painting and Fill stay inside it." + (byBrush ? " ✓ means this area is selected now." : ""), byBrush),
-                SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face, or drag a box over faces. Turn on X-ray to include faces behind other surfaces. Ctrl adds and Shift removes. Painting and Fill stay on the selected faces.", byFaces && !SelectingUvIslands),
-                UvIslandSelectionButton(byFaces && SelectingUvIslands),
-                SelectionMethodButton("Select by color", "By color", "Click directly on the visible mesh or in the 2D view, then adjust tolerance. Select connected pixels or matching colors throughout the texture. Paint, Eraser, Smear and Fill can be restricted to those pixels." + (byColor ? " ✓ means colors are selected now." : ""), byColor) });
+                SelectionMethodButton("Brush selection", "Brush", "Brush a pixel selection or drag a box on the model or in the 2D texture. Painting and Fill stay inside it." + HeldMethodHint, byBrush),
+                SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face, or drag a box over faces. Turn on X-ray to include faces behind other surfaces. Ctrl adds and Shift removes. Painting and Fill stay on the selected faces." + HeldMethodHint, byFaces),
+                UvIslandSelectionButton(byIslands),
+                SelectionMethodButton("Select by color", "By color", "Click directly on the visible mesh or in the 2D view, then adjust tolerance. Select connected pixels or matching colors throughout the texture. Paint, Eraser, Smear and Fill can be restricted to those pixels." + HeldMethodHint, byColor) },
+                theme, new[] { byBrush, byFaces, byIslands, byColor });
             if (selectionMethod == 0)
             {
                 DrawBrushSelectionControls(theme);
@@ -110,10 +111,12 @@ namespace ClothingFitPreview
             ApplyFaceSelectionHits(meshes, hits, !selectionAdd && !selectionRemove, selectionRemove);
             CancelFaceSelection();
         }
-        private void DrawSelectionMethods(GUIContent[] methods)
+        private void DrawSelectionMethods(GUIContent[] methods, UiTheme theme = null, bool[] held = null)
         {
             int current = Array.IndexOf(SelectionMethodOrder, selectionMethod);
-            int chosen = GUILayout.Toolbar(current < 0 || current >= methods.Length ? 0 : current, methods);
+            int shown = current < 0 || current >= methods.Length ? 0 : current;
+            int chosen = GUILayout.Toolbar(shown, methods);
+            DrawHeldSelectionMethods(methods, held, shown, theme); // By Claude (0.50.113)
             if (!gesture && chosen >= 0 && chosen < methods.Length) selectionMethod = SelectionMethodOrder[chosen];
         }
 
@@ -126,7 +129,7 @@ namespace ClothingFitPreview
         private GUIContent UvIslandSelectionButton(bool selected = false)
         {
             return SelectionMethodButton("UV island selection", "UV island",
-                "Click directly on a visible face on the model, or click a face in the 2D view, to select its whole UV island. In 3D, X-ray lets clicks include hidden faces. Drag a box to select the islands it touches. Ctrl adds and Shift removes. Without a modifier, a new selection replaces the previous one.", selected);
+                "Click directly on a visible face on the model, or click a face in the 2D view, to select its whole UV island. In 3D, X-ray lets clicks include hidden faces. Drag a box to select the islands it touches. Ctrl adds and Shift removes. Without a modifier, a new selection replaces the previous one." + HeldMethodHint, selected);
         }
 
         private void DrawFaceXrayOption()

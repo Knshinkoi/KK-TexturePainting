@@ -205,7 +205,7 @@ namespace ClothingFitPreview
         private void DrawWorkMeshChooser(WorkGarment garment,bool showHidden,UiTheme theme)
         {
             var selected=ResolveWorkChoice(garment,showHidden);
-            if(garment.Slot>=0)DrawGarmentIsolationControls(garment.Slot,selected==null?null:selected.Renderer,theme);
+            if(character && garment.Slot>=0)DrawGarmentIsolationControls(garment.Slot,selected==null?null:selected.Renderer,theme);
             DrawWorkBulkSelection(garment,theme);
             if(selected==null)
             {
@@ -272,7 +272,7 @@ namespace ClothingFitPreview
                     string issue=member?null:WorkSlotIssue(material);
                     bool before=GUI.enabled;GUI.enabled=before && issue==null;
                     string help=issue??(member?"Uncheck this slot to remove it from the painting group. Its layers are kept.":
-                        "Check this material slot to include it in strokes on the character.");
+                        "Check this material slot to include it in strokes.");
                     bool value=GUILayout.Toggle(member,new GUIContent("",help),theme.MultiMeshToggle,GUILayout.Width(23));
                     GUI.enabled=before;
                     if(value!=member){toggled=material;check=value;}

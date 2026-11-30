@@ -145,10 +145,13 @@ namespace ClothingFitPreview
             if (!sameTopology) SelectedFaces = new HashSet<int>();
         }
         internal bool Raycast(Ray ray, out Hit hit) { return RaycastWithin(ray, float.PositiveInfinity, out hit); }
-        private bool RaycastWithin(Ray ray, float reach, out Hit hit)
+        internal bool RaycastWithin(Ray ray, float reach, out Hit hit)
+        { return RaycastWithin(ray, reach, Surface == null ? null : Surface.Cutout, null, out hit); }
+
+        internal bool RaycastWithin(Ray ray, float reach, PaintCutout mask, BrushSurface.FaceVisibility visible, out Hit hit)
         {
             hit = new Hit(); BrushSurface.Hit raw;
-            if (Surface == null || !Surface.Raycast(ray, reach, out raw)) return false;
+            if (Surface == null || !Surface.Raycast(ray, reach, mask, visible, out raw)) return false;
             if (lookupTriangles != Triangles)
             {
                 faceLookup = new Dictionary<TriangleKey,int>(); lookupTriangles=Triangles;
@@ -270,12 +273,28 @@ namespace ClothingFitPreview
         internal IEnumerable<int> StampWithCoverage(TexturePaintDocument document, Hit hit, Vector3 viewOrigin, float radius,
             Color color, int channels, float flow, float opacity, float softness, bool erase, TextureBrushShape shape,
             Vector3 right, Vector3 up, Vector3 smearDelta, bool smear, bool wrap, float wrapMaximumBend, bool useOriginalColors,
-            TexturePaintSurface sharedMarks, TexelBlocked blocked, ITexturePaintWrapMap wrapMap, int blurRadius, bool stableRound)
+            TexturePaintSurface sharedMarks, TexelBlocked blocked, ITexturePaintWrapMap wrapMap, int blurRadius, bool stableRound,
+            GroupedSmearDab groupedSmear = null)
+        {
+            return StampLiningCoverage(document,hit,viewOrigin,radius,color,channels,flow,opacity,softness,erase,shape,
+                right,up,smearDelta,smear,wrap,wrapMaximumBend,useOriginalColors,sharedMarks,blocked,wrapMap,blurRadius,stableRound,null,groupedSmear);
+        }
+
+        internal IEnumerable<int> StampLiningCoverage(TexturePaintDocument document, Hit hit, Vector3 viewOrigin, float radius,
+            Color color, int channels, float flow, float opacity, float softness, bool erase, TextureBrushShape shape,
+            Vector3 right, Vector3 up, Vector3 smearDelta, bool smear, bool wrap, float wrapMaximumBend, bool useOriginalColors,
+            TexturePaintSurface sharedMarks, TexelBlocked blocked, ITexturePaintWrapMap wrapMap, int blurRadius, bool stableRound, PaintLining lining,
+            GroupedSmearDab groupedSmear = null)
         {
             if (radius <= 0 || Surface == null) yield break;
             // By Claude (0.43.55): blurRadius > 0 = Blur; it reads the same per-mark snapshot as Smear.
-            TexturePaintDocument.SmearSnapshot smearSource = smear || blurRadius > 0 ? document.CaptureSmear() : null;
+            TexturePaintDocument.SmearSnapshot smearSource = groupedSmear == null && (smear || blurRadius > 0) ? document.CaptureSmear() : null;
             if (blurRadius > 0) { blurPixels.Clear(); blurStrengths.Clear(); }
+            CloneSampler clone = smear || blurRadius > 0 || erase ? null : ActiveClone; // By Claude (0.50.77): Clone tool
+            Vector3 healCorrection = Vector3.zero;
+            int healBlend = 0;
+            bool heal = clone != null && ActiveHeal != null;
+            if (heal && !ActiveHeal(document, hit.Point, radius, out healCorrection, out healBlend)) yield break;
             Color32 value = color;
             var marks=sharedMarks??this;
             if(sharedMarks==null) ClearStamp(document.Width*document.Height);
@@ -284,6 +303,7 @@ namespace ClothingFitPreview
             EnsureCoefficients();
             PaintCutout cutout=Surface.Cutout;
             ITexturePaintWrapMap patch=wrapMap??(wrap?TexturePaintWrapPatch.Create(this,hit,radius,right,up,wrapMaximumBend,null,shape==null?TexturePaintWrapMode.DistanceRound:TexturePaintWrapMode.Legacy):null);
+            ITexturePaintWrapMap smearChart = groupedSmear == null ? null : groupedSmear.DonorChart(this);
             bool distanceRound=patch!=null && patch.Mode==TexturePaintWrapMode.DistanceRound;
             bool flexible=patch!=null && patch.Mode==TexturePaintWrapMode.FlexibleImage;
             VisibilityCache visibility=patch!=null?null:VisibilityFor(viewOrigin,document.Width,document.Height);
@@ -308,6 +328,8 @@ namespace ClothingFitPreview
                 float vmin = Mathf.Max(Mathf.Min(ua.y, Mathf.Min(ub.y, uc.y)), centerUV.y - searchRadius * cached.GradientV);
                 float vmax = Mathf.Min(Mathf.Max(ua.y, Mathf.Max(ub.y, uc.y)), centerUV.y + searchRadius * cached.GradientV);
                 Vector2 pa=Vector2.zero,pb=Vector2.zero,pc=Vector2.zero;
+                Vector2 smearA=Vector2.zero,smearB=Vector2.zero,smearC=Vector2.zero;
+                bool smearFace = smearChart != null && smearChart.TryGetTriangle(face,out smearA,out smearB,out smearC);
                 Vector3 squaredArrivals=Vector3.zero,squaredEdges=Vector3.zero;
                 if(patch!=null)
                 {
@@ -449,7 +471,11 @@ namespace ClothingFitPreview
                     // fringe from its visible alpha edge. Reproject witnesses to
                     // the real surface: an affine probe across a curved face
                     // boundary is not itself a valid camera-depth sample.
-                    if (cutout!=null && !cutout.IsVisible(ia,ib,ic,v,w))
+                    if (lining != null)
+                    {
+                        if ((cutout!=null && !cutout.IsVisible(ia,ib,ic,v,w)) || !lining.Accept(face, point, ref footprint)) continue;
+                    }
+                    else if (cutout!=null && !cutout.IsVisible(ia,ib,ic,v,w))
                     {
                         if (!HasAlphaEdgeSupport(face,point,uv,viewOrigin,document.Width,document.Height,ref footprint,blocked,patch!=null)) continue;
                     }
@@ -457,6 +483,14 @@ namespace ClothingFitPreview
                     {
                         if(patch==null && VisibilityError(visibility,face,x,y,point)>Mathf.Max(.000015f,radius*.001f))continue;
                         if (blocked!=null && blocked(point,ref footprint)) continue;
+                    }
+                    // A grouped Smear receiver needs a valid donor before it claims a shared texel.
+                    if (groupedSmear != null)
+                    {
+                        Vector2 donorPoint = smearFace ? smearA*u+smearB*v+smearC*w : Vector2.zero;
+                        if (groupedSmear.Apply(this, document, px, py, point, smearFace, donorPoint, smearDelta, hit.Normal, radius,
+                            channels, flow * opacity * feather)) marks.Mark(pixel);
+                        continue;
                     }
                     if (!marks.Mark(pixel)) continue;
                     if (blurRadius > 0) { blurPixels.Add(py * document.Width + px); blurStrengths.Add(flow * opacity * feather); }
@@ -471,6 +505,14 @@ namespace ClothingFitPreview
                         document.SmearPixel(px,py,donorUV.x*document.Width-.5f,donorUV.y*document.Height-.5f,channels,flow*opacity*feather,Repeat,smearSource);
                     }
                     else {
+                        if (clone != null)
+                        {
+                            // By Claude (0.50.77): the copied color and how much of it is there.
+                            Color32 copied; float amount;
+                            if (!clone(point, px, py, out copied, out amount) || amount <= 0) continue;
+                            value = heal ? CloneHealTones.BlendAt(document, px, py, CloneHealTones.Correct(copied, healCorrection), healBlend) : copied;
+                            feather *= Mathf.Min(1f, amount);
+                        }
                         float bumpHeight=-1;
                         if(document.IsNormalMap&&!erase){
                             // By Claude (0.43.34): this dab's bump height at the texel; a round
@@ -642,7 +684,7 @@ namespace ClothingFitPreview
             x = Repeat ? Mod(x, document.Width) : Mathf.Clamp(x, 0, document.Width - 1); y = Repeat ? Mod(y, document.Height) : Mathf.Clamp(y, 0, document.Height - 1);
             int at = (y * document.Width + x) * 4; byte[] p = document.Composite; return new Color32(p[at], p[at + 1], p[at + 2], p[at + 3]);
         }
-        private Vector2 Transform(Vector2 uv)
+        internal Vector2 Transform(Vector2 uv)
         {
             Vector2 result = Vector2.Scale(uv, Scale) + Offset;
             if (float.IsNaN(result.x) || float.IsNaN(result.y) || float.IsInfinity(result.x) || float.IsInfinity(result.y) || Mathf.Abs(result.x) > 10000 || Mathf.Abs(result.y) > 10000)

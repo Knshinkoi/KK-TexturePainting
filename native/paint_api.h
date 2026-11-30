@@ -50,6 +50,40 @@ struct CfmpParams {
     float brushRight[3],reserved2;
     float brushUp[3],reserved3;
 };
+// By Codex: source lookup in original face order; coordinates are donor texel centres.
+struct CfmpCloneFace {float a[2],b[2],c[2];uint32_t document,repeat;};
+struct CfmpCloneView {float rows[12][4];};
+// Source coordinates are fractional texel-centre positions in the source
+// document. Mask bit (dy*2+dx) accepts the corresponding bilinear tap.
+struct CfmpSmearTap {
+    uint32_t destination; float sourceX, sourceY, strength;
+    uint32_t validTaps, repeat;
+};
+struct CfmpSmearGroup {
+    int32_t destination, source, first, count, channels, lockTransparency;
+};
+struct CfmpLookupFace {
+    float ua[2],ub[2],uc[2],scale[2],offset[2];
+    int32_t source,owner,width,height,repeat,wordStart,wordCount,selected;
+};
+struct CfmpLookupWord { uint32_t index,mask; };
+struct CfmpLookupChart { float a[2],b[2],c[2]; int32_t face; };
+struct CfmpLookupBatch {
+    CfmpParams brush;
+    int32_t destination,first,count; float previousX,previousY;
+    int32_t allowLocal; float chartReach,chartCellSize;
+};
+// Upload the original checked face order and sparse UV-island masks once per
+// grouped stroke. IDs must match that same open group for all subsequent dabs.
+// Each chart uses original scene-face indices and the existing unfolding order.
+// A positive sequence queues the whole dab; -2 means retry, and -3 means its
+// workload exceeds the bounded GPU path. Neither rejection changes paint.
+CFMP_API int __cdecl CFMP_GetSmearLookupVersion();
+CFMP_API int __cdecl CFMP_SetSmearLookup(int host,const int* ids,int contextCount,
+    const CfmpLookupFace* faces,int faceCount,const CfmpLookupWord* words,int wordCount);
+CFMP_API int __cdecl CFMP_GroupedSmearLookup(const int* ids,int contextCount,
+    const CfmpLookupBatch* batches,int batchCount,const CfmpTriangle* triangles,int triangleCount,
+    const CfmpLookupChart* chart,int chartCount);
 struct CfmpStatus {
     int32_t ready,strokeOpen,pendingCount,completedSequence,failed,processedDabs,readbackSequence,changedTiles;
     double lastSubmitMs;
@@ -66,6 +100,14 @@ CFMP_API int __cdecl CFMP_GetSurfaceWrapVersion();
 // Version 2 (2026-11-14c) adds flag 131072: in a single-mesh scene, faces with
 // uc.x < -1e29 are other meshes that only block (ua.x -1 body / 0 other,
 // ua.y contact allowance as in multi-mesh); they are never a surface hit.
+// Quality 19: Heal blend mode in dab flags bits 25..27 (0 Normal, then layer blend order).
+// Clone view row 9.w bits 3 and above hold the pinned donor layer index plus one.
+// For model strokes, row 10.y identifies the pinned donor document.
+// Quality 18: Clone view row 9.w bit 2 freezes Heal source pixels at stroke start.
+// A Clone dab with flags 0x1000000 uses smearDelta as its signed byte-space RGB tone correction.
+// Quality 17: a lining impression (0x400000) uses smearDelta for shell outward,
+// reserved for signed maximum gap, and reserved2/3 for the exterior face interval.
+// 0x800000 shares UV coverage with the preceding ordinary dab in this context.
 CFMP_API int __cdecl CFMP_GetStrokeQualityVersion();
 // By Claude (2026-11-15a, version 3): same faces in the same order as the last
 // geometry upload, new positions only. Refits the search tree, keeps alpha data.
@@ -93,14 +135,23 @@ CFMP_API int __cdecl CFMP_SetTexelMask(int id,const uint32_t* bits,int wordCount
 CFMP_API int __cdecl CFMP_SetShape(int id,const void* coverage,int width,int height);
 CFMP_API int __cdecl CFMP_SetColorShape(int id,const void* rgba,int width,int height);
 CFMP_API int __cdecl CFMP_SetSeamMap(int id,const uint32_t* pairs,int count);
+CFMP_API int __cdecl CFMP_SetSeamMapWithLayerPriority(int id,const uint32_t* pairs,int count,int layerPriority);
 // Optional resampled main texture for alpha-mask fallback preview. Empty clears.
 CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCount);
 // -1 hides/disables thumbnail work; 0 RGB, 1 R, 2 G, 3 B, 4 A, 5 checker transparency.
 CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode);
 CFMP_API int __cdecl CFMP_BeginStroke(int id);
+CFMP_API int __cdecl CFMP_GetGroupedSmearVersion();
+// One complete logical dab. Context IDs are unique and all have open strokes.
+// Groups use indices in that array and contiguous ranges covering every tap.
+// The caller supplies the first accepted mapping for each destination texel.
+// D3D resolves all samples before applying any writes, including across contexts.
+CFMP_API int __cdecl CFMP_GroupedSmearDab(const int* ids,int contextCount,
+    const CfmpSmearGroup* groups,int groupCount,const CfmpSmearTap* taps,int tapCount);
 CFMP_API int __cdecl CFMP_Dab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters);
 // Commit performs changed-tile readback, retaining the pre-stroke snapshot until
 // a newer Begin or Reset, so cancelling a just-finished stroke is still exact.
+CFMP_API int __cdecl CFMP_SetCloneSource(int id,const CfmpCloneView* view,const CfmpCloneFace* faces,int faceCount,const int* donors,int donorCount);
 CFMP_API int __cdecl CFMP_CommitStroke(int id,int strokeId);
 CFMP_API int __cdecl CFMP_CancelStroke(int id,int strokeId);
 CFMP_API int __cdecl CFMP_GetCancellationResult(int id,int sequence);
@@ -127,6 +178,8 @@ CFMP_API int __cdecl CFMP_GetError(int id,char* destination,int capacity);
 // layers are unchanged. RequestSelection queues a copy (returns its sequence);
 // GetSelectionSequence returns the newest finished copy's sequence (0 none), and
 // CopySelection copies those words and returns that sequence.
+// Version 1 adds strict texel-centre multimesh selection, including alpha cutouts.
+CFMP_API int __cdecl CFMP_GetMultiSelectionVersion();
 CFMP_API int __cdecl CFMP_SetSelectionTarget(int id,const uint32_t* words,int wordCount);
 CFMP_API int __cdecl CFMP_SelectDab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters);
 CFMP_API int __cdecl CFMP_RequestSelection(int id);
@@ -142,3 +195,5 @@ CFMP_API void* __cdecl CFMP_GetSelectionTexture(int id);
 // (CFMP_SetTexelMask: the pixels the mesh covers) never make an outline, and one touching a
 // selected pixel takes the inside look, so UV seams show no line.
 CFMP_API int __cdecl CFMP_SetSelectionLookMasked(int id,int style,uint32_t outline,uint32_t fill,int fillAlpha,int tintAlpha,int period,int gridLine,int useTexelMask);
+
+#include "brush_box_api.h"

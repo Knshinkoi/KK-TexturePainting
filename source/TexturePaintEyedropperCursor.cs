@@ -26,16 +26,16 @@ namespace ClothingFitPreview
             if (tool == 3)
             {
                 kind = ToolCursorKind.Eyedropper;
-                blocked |= startRoutine == null;
+                blocked |= startRoutine == null && eyedropperScreenColorOnly;
             }
             else if (tool == 2)
             {
                 // A held rectangle keeps the modifiers captured at mouse-down.
-                bool remove = selectionBoxActive ? selectionRemove : e.shift;
-                bool add = selectionBoxActive ? selectionAdd : e.control;
+                bool remove = brushBoxPress != null ? brushBoxPress.Remove : selectionBoxActive ? selectionRemove : e.shift;
+                bool add = brushBoxPress != null ? brushBoxPress.Add : selectionBoxActive ? selectionAdd : e.control;
                 kind = remove ? ToolCursorKind.SelectRemove : add ? ToolCursorKind.SelectAdd : ToolCursorKind.Select;
                 // By Claude (0.43.18): Brush selection shows plus while painting the area, minus while erasing it.
-                if (selectionMethod == 0) kind = BrushSelectionErases(e.shift) ? ToolCursorKind.SelectRemove : ToolCursorKind.SelectAdd;
+                if (selectionMethod == 0 && !SelectingBrushBox) kind = BrushSelectionErases(e.shift) ? ToolCursorKind.SelectRemove : ToolCursorKind.SelectAdd;
                 else if (PickingSelectionColor)
                 {
                     // By Claude (0.50.56, audit #16): in multi-mesh painting the click acts on the checked
@@ -48,7 +48,7 @@ namespace ClothingFitPreview
                     kind = ColorSelectionCursor(ownerDoc, uv, havePoint, owner != null && owner.Repeat, add, remove);
                 }
                 // Face and UV island selection can start a rectangle over empty space.
-                blocked |= !SelectingFacesOrIslands && !surfaceHit && !gesture;
+                blocked |= !SelectingFacesOrIslands && !SelectingBrushBox && !surfaceHit && !gesture;
             }
             else if (tool == NormalsTool) // By Claude (0.46.0)
             {
@@ -65,7 +65,7 @@ namespace ClothingFitPreview
             else
             {
                 kind = PaintActionCursor(out percentage);
-                blocked |= (!surfaceHit && !gesture) || (!PaintAcrossCheckedMeshes && (document.Active.Locked || !document.Active.Visible));
+                blocked |= (!surfaceHit && !gesture && !DragPainting) || (!PaintAcrossCheckedMeshes && (document.Active.Locked || !document.Active.Visible));
                 // By Claude (0.43.14): 3D painting is off on a stretched texture (single-mesh input stops there too).
                 blocked |= !PaintAcrossCheckedMeshes && !gesture && TiledPaintTarget;
             }
@@ -109,12 +109,12 @@ namespace ClothingFitPreview
                 if(makerFraming || !image.Contains(pointer) ||
                     (GUIUtility.hotControl!=0 && !canvasStroke))return;
                 bool selecting=tool==2;
-                if(selecting && selectionMethod==0)kind=BrushSelectionErases(e.shift)?ToolCursorKind.SelectRemove:ToolCursorKind.SelectAdd;
+                if(selecting && selectionMethod==0 && !SelectingBrushBox)kind=BrushSelectionErases(e.shift)?ToolCursorKind.SelectRemove:ToolCursorKind.SelectAdd;
                 else if(PickingSelectionColor)kind=ColorSelectionCursor(InspectionUv(pointer,image),true,false,e.control,e.shift);
                 else if(selecting)
                 {
-                    bool remove=canvasStroke&&canvasBox?canvasRemove:e.shift;
-                    bool add=canvasStroke&&canvasBox?canvasCursorAdd:e.control;
+                    bool remove=brushBoxPress!=null?brushBoxPress.Remove:canvasStroke&&canvasBox?canvasRemove:e.shift;
+                    bool add=brushBoxPress!=null?brushBoxPress.Add:canvasStroke&&canvasBox?canvasCursorAdd:e.control;
                     kind=remove?ToolCursorKind.SelectRemove:add?ToolCursorKind.SelectAdd:ToolCursorKind.Select;
                 }
                 else kind=PaintActionCursor(out percentage);

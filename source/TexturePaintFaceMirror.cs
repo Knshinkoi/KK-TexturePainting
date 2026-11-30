@@ -78,7 +78,7 @@ namespace ClothingFitPreview
         // then expands each hit using that face's own mesh and UV channel.
         private void AppendMirroredFaceSelectionHits(List<TexturePaintSurface> meshes, List<long> hits)
         {
-            if (!showMirror || !character || hits.Count == 0 || meshes.Count == 0) return;
+            if (!showMirror || !PaintRoot || hits.Count == 0 || meshes.Count == 0) return;
             var positions = new List<Vector3[]>(); var triangles = new List<int[]>();
             foreach (var s in meshes) { positions.Add(s.Positions); triangles.Add(s.Triangles); }
             var lookup = new FaceMirrorLookup(positions, triangles);

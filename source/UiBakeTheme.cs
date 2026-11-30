@@ -20,14 +20,15 @@ namespace ClothingFitPreview
             new[] { 24, 36, 15, 111, 154, 46, 185, 221, 132 },
             new[] { 15, 36, 34, 46, 154, 140, 143, 224, 212 },
             new[] { 16, 32, 47, 58, 128, 192, 156, 202, 242 },
-            new[] { 29, 22, 48, 122, 98, 200, 196, 181, 245 }
+            new[] { 29, 22, 48, 122, 98, 200, 196, 181, 245 },
+            new[] { 23, 36, 47, 91, 144, 173, 167, 220, 238 }
         };
 
         internal void PrepareBakeStyles()
         {
             if (BakeSetting != null) return;
-            BakeEffectTiles = new GUIStyle[6]; BakeEffectTilesOn = new GUIStyle[6];
-            for (int i = 0; i < 6; i++)
+            BakeEffectTiles = new GUIStyle[BakeTileColors.Length]; BakeEffectTilesOn = new GUIStyle[BakeTileColors.Length];
+            for (int i = 0; i < BakeTileColors.Length; i++)
             {
                 int[] c = BakeTileColors[i];
                 Color fill = Rgb(c[0], c[1], c[2]), line = Rgb(c[3], c[4], c[5]), text = Rgb(c[6], c[7], c[8]);
@@ -35,10 +36,10 @@ namespace ClothingFitPreview
                 Color onFill = Color.Lerp(fill, line, .72f);
                 BakeEffectTilesOn[i] = BakeTile(onFill, text, Color.white, Color.white);
             }
-            BakeEffectIcons = new Texture2D[12]; BakeEffectIconsOn = new Texture2D[12];
-            for (int k = 0; k < 12; k++)
+            BakeEffectIcons = new Texture2D[14]; BakeEffectIconsOn = new Texture2D[14];
+            for (int k = 0; k < BakeEffectIcons.Length; k++)
             {
-                int[] c = BakeTileColors[k % 6];
+                int[] c = BakeTileColors[k < 12 ? k % 6 : 6];
                 BakeEffectIcons[k] = BakeIcon(BakeIconStrokes(k), Rgb(c[6], c[7], c[8]));
                 BakeEffectIconsOn[k] = BakeIcon(BakeIconStrokes(k), Color.white);
             }
@@ -152,6 +153,15 @@ namespace ClothingFitPreview
                     drop.AddRange(Arc(12, 14.5f, 6, -30, 210, 18));
                     drop.Add(new Vector2(12, 3));
                     s.Add(drop.ToArray()); break;
+                case 12: // Raised cross-section
+                    s.Add(Line(2,17, 6,17, 9,9, 15,9, 18,17, 22,17)); s.Add(Line(4,20,20,20)); break;
+                case 13: // Fine grain
+                    for (int row=0; row<4; row++) for (int col=0; col<4; col++)
+                    {
+                        float x=4+col*5+(row%2), y=4+row*5+(col%2);
+                        s.Add(Line(x,y,x+1+(col+row)%2,y));
+                    }
+                    break;
                 default: // Pattern border: a pattern along an edge
                     var wave = new Vector2[13];
                     for (int i = 0; i < wave.Length; i++) wave[i] = new Vector2(3 + i * 1.5f, 10 + Mathf.Sin(i * Mathf.PI / 3) * 3.5f);

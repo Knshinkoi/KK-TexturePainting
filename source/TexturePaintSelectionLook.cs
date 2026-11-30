@@ -102,7 +102,10 @@ namespace ClothingFitPreview
     {
         private bool selectionLookOpen;
         private int selectionLookStyle;
-        private float selectionOutlineWidth = 1f;
+        private const float DefaultSelectionOutlineWidth = 1f;
+        private const float DefaultSelectionFillOpacity = .04f;
+        private float selectionOutlineWidth = DefaultSelectionOutlineWidth;
+        private float colorSelectionOpacity = DefaultSelectionFillOpacity;
         private const string SelectionOutlineColorId = "texture-paint-selection-outline";
         private static readonly GUIContent[] SelectionLookContent = {
             new GUIContent("Outline + tint", "A solid line on every edge pixel of the selection and a light tint inside. Thin lines and single pixels stay visible, and you see exactly where the selection ends."),

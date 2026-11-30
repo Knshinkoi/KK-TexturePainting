@@ -8,6 +8,8 @@ namespace ClothingFitPreview
     // By Claude (0.43.23). "Send layers to another texture": copy or move
     // painted layers to another texture of the same mesh with the same UVs
     // (for example Main texture -> Body overlay) and keep editing them there.
+    // By Claude (0.50.125): also while several targets are checked (from the texture shown in 2D), and
+    // one Undo reverses a whole send, on both textures.
     internal static class LayerTransfer
     {
         private const int TileSize = TexturePaintDocument.TileSize, TileBytes = TexturePaintDocument.TileBytes;
@@ -17,7 +19,7 @@ namespace ClothingFitPreview
         // visible the paint is) and other textures (alpha is a data channel).
         internal static TexturePaintLayer Convert(TexturePaintLayer source, int sourceWidth, int sourceHeight, int width, int height, bool fromOverlay, bool toOverlay)
         {
-            var layer = new TexturePaintLayer(source.Name) { Visible = source.Visible, Locked = source.Locked, Opacity = source.Opacity, Saturation = source.Saturation, Blend = source.Blend, Brightness = source.Brightness, Contrast = source.Contrast };
+            var layer = new TexturePaintLayer(source.Name) { Visible = source.Visible, Locked = source.Locked, Opacity = source.Opacity, Saturation = source.Saturation, Hue = source.Hue, LockTransparency = source.LockTransparency, Blend = source.Blend, Brightness = source.Brightness, Contrast = source.Contrast, Imported = source.Imported, Baked = source.Baked, IsMask = source.IsMask, MaskInverted = source.MaskInverted, ClipToBelow = source.ClipToBelow }; // By Claude (0.50.109): masks travel with their layer
             bool resize = sourceWidth != width || sourceHeight != height;
             bool alpha = fromOverlay != toOverlay;
             if (!resize)
@@ -137,17 +139,17 @@ namespace ClothingFitPreview
         private static bool NormalMode(int m) { return m == 6 || m == 7; }
 
         // Other textures of the same mesh and material slot.
-        private List<TransferTarget> LayerTransferTargets()
+        private List<TransferTarget> LayerTransferTargets(bool includeViewed = false)
         {
             var list = new List<TransferTarget>();
-            if (document == null || !target || PaintAcrossCheckedMeshes) return list;
+            if (document == null || !target) return list;
             Material material = LookupOriginalMaskMaterial(target, slot);
             if (!material) return list;
             foreach (int m in new[] { 0, 1, 2, 3, 6, 7, HairGlossMode })
-                if (m != mode && SupportsPaintMode(material, target, slot, m))
+                if ((includeViewed || m != mode) && SupportsPaintMode(material, target, slot, m))
                     list.Add(new TransferTarget { Mode = m, Label = Modes[m] });
             string problem;
-            if (mode != ClothingMaskMode && (IsClothingPaintTarget || material.HasProperty(ClothingMaskProperty)) && !TryGetClothingMaskProblem(out problem))
+            if ((includeViewed || mode != ClothingMaskMode) && (IsClothingPaintTarget || material.HasProperty(ClothingMaskProperty)) && !TryGetClothingMaskProblem(out problem))
                 list.Add(new TransferTarget { Mode = ClothingMaskMode, Label = Modes[ClothingMaskMode] });
             int part = SkinPart(target, slot);
             if (part != 0)
@@ -155,7 +157,7 @@ namespace ClothingFitPreview
                 SkinOverlayBridge.Initialize();
                 if (SkinOverlayBridge.Available && SkinOverlayBridge.Ready(character))
                     foreach (int type in part == 1 ? new[] { SkinOverlayBridge.BodyOver, SkinOverlayBridge.BodyUnder } : new[] { SkinOverlayBridge.FaceOver, SkinOverlayBridge.FaceUnder })
-                        if (!(mode == OverlayMode && overlayType == type)) list.Add(new TransferTarget { Mode = OverlayMode, Overlay = type, Label = OverlayLabel(type) });
+                        if (includeViewed || !(mode == OverlayMode && overlayType == type)) list.Add(new TransferTarget { Mode = OverlayMode, Overlay = type, Label = OverlayLabel(type) });
             }
             return list;
         }
@@ -167,14 +169,19 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             if (!panel)
             {
-                GUI.enabled = before && !PaintAcrossCheckedMeshes && document != null && pendingTransfer == null;
-                bool open = GUILayout.Toggle(layerTransferOpen, new GUIContent(" Send to another texture…", theme.IconSend,
-                    "Copy or move painted layers to another texture of this mesh that uses the same UVs, for example from the Main texture to the Body overlay, and keep editing them there."), theme.LayerGroupButton);
+                UpdateActionScope();
+                bool focus = !MultiMeshPainting || (HasCheckedPaintFocus && !ChangingCheckedTargetsBlocked);
+                GUI.enabled = before && focus && document != null && pendingTransfer == null;
+                string sendHelp = MultiMeshPainting && !HasCheckedPaintFocus ? "Show a checked painting target in the 2D view to send its layers." :
+                    "Copy or move painted layers from " + scopeName + " to another texture of the same material that uses the same UVs, for example from the Main texture to the Line mask, and keep editing them there." +
+                    (MultiMeshPainting ? " Only that material receives them." : "");
+                bool open = GUILayout.Toggle(layerTransferOpen, new GUIContent(" Send to another texture…", theme.IconSend, sendHelp), theme.LayerGroupButton);
                 GUI.enabled = before;
                 if (open != layerTransferOpen) OpenLayerPanel(open ? 3 : 0);
                 return;
             }
             if (!layerTransferOpen || document == null) return;
+            UpdateActionScope();
             GUILayout.Label(new GUIContent(" Send layers to another texture", theme.LayerGroupIcons[3]), theme.LayerGroupTitles[3]);
             if (Event.current.type == EventType.Layout) transferTargets = LayerTransferTargets();
             GUILayout.BeginVertical(theme.MeshPanel);
@@ -183,7 +190,7 @@ namespace ClothingFitPreview
             for (int i = document.Layers.Count - 1; i >= 0; i--)
             {
                 var layer = document.Layers[i];
-                if (layer.IsOriginal) continue;
+                if (layer.IsOriginal || layer.IsMask) continue; // By Claude (0.50.109): a mask goes with its layer
                 bool on = layerTransferPicked.Contains(layer);
                 bool next = GUILayout.Toggle(on, new GUIContent(layer.Name, "Tick to send this layer. It keeps its name, opacity and visibility."));
                 if (next != on) { if (next) layerTransferPicked.Add(layer); else layerTransferPicked.Remove(layer); }
@@ -195,8 +202,14 @@ namespace ClothingFitPreview
             {
                 GUILayout.BeginHorizontal();
                 for (int j = i; j < i + 3 && j < transferTargets.Count; j++)
-                    if (GUILayout.Button(new GUIContent(transferTargets[j].Label, "Send the ticked layers to the " + transferTargets[j].Label + " of this mesh."), layerTransferChoice == j ? theme.SubTabSelected : theme.WrappedButton))
+                {
+                    // By Claude (0.50.125): names the mesh, the checked meshes that show the layers too, and the group switch.
+                    bool grouped = MultiMeshPainting && MultiModeSupported(transferTargets[j].Mode);
+                    string help = TransferDestinationText(transferTargets[j].Label, target ? TargetName(target, slot) : "this mesh",
+                        grouped ? scopeMaterialSharers : null, MultiMeshPainting ? scopeMaterialOthers : 0, grouped && PaintAcrossCheckedMeshes);
+                    if (GUILayout.Button(new GUIContent(transferTargets[j].Label, help), layerTransferChoice == j ? theme.SubTabSelected : theme.WrappedButton))
                         layerTransferChoice = j;
+                }
                 GUILayout.EndHorizontal();
             }
             bool chosen = layerTransferChoice >= 0 && layerTransferChoice < transferTargets.Count;
@@ -206,10 +219,10 @@ namespace ClothingFitPreview
                 GUILayout.Label("Paint on the linked overtex1 layers is not sent. Move keeps layers that have overtex1 paint.", theme.MeshDetail);
             DrawTransferTint(theme, chosen ? transferTargets[layerTransferChoice].Mode : -1); // By Claude (0.43.57/0.43.58)
             GUILayout.BeginHorizontal();
-            GUI.enabled = before && picked > 0 && chosen && !Busy && !gesture && pendingTransfer == null && (!transferTint || !TransferTintMasksOnly(transferTargets[layerTransferChoice].Mode) || LayerTint.HasColor(layerTintColor));
-            if (GUILayout.Button(new GUIContent("Copy", "Add copies of the ticked layers on top of the chosen texture and switch to it. This texture keeps its layers.")))
+            GUI.enabled = before && picked > 0 && chosen && !Busy && !gesture && pendingTransfer == null && !(MultiMeshPainting && ChangingCheckedTargetsBlocked) && (!transferTint || !TransferTintMasksOnly(transferTargets[layerTransferChoice].Mode) || LayerTint.HasColor(layerTintColor));
+            if (GUILayout.Button(new GUIContent("Copy", "Add copies of the ticked layers on top of the chosen texture and switch to it. This texture keeps its layers. One Undo removes the copies.")))
                 RequestLayerTransfer(false);
-            if (GUILayout.Button(new GUIContent("Move", "Add the ticked layers on top of the chosen texture, remove them here, and switch to the chosen texture. Undo on each texture restores them.")))
+            if (GUILayout.Button(new GUIContent("Move", "Add the ticked layers on top of the chosen texture, remove them here, and switch to the chosen texture. One Undo puts them back here and removes them from the chosen texture.")))
                 RequestLayerTransfer(true);
             GUI.enabled = before;
             if (GUILayout.Button(new GUIContent("Close", "Close without sending anything."))) { layerTransferOpen = false; layerTransferPicked.Clear(); }
@@ -222,7 +235,8 @@ namespace ClothingFitPreview
             if (document == null || layerTransferChoice < 0 || layerTransferChoice >= transferTargets.Count) return;
             var indices = new List<int>();
             for (int i = 0; i < document.Layers.Count; i++)
-                if (!document.Layers[i].IsOriginal && layerTransferPicked.Contains(document.Layers[i])) indices.Add(i);
+                if (!document.Layers[i].IsOriginal && (layerTransferPicked.Contains(document.Layers[i]) ||
+                    (document.Layers[i].IsMask && i > 0 && layerTransferPicked.Contains(document.Layers[i - 1])))) indices.Add(i); // By Claude (0.50.109): with its mask
             if (indices.Count == 0) return;
             pendingTransfer = new TransferRequest { Source = document, Piece = target, Slot = slot, StartMode = mode, StartOverlay = overlayType,
                 Layers = indices, Target = transferTargets[layerTransferChoice], Move = move, Tint = transferTint, TintColor = layerTintColor, TintMasksOnly = TransferTintMasksOnly(transferTargets[layerTransferChoice].Mode) };
@@ -246,7 +260,7 @@ namespace ClothingFitPreview
         private void RunLayerTransfer(TransferRequest request)
         {
             var source = request.Source;
-            if (!active || document != source || target != request.Piece || slot != request.Slot || PaintAcrossCheckedMeshes)
+            if (!active || document != source || target != request.Piece || slot != request.Slot || (MultiMeshPainting && (!HasCheckedPaintFocus || ChangingCheckedTargetsBlocked)))
             { Message("Send layers: the texture changed before sending. Nothing was sent."); return; }
             foreach (int index in request.Layers)
                 if (index >= source.Layers.Count || source.Layers[index].IsOriginal) { Message("Send layers: the layer list changed. Nothing was sent."); return; }
@@ -260,6 +274,7 @@ namespace ClothingFitPreview
                 }
             if (surface == null) { Message("Send layers: the mesh surface is not ready. Nothing was sent."); return; }
             source.EndStroke();
+            object sourceBefore = source.UndoToken; // By Claude (0.50.125): one Undo for the whole send
             Vector2 scale = surface.Scale, offset = surface.Offset; int channel = surface.UvChannel;
             bool fromOverlay = IsOverlayProperty(source.Property);
             var layers = new List<TexturePaintLayer>();
@@ -276,16 +291,19 @@ namespace ClothingFitPreview
             var built = new List<TexturePaintLayer>();
             foreach (var layer in layers) built.Add(LayerTransfer.Convert(layer, source.Width, source.Height, destination.Width, destination.Height, fromOverlay, toOverlay));
             if (request.Tint) foreach (var layer in built) LayerTint.Tint(layer, request.TintColor, request.TintMasksOnly); // By Claude (0.43.57): copies only
+            object destinationBefore = destination.UndoToken;
             try { destination.AddPreparedLayers(built); }
             catch (Exception ex) { ReturnAfterTransfer(request); Message("Send layers: the " + request.Target.Label + " could not take the layers: " + ex.Message + ". Nothing was sent."); return; }
             destination.DirtyAll(); rename = destination.Active.Name;
             string removed = "";
             if (request.Move && moved.Count > 0)
             {
-                try { source.RemoveLayers(moved); removed = " They were removed from the previous texture (Undo there restores them)."; }
+                try { source.RemoveLayers(moved); removed = " They were removed from the previous texture. One Undo puts them back there."; }
                 catch (Exception ex) { removed = " They could not be removed from the previous texture (" + ex.Message + "), so they are still there too."; }
             }
             if (kept.Count > 0) removed += " Kept in the previous texture because they also have overtex1 paint: " + string.Join(", ", kept.ToArray()) + ".";
+            multiHistory.RecordFinishedGroup(new List<TexturePaintDocument> { destination, source }, new List<object> { destinationBefore, sourceBefore },
+                new List<object> { destination.UndoToken, source.UndoToken }, destination);
             layerTransferOpen = false; layerTransferPicked.Clear();
             string size = source.Width != destination.Width || source.Height != destination.Height
                 ? " Resized from " + source.Width + "×" + source.Height + " to " + destination.Width + "×" + destination.Height + "." : "";

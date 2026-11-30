@@ -22,12 +22,20 @@ namespace ClothingFitPreview
         private string projectPromptTitle, projectPromptBody, projectPromptAccept, projectPromptOther;
         private Action projectPromptAction, projectPromptAlternative;
         private bool projectPromptDestructive;
+        private bool projectPromptAlternativeEnabled=true;
         private int projectPromptChoice;
+        private Vector2 projectPromptScroll;
+        private sealed class LinkedDeletePrompt
+        {
+            internal bool DontShowAgain;
+        }
+        private LinkedDeletePrompt linkedDeletePrompt;
         internal bool InProjectWork { get { return workTab && ProjectOpen; } }
 
         private void ResetProjectBrowserContext()
         {
             workTab = false;
+            ResetLibraryMenus(); selectedLibraryFolders.Clear();
             selectedProjectFolders.Clear(); renameProject = null;
             HoveredProjectAccessory=null; projectHighlightUnavailable=false; candidateLabels.Clear();
             proposedName = browserNote = "";
@@ -49,7 +57,7 @@ namespace ClothingFitPreview
             bool work = GUILayout.Button(new GUIContent("Work", ProjectOpen ? "Return to the open project and its painting tools." : "Create or open a project first."), InProjectWork ? theme.SubTabSelected : theme.SubTab, GUILayout.MinHeight(28));
             GUILayout.EndHorizontal();
             GUI.enabled = before;
-            if (browse && InProjectWork) { RestoreEditingVisibility(); StopEditing(); workTab=false; savedProjects=null; return true; }
+            if (browse && InProjectWork) { ResetLibraryMenus(); RestoreEditingVisibility(); StopEditing(); workTab=false; savedProjects=null; return true; }
             if (work && !InProjectWork && ProjectOpen) { workTab=true; return true; }
             return false;
         }
@@ -62,6 +70,7 @@ namespace ClothingFitPreview
 
         private void RefreshProjectList()
         {
+            ReloadLibrary();
             savedProjects = new List<TextureProject>();
             var files = TextureProjectStore.List(OutputFolder,delegate(string reason){browserNote="Couldn't read a project inventory. "+reason;});
             savedProjects.AddRange(files);
@@ -104,7 +113,7 @@ namespace ClothingFitPreview
                 inspectedOrigins[entry.Key]=ProjectEntryOrigin(selected,entry);
             }
             foreach (var pair in slotKeys)inspectedVersions[pair.Key]=versionCounts[pair.Value];
-            if(character)RefreshTargets();
+            if(PaintRoot)RefreshTargets();
             var groups=new Dictionary<string,List<TextureProjectEntry>>();
             var occupied=new Dictionary<string,TextureProjectEntry>();
             foreach (var entry in selected.Entries)
@@ -114,27 +123,49 @@ namespace ClothingFitPreview
                 if(!groups.TryGetValue(key,out group)) {group=new List<TextureProjectEntry>();groups.Add(key,group);garmentGroups.Add(group);}
                 group.Add(entry);
                 string state = "Missing";
-                var matches = character ? FindProjectTargetsOnLayout(entry, out state, layouts) : new List<Renderer>();
+                var matches = PaintRoot ? FindProjectTargetsOnLayout(entry, out state, layouts) : new List<Renderer>();
                 inspectedMatches[entry.Key]=matches;
                 inspectedStatus[entry.Key]=state;
                 if(state=="Choose accessory" || state=="Confirm character")
                     foreach(var piece in matches)
                         if(!candidateLabels.ContainsKey(piece))candidateLabels.Add(piece,ProjectCandidateLabel(piece));
                 if (state=="Equipped" && matches.Count==1) chosenMatches[entry.Key]=matches[0];
-                if(entry.IsAccessory && matches.Count==1)
+                bool competingCharacterTexture = IsFaceOrBodyTexture(entry) && state=="Equipped";
+                if((entry.IsAccessory || competingCharacterTexture) && matches.Count==1)
                 {
                     var piece=matches[0];
-                    string runtimeKey=piece.GetInstanceID()+"|"+entry.Slot+"|"+entry.Property;
+                    string runtimeKey=InspectedTextureSlot(entry,piece);
                     TextureProjectEntry previous;
                     if(occupied.TryGetValue(runtimeKey,out previous))
                     {
-                        inspectedStatus[previous.Key]=inspectedStatus[entry.Key]="Choose accessory";
+                        inspectedStatus[previous.Key]=inspectedStatus[entry.Key]=competingCharacterTexture?"Choose texture":"Choose accessory";
                         chosenMatches.Remove(previous.Key);chosenMatches.Remove(entry.Key);
                         candidateLabels[piece]=ProjectCandidateLabel(piece);
                     }
                     else occupied.Add(runtimeKey,entry);
                 }
             }
+        }
+
+        private static string InspectedTextureSlot(TextureProjectEntry entry, Renderer piece)
+        {
+            return piece.GetInstanceID()+"|"+entry.Slot+"|"+entry.Property;
+        }
+
+        private void ChooseInspectedMatch(TextureProjectEntry entry, Renderer piece)
+        {
+            if (IsFaceOrBodyTexture(entry))
+            {
+                // A legacy entry and a newer one can describe the same texture on the model.
+                foreach (var other in inspected.Entries)
+                {
+                    Renderer chosen;
+                    if (other.Key != entry.Key && IsFaceOrBodyTexture(other) && other.Slot == entry.Slot &&
+                        other.Property == entry.Property && chosenMatches.TryGetValue(other.Key, out chosen) && chosen == piece)
+                        chosenMatches.Remove(other.Key);
+                }
+            }
+            chosenMatches[entry.Key] = piece;
         }
 
         private void SaveCurrentProject()
@@ -181,7 +212,7 @@ namespace ClothingFitPreview
             {
                 Renderer pick;
                 if (choices.TryGetValue(entry.Key,out pick) && pick && inspectedMatches[entry.Key].Contains(pick))
-                    chosenMatches[entry.Key]=pick;
+                    ChooseInspectedMatch(entry,pick);
             }
             var matches=new Dictionary<string,Renderer>(chosenMatches);
             // By Claude (0.50.45): garments the user unticked stay closed, like garments that aren't worn.
@@ -238,6 +269,7 @@ namespace ClothingFitPreview
         {
             theme.PrepareProjectStyles();
             if (savedProjects==null) RunProjectCommand(RefreshProjectList);
+            ApplyLibraryNavigation();
             ApplyPendingProjectChanges(); // By Claude (0.50.45)
             bool before=GUI.enabled;
             GUI.enabled=before && allowed && !Busy && !gesture && !HasPendingConfirmation;
@@ -316,7 +348,7 @@ namespace ClothingFitPreview
             // The normal project close (UV, normals and card cleanup included), then forget the old outfit's meshes.
             ClearProjectWork(); ResetProjectBrowserContext();
             ResetPaintSourceWatch(); targets.Clear(); target = null; previewEnabled = true;
-            if (character) RefreshTargets();
+            if (PaintRoot) RefreshTargets();
             browserNote = note; Message(note);
         }
 
@@ -325,15 +357,22 @@ namespace ClothingFitPreview
         private void AskProject(string title,string body,string accept,Action proceed,string other,Action alternative,bool destructive=false)
         {
             projectPromptTitle=title; projectPromptBody=body; projectPromptAccept=accept; projectPromptAction=proceed;
-            projectPromptOther=other; projectPromptAlternative=alternative; projectPromptChoice=0;
-            projectPromptDestructive=destructive; projectPromptRequired=false;
-            GUIUtility.keyboardControl=0;
-            CameraInputGuard.Set(this,true);
+            projectPromptOther=other; projectPromptAlternative=alternative; projectPromptChoice=0; projectPromptScroll=Vector2.zero;
+            projectPromptDestructive=destructive; projectPromptRequired=false; projectPromptAlternativeEnabled=true;
+            linkedDeletePrompt = null;
+            TakeVisiblePromptInput();
+        }
+        private void AskLinkedDeleteConfirmation(string title, string body, Action<bool> confirm)
+        {
+            var prompt = new LinkedDeletePrompt();
+            AskProject(title, body, "Delete", delegate { confirm(prompt.DontShowAgain); }, null, null, true);
+            linkedDeletePrompt = prompt;
         }
         private void DismissProjectPrompt()
         {
             if(projectPromptAction!=null)CameraInputGuard.Release(this);
             projectPromptAction=projectPromptAlternative=null; projectPromptChoice=0;
+            linkedDeletePrompt = null;
         }
         private void DrawProjectPrompt(UiTheme theme)
         {
@@ -347,19 +386,43 @@ namespace ClothingFitPreview
                     var tint=GUI.color;GUI.color=new Color(0,0,0,.55f);
                     GUI.DrawTexture(new Rect(0,0,Screen.width,Screen.height),Texture2D.whiteTexture);GUI.color=tint;
                     float width=Mathf.Min(520,Screen.width-24);
+                    const float checkboxHeight = 22;
+                    float checkboxSpace = linkedDeletePrompt == null ? 0 : checkboxHeight + 6;
                     float height=theme.Skin.label.CalcHeight(new GUIContent(projectPromptBody),width-32)+
-                        (projectPromptAlternative==null?145:185)-(projectPromptRequired?40:0);
+                        (projectPromptAlternative==null?145:185)-(projectPromptRequired?40:0)+checkboxSpace;
+                    height=Mathf.Min(height,Screen.height-16);
                     Rect card=new Rect((Screen.width-width)/2,(Screen.height-height)/2,width,height);
                     GUI.Box(card,GUIContent.none,theme.ProjectCard);
                     var title=new Rect(card.x+14,card.y+10,width-28,30);
                     GUI.Label(title,projectPromptTitle,theme.ProjectTitle);
                     int buttons=(projectPromptAlternative==null?2:3)-(projectPromptRequired?1:0);
-                    GUI.Label(new Rect(title.x,title.yMax+3,title.width,height-45-40*buttons),projectPromptBody,theme.Skin.label);
+                    float bodyHeight = height - 45 - 40 * buttons;
+                    if (linkedDeletePrompt != null) bodyHeight -= checkboxSpace + 6;
+                    var body=new Rect(title.x,title.yMax+3,title.width,Mathf.Max(0,bodyHeight));
+                    float contentHeight=theme.Skin.label.CalcHeight(new GUIContent(projectPromptBody),body.width);
+                    if (contentHeight<=body.height) GUI.Label(body,projectPromptBody,theme.Skin.label);
+                    else
+                    {
+                        float w=body.width-22;
+                        var content=new Rect(0,0,w,theme.Skin.label.CalcHeight(new GUIContent(projectPromptBody),w));
+                        projectPromptScroll=GUI.BeginScrollView(body,projectPromptScroll,content);
+                        GUI.Label(content,projectPromptBody,theme.Skin.label);
+                        GUI.EndScrollView();
+                    }
                     var row=new Rect(title.x,card.yMax-4-40*buttons,title.width,34);
+                    if (linkedDeletePrompt != null)
+                    {
+                        var checkbox = new Rect(row.x, row.y - checkboxSpace, row.width, checkboxHeight);
+                        linkedDeletePrompt.DontShowAgain = GUI.Toggle(checkbox, linkedDeletePrompt.DontShowAgain, "Don't show again", theme.Skin.toggle);
+                    }
                     if(GUI.Button(row,projectPromptAccept,projectPromptDestructive?theme.DangerWrappedButton:theme.ProjectAction))projectPromptChoice=1;
                     row.y+=40;
                     if(projectPromptAlternative!=null)
-                    {if(GUI.Button(row,projectPromptOther,theme.DangerWrappedButton))projectPromptChoice=2;row.y+=40;}
+                    {
+                        GUI.enabled=projectPromptAlternativeEnabled;
+                        if(GUI.Button(row,projectPromptOther,theme.DangerWrappedButton))projectPromptChoice=2;
+                        GUI.enabled=true; row.y+=40;
+                    }
                     if(!projectPromptRequired && GUI.Button(row,"Cancel",theme.WrappedButton))projectPromptChoice=3;
                     var e=Event.current;
                     if(!projectPromptRequired && CancelKey.Pressed(e))projectPromptChoice=3; // By Claude (0.43.68): Backspace, not Escape

@@ -11,6 +11,13 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool brushSelectionEraseMode, brushSelecting, brushSelectionErasing;
+        private bool brushSelectionDragMode;
+        private bool SelectingBrushBox { get { return tool == 2 && selectionMethod == 0 && brushSelectionDragMode; } }
+        private static readonly GUIContent[] BrushSelectionModes = {
+            new GUIContent("Paint selection", "Drag the brush to add pixels. Hold Shift when you start to erase instead."),
+            new GUIContent("Erase selection", "Drag the brush to remove pixels. Hold Shift when you start to add instead."),
+            new GUIContent("Drag selection", "Drag a box to select visible pixels on the model or pixels in the 2D texture. Ctrl adds to the selection. Shift removes from it.")
+        };
         private TexturePaintDocument brushSelectionDocument;
         private Vector2 brushSelectionLast;
         private struct SelectionDab { internal TexturePaintSurface.Hit Hit; internal float Radius; internal Vector3 View, Right, Up; internal bool Mirrored; } // By Claude (0.48.0): Right/Up for the GPU dab
@@ -198,7 +205,18 @@ namespace ClothingFitPreview
         private bool restrict { get { return surface != null && surface.SelectedFaces.Count > 0; } }
         private void SyncFaceRestriction() { if (surface != null) surface.Restrict = restrict; }
 
-        private bool AnySelectionLimitsPainting { get { return restrict || (document != null && document.HasColorRestriction); } }
+        private bool AnySelectionLimitsPainting
+        {
+            get
+            {
+                if (restrict || (document != null && document.HasColorRestriction)) return true;
+                // By Claude (0.50.113): across meshes, a selection on any checked mesh lights Select area too.
+                if (PaintAcrossCheckedMeshes)
+                    foreach (var item in multiTargets)
+                        if ((item.Document != null && item.Document.HasColorRestriction) || (item.Surface != null && item.Surface.SelectedFaces.Count > 0)) return true;
+                return false;
+            }
+        }
         private GUIContent SelectAreaToolContent()
         {
             bool limited = AnySelectionLimitsPainting;
@@ -206,21 +224,29 @@ namespace ClothingFitPreview
                 (limited ? " ✓ means a selection is limiting painting right now." : " Nothing is selected now, so painting can reach the whole texture."));
         }
 
+        private void DrawBrushSelectionModes(UiTheme theme, bool multi)
+        {
+            int next = GUILayout.Toolbar(brushSelectionDragMode ? 2 : brushSelectionEraseMode ? 1 : 0, BrushSelectionModes);
+            if (!brushSelecting && !gesture && !canvasStroke && !Busy)
+            {
+                brushSelectionEraseMode = next == 1;
+                brushSelectionDragMode = next == 2;
+            }
+            string hint = brushSelectionDragMode
+                ? (multi ? "Drag a box over visible parts of the checked meshes, or over the texture shown in 2D." : "Drag a box over the visible mesh, or over the texture in 2D.") + " A new box replaces the pixel selection. Ctrl adds. Shift removes."
+                : multi ? "The brush marks every checked mesh under it, each in its own texture. Hold Shift to switch between painting and erasing."
+                : "Paint an area with hard edges. Painting and Fill stay inside it. Hold Shift to switch between painting and erasing.";
+            GUILayout.Label(hint, theme.MeshDetail);
+        }
+
         private void DrawBrushSelectionControls(UiTheme theme)
         {
-            int next = GUILayout.Toolbar(brushSelectionEraseMode ? 1 : 0, new[] {
-                new GUIContent("Paint selection", "Drag over the mesh or the 2D view to add to the selected area. Hold Shift while you start dragging to erase instead."),
-                new GUIContent("Erase selection", "Drag to remove parts of the selected area. Hold Shift while you start dragging to paint instead.") });
-            if (!brushSelecting) brushSelectionEraseMode = next == 1;
-            GUILayout.Label("Paint an area with hard edges. Painting and Fill stay inside it. Hold Shift to switch between painting and erasing.", theme.MeshDetail);
+            DrawBrushSelectionModes(theme, false);
             bool any = document != null && document.ColorSelectionMask != null;
             GUILayout.Label((any ? BrushSelectionCountShown() : 0).ToString("N0") + " texture pixels selected", theme.MeshDetail); // By Claude (0.48.1): live count from the GPU
             if (any && document.SelectionByColor)
                 GUILayout.Label("This area is shared with Select by color, so erasing here also removes color-selected pixels.", theme.MeshDetail);
-            bool before = GUI.enabled;
-            GUI.enabled = before && any && !Busy && !gesture;
-            if (GUILayout.Button(new GUIContent("Select none", "Remove the whole selected area, including pixels chosen with Select by color. Your paint and selected faces are kept."), theme.DangerWrappedButton)) ClearColorSelection();
-            GUI.enabled = before;
+            DrawSelectionActionRow(theme, false); // By Claude (0.50.115): the same row in every selection method
             DrawSelectionDisplayOptions(theme);
             selectedEdgeColor = picker.Draw("texture-paint-selected-edges", "Selection outline color", selectedEdgeColor, theme, "Display color");
         }

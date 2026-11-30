@@ -8,6 +8,15 @@ namespace ClothingFitPreview
         internal Texture2D IconSave, IconExport, IconMaterialSend;
         private Texture2D iconNormals;
         // By Claude (0.46.0): the Normals tool tile: a curved surface with arrows pointing out.
+        // By Claude (0.50.77): Clone tool, a rubber stamp over its print.
+        private Texture2D iconClone;
+        internal Texture2D CloneIcon()
+        {
+            if (iconClone == null)
+                iconClone = Icon(new[] { 10, 3, 14, 3, 15, 6, 13, 9, 11, 9, 9, 6, 10, 3, -1, -1, 11, 9, 11, 13, -1, -1, 13, 9, 13, 13, -1, -1,
+                    5, 13, 19, 13, 19, 17, 5, 17, 5, 13, -1, -1, 4, 21, 8, 21, -1, -1, 10, 21, 14, 21, -1, -1, 16, 21, 20, 21 }, Rgb(196, 222, 110));
+            return iconClone;
+        }
         internal Texture2D NormalsIcon()
         {
             if (iconNormals == null)

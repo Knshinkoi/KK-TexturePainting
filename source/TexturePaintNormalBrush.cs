@@ -18,9 +18,12 @@ namespace ClothingFitPreview
         private sealed class NormalBrushImport
         {
             internal string Path, Name;
-            internal byte[] Rgba;
+            internal byte[] Rgba, Sample;
+            internal int SampleWidth, SampleHeight;
             internal int Width, Height;
             internal NormalImageInfo Info;
+            internal TexturePaintDocument LayerTarget;
+            internal Color32[] LayerPixels;
             internal bool FlipGreen, AllOver;
             internal Texture2D Lit, Relief;
             internal bool PreviewFlip, PreviewAllOver;
@@ -41,29 +44,44 @@ namespace ClothingFitPreview
         {
             string path = TexturePaintFileDialog.Choose(false, PluginOutputPaths.PaintingBrushes, "", "PNG images\0*.png\0\0", "png");
             if (string.IsNullOrEmpty(path)) return;
-            var file = new FileInfo(path);
-            if (file.Length > 64L * 1024 * 1024) throw new InvalidOperationException("Choose a PNG smaller than 64 MB.");
-            byte[] png = File.ReadAllBytes(path);
-            int width, height; byte[] rgba;
-            var loaded = new Texture2D(2, 2, TextureFormat.RGBA32, false, true); // raw data: no color conversion
+            BeginNormalImageImport(path, null);
+        }
+
+        private void BeginNormalImageImport(string path, TexturePaintDocument layerTarget)
+        {
+            bool forLayer = layerTarget != null;
+            int width, height;
+            byte[] png;
+            if (forLayer) png = ReadPlacementImage(path, true, out width, out height);
+            else
+            {
+                if (new FileInfo(path).Length > 64L * 1024 * 1024) throw new InvalidOperationException("Choose a PNG smaller than 64 MB.");
+                png = File.ReadAllBytes(path);
+                using (var stream = new MemoryStream(png, false)) PlacementImageHeader.ReadDimensions(stream, out width, out height);
+            }
+            byte[] rgba;
+            var loaded = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
             try
             {
                 loaded.hideFlags = HideFlags.HideAndDontSave;
-                if (!loaded.LoadImage(png)) throw new InvalidOperationException("This image could not be read. Choose a PNG image.");
-                width = loaded.width; height = loaded.height;
+                if (!loaded.LoadImage(png) || loaded.width != width || loaded.height != height)
+                    throw new InvalidOperationException("This normal image could not be read.");
                 Color32[] raw = loaded.GetPixels32();
-                rgba = new byte[raw.Length * 4];
+                rgba = new byte[checked(raw.Length * 4)];
                 for (int i = 0; i < raw.Length; i++) { rgba[i * 4] = raw[i].r; rgba[i * 4 + 1] = raw[i].g; rgba[i * 4 + 2] = raw[i].b; rgba[i * 4 + 3] = raw[i].a; }
             }
             finally { UnityEngine.Object.Destroy(loaded); }
-            rgba = NormalImageImport.Shrink(rgba, ref width, ref height, NormalBrushMaximumSize);
-            var info = NormalImageImport.Detect(rgba, width, height);
+            int detectW = width, detectH = height;
+            byte[] sample = NormalImageImport.Shrink(rgba, ref detectW, ref detectH, NormalBrushMaximumSize);
+            var info = NormalImageImport.Detect(sample, detectW, detectH);
             if (info.Format == NormalImageFormat.Unknown) throw new InvalidOperationException(info.Description);
+            if (!forLayer) { rgba = sample; width = detectW; height = detectH; }
             CancelNormalBrushImport();
-            var import = new NormalBrushImport { Path = path, Name = System.IO.Path.GetFileNameWithoutExtension(path), Rgba = rgba, Width = width, Height = height, Info = info, FlipGreen = info.FlipGreen };
+            var import = new NormalBrushImport { Path = path, Name = System.IO.Path.GetFileNameWithoutExtension(path), Rgba = rgba, Width = width, Height = height, Info = info, FlipGreen = info.FlipGreen, LayerTarget = layerTarget };
             // Design or all-over texture, judged on a small copy.
-            int sw = width, sh = height;
-            byte[] small = NormalImageImport.Shrink((byte[])rgba.Clone(), ref sw, ref sh, 256);
+            int sw = detectW, sh = detectH;
+            byte[] small = NormalImageImport.Shrink(sample, ref sw, ref sh, 256);
+            import.Sample = small; import.SampleWidth = sw; import.SampleHeight = sh;
             float[] gx, gy, cover;
             ImportSlopes(import, small, sw, sh, out gx, out gy, out cover);
             import.AllOver = NormalImageImport.IsAllOver(gx, gy, sw, sh);
@@ -126,8 +144,23 @@ namespace ClothingFitPreview
         {
             var import = normalBrushImport;
             if (import == null || (import.Lit && import.PreviewFlip == import.FlipGreen && import.PreviewAllOver == import.AllOver)) return;
-            int w = import.Width, h = import.Height;
-            byte[] small = NormalImageImport.Shrink((byte[])import.Rgba.Clone(), ref w, ref h, NormalBrushPreviewSize);
+            int w = import.SampleWidth, h = import.SampleHeight;
+            byte[] small = NormalImageImport.Shrink(import.Sample, ref w, ref h, NormalBrushPreviewSize);
+            if (import.LayerTarget != null)
+            {
+                var pixels = NormalLayerImage.Decode(small, w, h, import.Info, import.FlipGreen, import.AllOver, null);
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    float x = pixels[i].r / 127.5f - 1f, y = pixels[i].g / 127.5f - 1f;
+                    float z = (float)Math.Sqrt(Math.Max(.0001f, 1f - x * x - y * y));
+                    byte shade = NormalImageImport.Shade(-x / z, -y / z);
+                    pixels[i] = new Color32(shade, shade, shade, pixels[i].a);
+                }
+                if (import.Lit) UnityEngine.Object.Destroy(import.Lit);
+                import.Lit = PreviewTexture(w, h, pixels);
+                import.PreviewFlip = import.FlipGreen; import.PreviewAllOver = import.AllOver;
+                return;
+            }
             float scale = (float)import.Width / w;
             float[] cover;
             float[] relief = ImportRelief(import, small, w, h, scale, null, out cover).Height;
@@ -168,6 +201,12 @@ namespace ClothingFitPreview
                 try
                 {
                     float[] cover;
+                    if (import.LayerTarget != null)
+                    {
+                        import.LayerPixels = NormalLayerImage.Decode(import.Rgba, import.Width, import.Height, import.Info,
+                            import.FlipGreen, import.AllOver, delegate { return import.Cancel; });
+                        return;
+                    }
                     var result = ImportRelief(import, import.Rgba, import.Width, import.Height, 1f, delegate { return import.Cancel; }, out cover);
                     import.Recessed = result.Recessed; import.Dropped = result.Dropped; import.Signed = result.Signed; import.Peak = result.Peak;
                     import.Result = NormalImageImport.HeightBrush(result.Height, cover, import.Width * import.Height);
@@ -189,6 +228,12 @@ namespace ClothingFitPreview
             try
             {
                 if (import.Error != null) throw new InvalidOperationException("The normal map could not be converted: " + import.Error.Message);
+                if (import.LayerTarget != null)
+                {
+                    if (import.LayerPixels != null && document == import.LayerTarget && CanImportImage && IsNormalTarget)
+                        BeginNormalLayerPlacement(import);
+                    return;
+                }
                 if (import.Result == null) return;
                 string path = WriteBrushImage(import.Width, import.Height, import.Result, true, import.Name + " (relief)", ReliefBrushSuffix(import.Signed, import.Peak));
                 RefreshBrushFiles();
@@ -218,15 +263,15 @@ namespace ClothingFitPreview
             GUI.enabled = before;
         }
 
-        private void DrawNormalBrushImport(UiTheme theme)
+        private void DrawNormalBrushImport(UiTheme theme, bool forLayer = false)
         {
             var import = normalBrushImport;
-            if (import == null) return;
-            FinishNormalBrushConversion();
+            if (import == null || (import.LayerTarget != null) != forLayer) return;
+            if (!forLayer) FinishNormalBrushConversion();
             import = normalBrushImport;
             if (import == null) return;
             GUILayout.BeginVertical(theme.OptionPanel);
-            GUILayout.Label(new GUIContent("Normal map as brush · " + import.Name + "  (" + import.Width + " × " + import.Height + ")", import.Path), theme.Heading);
+            GUILayout.Label(new GUIContent((forLayer ? "Normal map as layer · " : "Normal map as brush · ") + import.Name + "  (" + import.Width + " × " + import.Height + ")", import.Path), theme.Heading);
             GUILayout.Label(import.Info.Description, theme.MeshDetail);
             bool converting = import.Worker != null;
             bool before = GUI.enabled; GUI.enabled = before && !converting;
@@ -242,23 +287,23 @@ namespace ClothingFitPreview
             }
             // By Claude (0.43.69)
             int kind = GUILayout.Toolbar(import.AllOver ? 1 : 0, new[] {
-                new GUIContent("Single design", "One shape on a flat background (a teardrop, a stitch, a logo). It is raised (or pushed in) from the surface."),
-                new GUIContent("All-over texture", "A texture with detail everywhere (fabric, knit, leather). Its detail goes up and down around the surface, and it repeats without seams in Relief pattern fill.") });
+                new GUIContent("Single design", forLayer ? "Place one design. Flat normal pixels let the underlying map show through." : "One shape on a flat background (a teardrop, a stitch, a logo). It is raised (or pushed in) from the surface."),
+                new GUIContent("All-over texture", forLayer ? "Use the whole map, including flat areas. Height images join across opposite edges. Tiling can be changed while placing." : "A texture with detail everywhere (fabric, knit, leather). Its detail goes up and down around the surface, and it repeats without seams in Relief pattern fill.") });
             import.AllOver = kind == 1;
             GUI.enabled = before;
             UpdateNormalBrushPreview();
             GUILayout.BeginHorizontal();
             DrawNormalBrushPreview(theme, import.Lit, "Lit from the top left");
-            DrawNormalBrushPreview(theme, import.Relief, import.AllOver ? "Brush (gray is level)" : "Brush (white is high)");
+            if (!forLayer) DrawNormalBrushPreview(theme, import.Relief, import.AllOver ? "Brush (gray is level)" : "Brush (white is high)");
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.BeginHorizontal();
             bool ready = GUI.enabled && !converting && !Busy && !gesture;
             bool was = GUI.enabled; GUI.enabled = ready;
-            if (GUILayout.Button(new GUIContent(converting ? "Making the brush…" : "Make brush", "Convert the image into a relief brush, save it in the brush folder and equip it with Use image shading."), ready ? theme.PendingWrappedButton : theme.WrappedButton))
+            if (GUILayout.Button(new GUIContent(forLayer ? (converting ? "Preparing image…" : "Continue to placement") : (converting ? "Making the brush…" : "Make brush"), forLayer ? "Position, resize or rotate the image in the 2D view, then place it on a new normal layer." : "Convert the image into a relief brush, save it in the brush folder and equip it with Use image shading."), ready ? theme.PendingWrappedButton : theme.WrappedButton))
                 StartNormalBrushConversion();
             GUI.enabled = was;
-            if (GUILayout.Button(new GUIContent("Cancel", "Close without making a brush.")))
+            if (GUILayout.Button(new GUIContent("Cancel", forLayer ? "Close without adding a normal layer." : "Close without making a brush.")))
                 CancelNormalBrushImport();
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();

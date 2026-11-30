@@ -102,6 +102,14 @@ namespace ClothingFitPreview
                 using (new ColorWheelPicker.HostScope(brushEditorPickerHost)) DrawBrushEditorWindow(theme);
             }, "Edit brush", theme.SolidWindow);
         }
+        private static string EditorNavigationHint(int tab)
+        {
+            const string navigation = "Left Alt + wheel: zoom · Middle-drag: pan";
+            if (tab == 2) return "Left shift + scroll wheel: brush size · " + navigation;
+            if (tab == 0) return "Left shift + scroll wheel: warp size · " + navigation;
+            return navigation;
+        }
+
         private void DrawBrushEditorWindow(UiTheme theme)
         {
             // By Claude (0.43.73): Ctrl+Z / Ctrl+Y undo and redo brush edits (drawing, warp, clear,
@@ -259,8 +267,13 @@ namespace ClothingFitPreview
             }
             if (!editorPicker.IsOpen)
                 DrawWarpCursor(view);
-            GUI.Label(view, new GUIContent("", editorTab == 2 ? "Hold and drag to draw or erase. Left Alt + wheel zooms; middle-drag pans. Switch to Warp to deform this artwork." : editorTab == 0 ? "Hold and move the left mouse button to warp inside the circle. Hold Left Alt and scroll to zoom; middle-drag to pan. Plain wheel scrolling moves through the options." : "Text preview. Use Text curve to bend the lettering. Hold Left Alt and scroll to zoom; middle-drag to pan. Plain wheel scrolling moves through the options."), GUIStyle.none);
-            GUILayout.Label(new GUIContent("Left Alt + wheel: zoom · Middle-drag: pan", "Hold Left Alt while scrolling over the preview to zoom. Without Left Alt, scroll through the options. A closed hand appears while panning. In Draw, the pointer shows a paintbrush or eraser; in Warp, outward or inward arrows identify Grow and Shrink. Transparent padding is added automatically as artwork approaches the edge."), theme.MeshDetail);
+            string navigation = EditorNavigationHint(editorTab);
+            string gesture = editorTab == 2 ? (editorErase ? "Drag to erase." : "Drag to draw.") :
+                editorTab == 0 ? "Drag inside the circle to warp the artwork." : "Use Text curve to bend the lettering.";
+            string help = gesture + " " + navigation + ". Scroll without modifiers to move through the options.";
+            if (editorTab != 1) help += " The canvas adds transparent padding as artwork approaches the edge.";
+            GUI.Label(view, new GUIContent("", help), GUIStyle.none);
+            GUILayout.Label(new GUIContent(navigation, help), theme.MeshDetail);
             if (brushEditor.Limit)
                 GUILayout.Label("Canvas limit reached (2048 pixels). You can keep editing inside the canvas; artwork beyond its edge is clipped.", theme.MeshDetail);
             GUILayout.EndScrollView();
@@ -279,7 +292,7 @@ namespace ClothingFitPreview
             if (GUILayout.Button(new GUIContent("Cancel", "Discard this editor's changes and keep the previously equipped brush."), theme.DangerWrappedButton))
                 CloseBrushEditor();
             GUILayout.EndHorizontal();
-            UiExplanations.DrawPopup(new Rect(0, 0, brushEditorWindow.width, brushEditorWindow.height), theme);
+            UiExplanations.DrawPopup(new Rect(0, 0, brushEditorWindow.width, brushEditorWindow.height), theme, 1);
             GUI.DragWindow(new Rect(0, 0, brushEditorWindow.width, 22));
         }
         private void FinishBrushEditor(bool save)

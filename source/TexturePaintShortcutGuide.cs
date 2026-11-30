@@ -9,6 +9,15 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private GUIStyle shortcutKeyStyle, shortcutTextStyle, shortcutGroupStyle, shortcutNoteStyle;
+        private bool allShortcuts;
+        private static readonly string[] ShortcutViews = { "Current tool", "All shortcuts" };
+        private const string MainPaintShortcutHint = "Switch between Paint color and Paint transparency on the Main texture. Each further quick tap switches back. Uses the Paint tool.";
+
+        private void DrawShortcutFoldout(UiTheme theme)
+        {
+            if (GUILayout.Button(new GUIContent((showHelp ? "▼  " : "▶  ") + "Shortcut guide", "Show shortcuts for the current tool, or browse the full guide."))) showHelp = !showHelp;
+            if (showHelp) DrawShortcutGuide(theme);
+        }
 
         private void EnsureShortcutStyles(UiTheme theme)
         {
@@ -31,26 +40,151 @@ namespace ClothingFitPreview
         private void ShortcutRow(string keys, string action)
         {
             UnityEngine.GUILayout.BeginHorizontal();
-            UnityEngine.GUILayout.Label(keys, shortcutKeyStyle, UnityEngine.GUILayout.Width(250));
+            UnityEngine.GUILayout.Label(keys, shortcutKeyStyle, UnityEngine.GUILayout.Width(Mathf.Clamp(workChooserWidth * .31f, 95f, 250f)));
             UnityEngine.GUILayout.Label(action, shortcutTextStyle);
             UnityEngine.GUILayout.EndHorizontal();
+        }
+
+        private void DrawCurrentShortcuts()
+        {
+            if (UvEditing)
+            {
+                ShortcutGroup(uvPickIsland ? "UV editor · Islands" : "UV editor · Vertices", null);
+                if (uvPickIsland) ShortcutRow("Click a vertex", "Select its entire UV island");
+                else
+                {
+                    ShortcutRow("Click a vertex or drag from empty space", "Select vertices");
+                    ShortcutRow("Ctrl + click / Ctrl + box", "Toggle a vertex / add vertices");
+                    ShortcutRow("Shift + click or box", "Remove vertices from the selection");
+                }
+                ShortcutRow("Backspace", "Cancel the current UV drag");
+                ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo UV edits");
+            }
+            else if (Placing) DrawPlacementShortcuts();
+            else if (BrushEditorOpen)
+            {
+                ShortcutGroup("Brush editor", null);
+                ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo brush edits");
+                if (editorTab != 1) ShortcutRow("Left Shift + scroll wheel", editorTab == 2 ? "Brush size" : "Warp size");
+                return;
+            }
+            else if (!enabled)
+            {
+                ShortcutGroup(ToolTitle(tool), "Turn editing on to use the painting shortcuts.");
+            }
+            else
+            {
+                ShortcutGroup(ToolTitle(tool), null);
+                if (mode == 0 && (tool == 0 || tool == 1)) ShortcutRow("W twice within one second", MainPaintShortcutHint);
+                if (tool == CloneTool)
+                {
+                    bool model = HasModelCloneSource();
+                    bool canvas = clonePinInTexture && clonePinDocument == document && document != null;
+                    if (pickingCloneSource) ShortcutRow("Click", "Choose the source on the model or in the 2D view");
+                    else if (model || canvas)
+                        ShortcutRow("Drag to clone", model && canvas ? "Copy on the model or in the 2D view" : model ? "Copy on the model" : "Copy in the 2D view");
+                    string sourceHint = model || canvas ? "Choose a new source" : "Choose the spot to copy from on the model or in the 2D view";
+                    if (cloneLayerOnly) sourceHint = "Pick a spot on the selected layer. You can then paint onto another layer.";
+                    ShortcutRow("Ctrl + click", sourceHint);
+                }
+                else if (tool == PathTool) DrawPathShortcuts();
+                else if (tool == 2)
+                {
+                    if (SelectingBrushBox)
+                    {
+                        ShortcutRow("Drag a box", "Replace the pixel selection");
+                        ShortcutRow("Ctrl / Shift + drag", "Add pixels to / remove pixels from the selection");
+                    }
+                    else if (selectionMethod == 0) ShortcutRow("Shift + start dragging", "Switch between adding and erasing the brush selection");
+                    else if (selectionMethod == 2)
+                    {
+                        ShortcutRow("Click a color", "Select matching pixels, or remove them if already selected");
+                        ShortcutRow("Ctrl + click / Shift + click", "Add to / remove from the color selection");
+                    }
+                    else
+                    {
+                        ShortcutRow("Click or drag a box", SelectingUvIslands ? "Select UV islands" : "Select mesh faces");
+                        ShortcutRow("Ctrl / Shift while selecting", "Add to / remove from the selection");
+                    }
+                }
+                else if (tool == NormalsTool)
+                {
+                    ShortcutRow(normalsPickArmed && normalsMode == 0 && normalsSource == 1 ? "Click on the model" : "Drag on the model",
+                        normalsPickArmed && normalsMode == 0 && normalsSource == 1 ? "Pick a surface direction" : "Brush the mesh normals");
+                    if (normalsMode == 0 && normalsSource == 1 && normalsHasPicked)
+                        ShortcutRow("Drag the arrow tip", "Aim the picked direction");
+                    if (normalsMode == 0 && normalsSource == SpherizeSource)
+                        ShortcutRow("Drag the centre dot / a ring", "Move / rotate the sphere");
+                }
+                else if (tool == 3)
+                {
+                    ShortcutRow("Click in 3D", eyedropperScreenColorOnly
+                        ? "Pick the displayed color, including lighting"
+                        : "Pick the texture color on a painting target or the displayed color elsewhere");
+                    ShortcutRow("Click the 2D canvas", "Pick the texture color or channel value under the pointer");
+                }
+                else if (DragPainting)
+                {
+                    ShortcutRow("Left drag", "Draw a box and release to paint it with the current opacity and softness");
+                    ShortcutRow("Esc while dragging", "Cancel the box");
+                }
+                else ShortcutRow("Left drag", "Apply the current brush on the model or in the 2D view");
+
+                if (tool == NormalsTool)
+                    ShortcutRow("Wheel on model", "Change brush size");
+                else if (!DragPainting && (BrushAdjustTool || (tool == 2 && selectionMethod == 0 && !SelectingBrushBox)))
+                    ShortcutRow("Wheel on model / Shift + wheel in 2D", "Change brush size");
+                if (BrushAdjustTool)
+                {
+                    ShortcutRow("Right drag horizontally", tool == 4 ? "Smear strength" : tool == 5 ? "Blur strength" : "Stroke opacity");
+                    ShortcutRow("Right drag vertically", "Softness");
+                    if (!DragPainting && tool != 4 && tool != 5) ShortcutRow("Hold right button + wheel", "Flow");
+                }
+                string action = ContextualBrushSettingName;
+                if (action != null)
+                {
+                    ShortcutRow("Middle drag vertically on model", action);
+                    ShortcutRow("Left Shift + middle drag vertically in 2D", action);
+                }
+                if (QuickColorAvailable) ShortcutRow("Double middle-click", "Open the current color or mask picker at the pointer");
+                if (tool != PathTool) ShortcutRow("Ctrl + Z / Ctrl + Y", tool == NormalsTool ? "Undo / redo normal edits" : "Undo / redo edits");
+                ShortcutRow("F / V", "Select the layer above / below"); // By Claude (0.50.109)
+                ShortcutRow("Hold Left Alt", "Move the game camera");
+            }
+            ShortcutGroup("2D navigation", null);
+            ShortcutRow("Left Alt + wheel", "Zoom the texture view");
+            ShortcutRow("Middle drag", "Pan the texture view");
         }
 
         private void DrawShortcutGuide(UiTheme theme)
         {
             EnsureShortcutStyles(theme);
             GUILayout.BeginVertical(theme.OptionPanel);
-            bool many = PaintAcrossCheckedMeshes;
+            allShortcuts = GUILayout.Toolbar(allShortcuts ? 1 : 0, ShortcutViews) == 1;
+            if (!allShortcuts)
+            {
+                DrawCurrentShortcuts();
+                GUILayout.EndVertical();
+                return;
+            }
 
             ShortcutGroup("Tools", "Press with the pointer over the model, the 2D view or this window (not while typing in a text box).");
             ShortcutRow("Q", "Paint");
             ShortcutRow("W", "Eraser");
-            ShortcutRow("E", "Smear" + (many ? "  (one mesh only)" : ""));
+            ShortcutRow("W twice within one second", MainPaintShortcutHint);
+            ShortcutRow("E", "Smear");
             ShortcutRow("A", "Blur");
             ShortcutRow("S", "Select area"); // By Claude (0.43.89): every method works across meshes
             ShortcutRow("D", "Eyedropper");
             ShortcutRow("Z", "Path tool");
             ShortcutRow("X", "Normals (paint the direction surfaces face)"); // By Claude (0.46.0)
+            ShortcutRow("C", "Clone (paint with texture copied from another spot)"); // By Claude (0.50.77)
+            ShortcutRow("Ctrl + click", "With Clone: set the spot to copy from (model or 2D view)");
+
+            ShortcutGroup("Layers", "Press with the pointer over the model, the 2D view or this window (not while typing in a text box)."); // By Claude (0.50.109)
+            ShortcutRow("F", "Select the layer above (its name shows at the bottom of the screen)");
+            ShortcutRow("V", "Select the layer below");
+            ShortcutRow("F / V with Link layer creation and deletion on", "Multimesh: step through linked layers that have a match on another checked mesh");
 
             ShortcutGroup("Undo", null);
             ShortcutRow("Ctrl + Z", "Undo");
@@ -66,7 +200,7 @@ namespace ClothingFitPreview
             ShortcutRow("Hold right click + scroll the wheel", "Flow  (not used by Smear and Blur)");
             ShortcutRow("Hold middle click + move the mouse vertically", "Depends on the tool and texture:\n• Blur: Blur amount\n• Normal map, Paint: Relief strength\n• Main texture with transparency: Target opacity\n• Alpha mask: Mask visibility");
             ShortcutRow("In the 2D view", "Hold Left Shift as well for the middle-click shortcut.");
-            UnityEngine.GUILayout.Label("Right-click shortcuts work with Paint, Eraser, Smear and Blur.", shortcutNoteStyle);
+            UnityEngine.GUILayout.Label("Right-click shortcuts work with Paint, Eraser, Smear, Blur and Clone.", shortcutNoteStyle);
 
             ShortcutGroup("Camera and 2D view", null);
             ShortcutRow("Hold Left Alt", "Move the game camera (painting pauses while held)");
@@ -75,53 +209,24 @@ namespace ClothingFitPreview
             ShortcutRow("Middle click + drag", "2D view: pan");
 
             ShortcutGroup("Path tool (Z)", null);
-            ShortcutRow("Click the model", "Add a point");
-            ShortcutRow("Drag a point or diamond", "Move the point, or bend its line");
-            ShortcutRow("Click the first point", "Close the path");
-            ShortcutRow("Shift + click a point", "Delete the point");
-            ShortcutRow("Shift + click a diamond", "Straighten its line");
-            ShortcutRow("Backspace", "Remove the last point");
-            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo path changes (after Stroke path, Ctrl + Z undoes the stroke first)");
+            DrawPathShortcuts();
 
-            if (many)
-            {
-                // By Claude (0.43.88): Select area across the checked meshes.
-                ShortcutGroup("Select area (S)", null);
-                ShortcutRow("Shift + start dragging", "Brush selection: switch between painting and erasing the area");
-                ShortcutRow("Click or drag a box", "Faces or UV islands: replace the selection on the checked meshes");
-                ShortcutRow("Ctrl + click or drag a box", "Faces or UV islands: add to the selection");
-                ShortcutRow("Shift + click or drag a box", "Faces or UV islands: remove from the selection");
-                if (!IsNormalTarget)
-                {
-                    ShortcutRow("Click a color", "Select by color: replace the selection");
-                    ShortcutRow("Ctrl + click a color", "Select by color: add to the selection");
-                    ShortcutRow("Shift + click a color", "Select by color: remove from the selection");
-                }
-            }
-            if (!many)
-            {
-                ShortcutGroup("Select area (S)", null);
-                ShortcutRow("Shift + start dragging", "Brush selection: switch between painting and erasing the area");
-                ShortcutRow("Click or drag a box", "Faces or UV islands: replace the selection");
-                ShortcutRow("Ctrl + click or drag a box", "Faces or UV islands: add to the selection");
-                ShortcutRow("Shift + click or drag a box", "Faces or UV islands: remove from the selection");
-                ShortcutRow("Click a color", "Select by color: replace the selection");
-                ShortcutRow("Ctrl + click a color", "Select by color: add to the selection");
-                ShortcutRow("Shift + click a color", "Select by color: remove from the selection");
+            ShortcutGroup("Select area (S)", null);
+            ShortcutRow("Shift + start dragging", "Brush selection: switch between painting and erasing the area");
+            ShortcutRow("Click or drag a box", "Drag selection, Faces or UV islands: replace the selection");
+            ShortcutRow("Ctrl + click or drag a box", "Add pixels, faces or UV islands to the selection");
+            ShortcutRow("Shift + click or drag a box", "Remove pixels, faces or UV islands from the selection");
+            ShortcutRow("Click a color", "Select matching pixels, or remove them if already selected");
+            ShortcutRow("Ctrl + click a color", "Add to the color selection");
+            ShortcutRow("Shift + click a color", "Remove from the color selection");
 
-                ShortcutGroup("Placing an image", null);
-                ShortcutRow("Enter", "Place the image");
-                ShortcutRow("Backspace", "Cancel");
-                ShortcutRow("Shift + drag a corner", "Resize and keep proportions");
-                ShortcutRow("Shift + drag the round handle", "Rotate in 15° steps");
-                ShortcutRow("S", "Select area, to change the selection while placing");
+            DrawPlacementShortcuts();
 
-                ShortcutGroup("UV editor", null);
-                ShortcutRow("Ctrl + click a corner", "Add it to the selection, or remove it");
-                ShortcutRow("Shift + click a corner", "Remove it from the selection");
-                ShortcutRow("Backspace", "Cancel the current drag");
-                ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo UV changes");
-            }
+            ShortcutGroup("UV editor (one mesh)", null);
+            ShortcutRow("Ctrl + click a corner", "Toggle that vertex in the selection");
+            ShortcutRow("Shift + click a corner", "Remove it from the selection");
+            ShortcutRow("Backspace", "Cancel the current drag");
+            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo UV changes");
 
             ShortcutGroup("Brush editor", null);
             ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo brush edits (drawing, warp, clear, text or image)");
@@ -131,6 +236,27 @@ namespace ClothingFitPreview
             ShortcutRow("Backspace", "Close an open color picker");
             UnityEngine.GUILayout.Label("While this window is open, other plugins' shortcuts on these keys are paused (setting: HoldBackOtherPluginShortcuts).", shortcutNoteStyle);
             GUILayout.EndVertical();
+        }
+
+        private void DrawPathShortcuts()
+        {
+            ShortcutRow("Click the model", "Add a point");
+            ShortcutRow("Drag a point or diamond", "Move the point, or bend its line");
+            ShortcutRow("Click the first point", "Close the path");
+            ShortcutRow("Shift + click a point", "Delete the point");
+            ShortcutRow("Shift + click a diamond", "Straighten its line");
+            ShortcutRow("Backspace", "Remove the last point");
+            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo path changes (after Stroke path, Ctrl + Z undoes the stroke first)");
+        }
+
+        private void DrawPlacementShortcuts()
+        {
+            ShortcutGroup("Placing an image", null);
+            ShortcutRow("Enter", "Apply the placement");
+            ShortcutRow("Backspace", "Cancel");
+            ShortcutRow("Shift + drag a corner", "Resize and keep proportions");
+            ShortcutRow("Shift + drag the round handle", "Rotate in 15° steps");
+            ShortcutRow("S", "Select area, to change the selection while placing");
         }
     }
 }

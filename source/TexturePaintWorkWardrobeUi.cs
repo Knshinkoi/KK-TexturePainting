@@ -48,8 +48,9 @@ namespace ClothingFitPreview
             if(targetsExpanded)
             {
                 var garments=WorkGarments();
-                RefreshCharacterPartItems();
-                var viewed=DrawGarmentStrip(garments,theme);
+                WorkGarment viewed;
+                if (studioItem != null) { browserCategory = BrowserCategory.Clothing; viewed = garments.Count > 0 ? garments[0] : null; }
+                else { RefreshCharacterPartItems(); viewed=DrawGarmentStrip(garments,theme); }
                 // UI fix: reserve a steady height so sections below don't jump between garments.
                 GUILayout.BeginVertical(GUILayout.MinHeight(GarmentDetailMinHeight));
                 if(browserCategory!=BrowserCategory.Clothing)DrawCharacterPartBrowser(theme);
@@ -175,12 +176,12 @@ namespace ClothingFitPreview
             string tip=category+" · "+name+"\n"+help;
             if(painted)tip+="\nThe pink brush means this item contains paint.";
             if(selectedMeshes>0)tip+="\nChecked meshes on this item: "+selectedMeshes+".";
-            bool clicked=GUI.Button(rect,new GUIContent(name,tip),style);
+            bool clicked=ScaledWindowControls.Button(rect,new GUIContent(name,tip),style);
             if(Event.current.type==EventType.Repaint)
             {
                 GUI.DrawTexture(new Rect(rect.center.x-12,rect.y+5,24,24),theme.WardrobeIcon(category));
                 if(painted)DrawWorkPaintBadge(rect);
-                if(selectedMeshes>0)GUI.Label(new Rect(rect.x+4,rect.y+4,37,16),"✓ "+selectedMeshes,theme.WorkCountBadge);
+                if(selectedMeshes>0)ScaledWindowControls.Label(new Rect(rect.x+4,rect.y+4,37,16),"✓ "+selectedMeshes,theme.WorkCountBadge);
             }
             return clicked;
         }
@@ -222,11 +223,16 @@ namespace ClothingFitPreview
             if(scroll)GUILayout.EndScrollView();
         }
 
+        private static int WorkTextureTint(string property)
+        {
+            int modeIndex=CleanupTextureMode(property);
+            return modeIndex<0?-1:PaintTargetTint(modeIndex);
+        }
+
         private static void DrawWorkTextureLabel(string property,string label,UiTheme theme,bool painted=false)
         {
-            int index=Array.IndexOf(Properties,property);
-            if(index<0 && String.Equals(property,"_AlphaMask",StringComparison.OrdinalIgnoreCase))index=1;
-            GUIStyle style=index<0 ? theme.Heading : theme.JewelButtons[PaintTargetTint(index)];
+            int tint=WorkTextureTint(property);
+            GUIStyle style=tint<0 ? theme.Heading : theme.JewelButtons[tint];
             GUILayout.Label(label,style,GUILayout.ExpandWidth(false));
             if(painted)
             {
@@ -238,7 +244,7 @@ namespace ClothingFitPreview
         private void DrawWorkTexture(WorkTexture row,UiTheme theme)
         {
             var doc=row.Document;
-            GUILayout.BeginVertical(theme.OptionPanel);
+            GUILayout.BeginVertical(theme.TextureEditCard(WorkTextureTint(row.Property),row.Current));
             GUILayout.BeginHorizontal();
             DrawWorkTextureLabel(row.Property,row.Label,theme,WorkDocumentHasPaint(doc));
             if(ChangedLayers(doc))GUILayout.Label("Unsaved",theme.ProjectAttention,GUILayout.ExpandWidth(false));

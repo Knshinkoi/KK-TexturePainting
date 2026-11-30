@@ -7,15 +7,15 @@ namespace ClothingFitPreview
     // active layer card). Built once per theme, on first use.
     internal sealed partial class UiTheme
     {
-        internal GUIStyle LayerRow, LayerRowActive, LayerRowBase, LayerIconButton;
-        internal GUIStyle LayerName, LayerNameActive, LayerNameMuted, LayerTagBaked, LayerTagImported, LayerTagBase, LayerMuted;
+        internal GUIStyle LayerRow, LayerRowAlternate, LayerRowActive, LayerRowBase, LayerIconButton, LayerRenameField;
+        internal GUIStyle LayerName, LayerNameActive, LayerNameMuted, LayerTagBaked, LayerTagLinked, LayerTagImported, LayerTagBase, LayerMuted;
         internal GUIStyle LayerPercent, LayerPercentActive, LayerCaption, LayerTool, LayerToolDanger;
         internal GUIStyle LayerGroupButton, LayerGroupButtonEffects, LayerActiveCard, LayerActiveTitle, LayerSliderLabel;
         internal readonly GUIStyle[] LayerGroupCards = new GUIStyle[4], LayerGroupTitles = new GUIStyle[4];
         internal readonly Texture2D[] LayerGroupIcons = new Texture2D[4];
         internal Texture2D LayerChecker;
-        internal Texture2D IconEye, IconEyeOff, IconLock, IconLockOpen, IconAdd, IconCopy, IconUp, IconDown, IconRename, IconDelete;
-        internal Texture2D IconOriginal, IconImport, IconTransform, IconTint, IconBake, IconCombine, IconSend, IconReset, IconBase;
+        internal Texture2D IconEye, IconEyeOff, IconLock, IconLockOpen, IconAdd, IconCopy, IconUp, IconDown, IconRename, IconDelete, IconShapeLock, IconShapeOpen;
+        internal Texture2D IconOriginal, IconImport, IconTransform, IconPathRepeat, IconTint, IconBake, IconCombine, IconSend, IconReset, IconBase;
         internal static readonly Color[] LayerGroupAccents = { Rgb(79, 134, 217), Rgb(63, 179, 154), Rgb(242, 154, 196), Rgb(217, 160, 63) };
 
         internal void PrepareLayerStyles()
@@ -25,7 +25,17 @@ namespace ClothingFitPreview
             Color light = Rgb(207, 214, 226), pink = Rgb(246, 143, 189);
             int small = Mathf.Max(10, (Skin.label.fontSize > 0 ? Skin.label.fontSize : 13) - 2);
 
-            LayerRow = Panel(Bordered(Rgb(17, 27, 41), line, 1), new RectOffset(6, 6, 2, 2), new RectOffset(0, 0, 1, 2));
+            LayerRow = Panel(Bordered(Rgb(37, 39, 57), Rgb(66, 65, 87), 1), new RectOffset(6, 6, 2, 2), new RectOffset(0, 0, 1, 2));
+            LayerRowAlternate = new GUIStyle(LayerRow);
+            var alternate = Bordered(Rgb(44, 45, 65), Rgb(69, 68, 91), 1);
+            var hoverRow = Bordered(Rgb(54, 54, 76), Rgb(103, 98, 132), 1);
+            States(LayerRowAlternate, alternate, hoverRow, hoverRow, text);
+            LayerRow.hover.background = hoverRow;
+            LayerRenameField = new GUIStyle(Skin.textField);
+            var renameFill = Bordered(Rgb(57, 40, 67), Rgb(195, 162, 222), 1);
+            foreach (var state in States(LayerRenameField))
+            { state.background = renameFill; state.textColor = Color.white; }
+            LayerRenameField.border = new RectOffset(1, 1, 1, 1);
             LayerRowActive = Panel(Bordered(Rgb(74, 44, 16), orange, 1), new RectOffset(6, 6, 2, 2), new RectOffset(0, 0, 1, 2));
             LayerRowBase = Panel(Flat(Rgb(13, 21, 32)), new RectOffset(6, 6, 2, 2), new RectOffset(0, 0, 1, 2));
 
@@ -36,7 +46,7 @@ namespace ClothingFitPreview
             LayerIconButton.fixedWidth = 24; LayerIconButton.fixedHeight = 24;
 
             LayerName = new GUIStyle(Skin.button);
-            States(LayerName, null, Flat(Rgb(28, 41, 60)), Flat(Rgb(34, 49, 70)), text);
+            States(LayerName, null, Flat(Rgb(56, 53, 77)), Flat(Rgb(66, 62, 84)), Rgb(232, 228, 243));
             LayerName.alignment = TextAnchor.MiddleLeft; LayerName.padding = new RectOffset(6, 6, 5, 5); LayerName.margin = new RectOffset(2, 2, 2, 2);
             LayerName.wordWrap = false; LayerName.clipping = TextClipping.Clip;
             LayerNameActive = new GUIStyle(LayerName); LayerNameActive.fontStyle = FontStyle.Bold;
@@ -45,6 +55,7 @@ namespace ClothingFitPreview
             LayerNameMuted = new GUIStyle(LayerName); foreach (var s in States(LayerNameMuted)) s.textColor = Rgb(125, 136, 154);
 
             LayerTagBaked = Tag(Rgb(42, 31, 51), Rgb(110, 70, 112), Rgb(231, 166, 208), small);
+            LayerTagLinked = Tag(Rgb(36, 44, 29), Rgb(107, 133, 68), Rgb(207, 231, 157), small);
             LayerTagImported = Tag(Rgb(20, 35, 60), Rgb(52, 84, 130), Rgb(150, 188, 240), small);
             LayerTagBase = Tag(Rgb(24, 32, 44), Rgb(58, 70, 88), Rgb(160, 170, 186), small);
             LayerMuted = new GUIStyle(Skin.label); LayerMuted.fontSize = small; LayerMuted.normal.textColor = Rgb(100, 112, 130);
@@ -99,6 +110,10 @@ namespace ClothingFitPreview
             IconLockOpen = Icon(Join(body, new[] { 8,11, 8,7, 10,4, 14,4, 16,6 }), Rgb(110, 120, 138));
             IconAdd = Icon(new[] { 12,5, 12,19, -1,-1, 5,12, 19,12 }, light);
             // By Claude (0.50.67): Copy layer, two overlapping sheets.
+            // By Claude (0.50.77): Lock transparency, a small transparency checker (orange when on, like Lock).
+            int[] checker = { 4,4, 20,4, 20,20, 4,20, 4,4, -1,-1, 12,4, 12,20, -1,-1, 4,12, 20,12, -1,-1, 4,8, 8,4, -1,-1, 12,16, 16,12, -1,-1, 8,12, 12,8, -1,-1, 16,20, 20,16 };
+            IconShapeLock = Icon(checker, orange);
+            IconShapeOpen = Icon(new[] { 4,4, 20,4, 20,20, 4,20, 4,4, -1,-1, 12,4, 12,20, -1,-1, 4,12, 20,12 }, Rgb(110, 120, 138));
             IconCopy = Icon(new[] { 8,8, 20,8, 20,20, 8,20, 8,8, -1,-1, 16,8, 16,4, 4,4, 4,16, 8,16 }, light);
             IconUp = Icon(new[] { 12,20, 12,5, -1,-1, 6,11, 12,5, 18,11 }, light);
             IconDown = Icon(new[] { 12,4, 12,19, -1,-1, 6,13, 12,19, 18,13 }, light);
@@ -107,12 +122,14 @@ namespace ClothingFitPreview
             IconOriginal = Icon(new[] { 3,5, 21,5, 21,19, 3,19, 3,5, -1,-1, 3,16, 9,10, 14,15, 16,13, 21,18, -1,-1, 15,8, 17,8 }, light);
             IconImport = Icon(new[] { 12,3, 12,15, -1,-1, 7,10, 12,15, 17,10, -1,-1, 4,15, 4,20, 20,20, 20,15 }, light);
             IconTransform = Icon(new[] { 12,3, 12,21, -1,-1, 3,12, 21,12, -1,-1, 9,6, 12,3, 15,6, -1,-1, 9,18, 12,21, 15,18, -1,-1, 6,9, 3,12, 6,15, -1,-1, 18,9, 21,12, 18,15 }, light);
+            IconPathRepeat = Icon(new[] { 2,16, 6,16, 6,20, 2,20, 2,16, -1,-1, 6,17, 10,14, 13,8, 17,6, -1,-1, 17,3, 21,3, 21,7, 17,7, 17,3 }, light);
             IconTint = Icon(new[] { 12,3, 18,11, 18,15, 15,19, 12,20, 9,19, 6,15, 6,11, 12,3 }, light);
             IconBake = Icon(new[] { 4,20, 15,9, -1,-1, 13,7, 17,11, -1,-1, 18,2, 18,7, -1,-1, 15.5f,4.5f, 20.5f,4.5f, -1,-1, 8,3, 8,7, -1,-1, 6,5, 10,5, -1,-1, 20,13, 20,17, -1,-1, 18,15, 22,15 }, Rgb(255, 214, 234));
             IconCombine = Icon(new[] { 12,3, 21,8, 12,13, 3,8, 12,3, -1,-1, 3,12, 12,17, 21,12, -1,-1, 3,16, 12,21, 21,16 }, light);
             IconSend = Icon(new[] { 3,11, 21,4, 14,21, 11,13, 3,11, -1,-1, 11,13, 21,4 }, light);
             IconReset = Icon(new[] { 18,8, 15,5, 12,4, 8,5, 5,8, 4,12, 5,16, 8,19, 12,20, 16,19, 19,16, 20,12, -1,-1, 18,3, 18,8, 13,8 }, Rgb(160, 170, 186));
             IconBase = Icon(new[] { 12,3, 20,6, 20,12, 17,18, 12,21, 7,18, 4,12, 4,6, 12,3, -1,-1, 9,12, 11,14, 15,9 }, Rgb(125, 136, 154));
+            PrepareMaskStyles(); // By Claude (0.50.109)
             for (int g = 0; g < 4; g++)
                 LayerGroupIcons[g] = Icon(g == 0 ? new[] { 4,4, 20,4, 20,20, 4,20, 4,4, -1,-1, 12,8, 12,16, -1,-1, 8,12, 16,12 }
                     : g == 1 ? new[] { 4,7, 20,7, -1,-1, 4,12, 20,12, -1,-1, 4,17, 20,17, -1,-1, 9,5, 9,9, -1,-1, 15,10, 15,14, -1,-1, 7,15, 7,19 }

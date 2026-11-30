@@ -11,6 +11,7 @@ namespace ClothingFitPreview
             internal Renderer Renderer;
             internal int Slot;
             internal Texture Source;
+            internal ClothingColorMaskBinding Mask;
             internal string Property = "_MainTex"; // By Claude (0.43.5): the texture slot painted on this mesh
             internal Material Original, Preview;
             internal Texture BoundPreview;
@@ -35,11 +36,11 @@ namespace ClothingFitPreview
         {
             get
             {
-                if (!MultiMeshPainting || multiTargets.Count < 2) return false;
-                var first = multiTargets[0].Renderer;
-                for (int i = 1; i < multiTargets.Count; i++)
-                    if (multiTargets[i].Renderer != first) return true;
-                return false;
+                // By Claude (0.50.119): two or more checked material slots paint together, also when they
+                // are slots of one mesh (user request: a checked slot that only took paint while shown in
+                // 2D looked broken). One checked slot keeps single-mesh painting. Each target is one
+                // renderer + slot, so the count alone decides.
+                return MultiMeshPainting && multiTargets.Count >= 2;
             }
         }
 
@@ -60,14 +61,10 @@ namespace ClothingFitPreview
                     multiHistory.IsOpen || (document != null && document.InStroke);
             }
         }
-        // By Claude (0.43.5): the brush on the model follows the texture type shown
-        // in 2D view. Main texture (color or transparency), Alpha, Line and Detail
-        // masks can be painted across meshes; other types stay 2D-only for now.
-        // By Claude (0.50.13): Normal map (6) and Detail normal map (7) too. Color mask (4)
-        // and Skin overlay (5) stay 2D-only. Hair gloss requires an assigned image.
+        // The checked slots follow the texture type displayed in 2D. Skin overlays own a separate canvas.
         private int multiMode;
         private string MultiProperty { get { return Properties[multiMode]; } }
-        private static bool MultiModeSupported(int m) { return (m >= 0 && m <= 3) || m == 6 || m == 7 || m == HairGlossMode; }
+        private static bool MultiModeSupported(int m) { return (m >= 0 && m <= ClothingMaskMode) || m == 6 || m == 7 || m == HairGlossMode; }
         private bool MultiPaintsMainColor { get { return multiMode == 0 && !mainTransparency; } }
         private TexturePaintDocument HistoryDocument { get { return MultiMeshPainting && Empty2DViewMessage!=null ? (multiTargets.Count>0?multiTargets[0].Document:null) : document; } }
         private bool CanMultiUndo { get { return multiHistory.CanUndo(HistoryDocument); } }
@@ -124,12 +121,14 @@ namespace ClothingFitPreview
 
         private string MultiTargetProblem(Renderer piece, int index)
         {
-            if (!character || !piece || !piece.transform.IsChildOf(character.transform)) return "Choose a mesh on the current character.";
+            if (!piece || !OwnsPaintTransform(piece.transform)) return "Choose a mesh on the active painting target.";
             if (!RendererVisibleWithoutEditingFocus(piece)) return "Show this mesh before adding it.";
             Material material=MultiOriginalMaterial(piece,index);
             if (material && !PaintSurfaceVisibility.DrawsPaintSurface(piece, material))
                 return "This surface only casts shadows. Choose a visible material to paint.";
             string property=MultiProperty;
+            if (multiMode == ClothingMaskMode)
+                return MultiMaskProblem(MultiMaskBinding(piece, index, material));
             if (!material || !material.HasProperty(property)) return "This material has no "+Modes[multiMode]+" slot.";
             Texture tex=AssignedPaintTexture(material,property);
             if (multiMode==HairGlossMode) return HairGlossSourceProblem(tex);
@@ -159,24 +158,25 @@ namespace ClothingFitPreview
 
         private static bool PristineMultiDocument(TexturePaintDocument d)
         {
-            if(d.Modified || d.CanUndo || d.CanRedo || d.InStroke || d.HasPendingOpacity || d.ColorSelectionMask!=null ||
+            if(d.LoadedFromFile || d.Modified || d.CanUndo || d.CanRedo || d.InStroke || d.HasPendingOpacity || d.ColorSelectionMask!=null ||
                 d.Companion!=null || d.Layers.Count!=1)return false;
             var layer=d.Active;
-            return layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 && !layer.HasAdjustments && !layer.Imported && layer.Tiles.Count==0;
+            return string.IsNullOrEmpty(layer.LinkGroupId) && layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 && layer.Hue==0 && !layer.LockTransparency && !layer.HasAdjustments && !layer.Imported && !layer.Baked && layer.Tiles.Count==0;
         }
 
         private void JoinPristineMultiEntry(string key,Texture tex,DocumentEntry empty,DocumentEntry shared)
         {
-            if(!PristineMultiDocument(empty.Document) || (multiMode==0 && empty.MainSource!=tex))
+            var oldDocument = empty.Document;
+            if(!PristineMultiDocument(oldDocument) || (multiMode==0 && empty.MainSource!=tex))
                 throw new InvalidOperationException("These meshes have separate edits for the same image. Save and close one set before painting them together.");
             if(!documents.ContainsKey(key))
                 throw new InvalidOperationException("This slot already belongs to a different shared working texture. Close that set of edits first.");
             documents.Remove(key);
             InvalidateWorkGarments();
             foreach(var record in namedTextures.Values)
-                if(record.Edit.Document==empty.Document)record.Edit.Document=shared.Document;
+                if(record.Edit.Document==oldDocument)record.Edit.Document=shared.Document;
             foreach(var alias in multiAliases.Values)if(alias.Entry==empty)alias.Entry=shared;
-            empty.Document.MemoryAllowance=null;
+            oldDocument.MemoryAllowance=null;
         }
 
         private void SetMultiPaint(bool on)
@@ -201,6 +201,7 @@ namespace ClothingFitPreview
             bool resume=enabled;
             StopEditing(); ReleaseGpuTargets();
             multiPaintEnabled=true;
+            linkMultiLayers=true; // By Claude (0.50.118): Link layer creation and deletion starts on (user request)
             emptyViewReason=target?null:"No mesh material selected.";
             try
             {
@@ -233,6 +234,7 @@ namespace ClothingFitPreview
             multiGpuStatus="";
             InvalidateMultiOccluders(true);
             multiTargets.Clear();
+            multiMaskLookups.Clear();
             multiPaintEnabled=false;emptyViewReason=null;viewEditsRevision=-1;
         }
 
@@ -271,11 +273,32 @@ namespace ClothingFitPreview
             if(issue!=null)throw new InvalidOperationException(issue);
             Material material=MultiOriginalMaterial(piece,index);
             string property=MultiProperty;
-            Texture tex=AssignedPaintTexture(material,property);
+            var mask = multiMode == ClothingMaskMode ? MultiMaskBinding(piece, index, material) : null;
+            Texture tex = mask != null ? mask.Mask : AssignedPaintTexture(material,property);
             var geometry=new TexturePaintSurface();
             CaptureFocusedPaintSurface(geometry, piece, index, material, property);
             if(geometry.MissingHairGlossUvs)throw new InvalidOperationException(MissingHairGlossUvsMessage);
-            SetMultiSurfaceMapping(geometry, material, property, tex);
+            SetMultiSurfaceMapping(geometry, material, property, tex, mask);
+            DocumentEntry entry = mask != null ? BindMultiMask(piece, index, material, mask, revealAccessory) :
+                BindMultiProperty(piece, index, material, property, tex, revealAccessory);
+            if (entry == null) return;
+            var member = new MultiPaintTarget { Renderer=piece, Slot=index, Document=entry.Document, Original=material, Source=tex, Property=property, Surface=geometry, Mask=mask };
+            if (IsPrimaryGroupPreview(member) && surface != null) member.Surface = surface;
+            BindPaintFaceSelection(entry.Document, piece, index, material, member.Surface);
+            multiTargets.Add(member);
+            if(revealAccessory)RevealNewlyCheckedAccessory(piece);
+            ApplyEditingGarmentVisibility();
+            if(multiTargets.Count==1 && (document==null || !target))
+            {
+                mainTransparency=false;
+                try { SelectMultiPreview(0); if(target && emptyViewReason==null)SyncWorkBrowserTo2D(target,slot); }
+                catch { ClearMultiBindings();throw; }
+            }
+            RefreshMultiPose();
+        }
+
+        private DocumentEntry BindMultiProperty(Renderer piece, int index, Material material, string property, Texture tex, bool revealAccessory)
+        {
             string key=MultiDocumentKey(piece,index,property);
             BindReturningProjectTarget(piece,index,material,property,key,tex);
             DocumentEntry entry=ExistingMultiEntry(key,tex);
@@ -295,7 +318,7 @@ namespace ClothingFitPreview
                 if(sibling!=null && (multiMode!=0 || sibling.MainSource==tex))entry=sibling;
             }
             // By Claude (0.43.34): continue a texture already saved for this mesh instead of starting a second one.
-            if(entry==null && ResolveProjectRival(piece,index,material,property,delegate{ApplyMultiTarget(piece,index,true,revealAccessory);}))return;
+            if(entry==null && ResolveProjectRival(piece,index,material,property,delegate{ApplyMultiTarget(piece,index,true,revealAccessory);}))return null;
             if(entry==null)entry=ExistingMultiEntry(key,tex);
             // By Claude (0.43.87): a texture with a selected area can be checked; painting stays inside it.
             if(entry==null)
@@ -323,19 +346,7 @@ namespace ClothingFitPreview
                 RegisterProjectTexture(entry,piece,index,material,property);
                 multiAliases[key]=new MultiPaintAlias{Source=tex,Entry=entry};
             }
-            var member = new MultiPaintTarget { Renderer=piece, Slot=index, Document=entry.Document, Original=material, Source=tex, Property=property, Surface=geometry };
-            if (IsPrimaryGroupPreview(member) && surface != null) member.Surface = surface;
-            BindPaintFaceSelection(entry.Document, piece, index, material, member.Surface);
-            multiTargets.Add(member);
-            if(revealAccessory)RevealNewlyCheckedAccessory(piece);
-            ApplyEditingGarmentVisibility();
-            if(multiTargets.Count==1 && (document==null || !target))
-            {
-                mainTransparency=false;
-                try { SelectMultiPreview(0); if(target && emptyViewReason==null)SyncWorkBrowserTo2D(target,slot); }
-                catch { ClearMultiBindings();throw; }
-            }
-            RefreshMultiPose();
+            return entry;
         }
 
         private void ClearMultiSelection()
@@ -366,7 +377,6 @@ namespace ClothingFitPreview
         {
             if(PaintAcrossCheckedMeshes)
             {
-                if(tool==4)tool=0; // Smear uses a single texture and stroke direction.
                 if(previewMaterial && !IsPrimaryGroupPreview(FindMultiTarget(target,slot)))RestorePreview();
             }
             ReleaseGpuTargets();
@@ -389,6 +399,7 @@ namespace ClothingFitPreview
 
         private void BeginMultiStroke(string actionName = null)
         {
+            groupedSmearDab = null;
             NotePaintForPathUndo(); // By Claude (0.43.65)
             ResetWrapStrokeMode();
             if(!PaintAcrossCheckedMeshes || !textureGeometryReady)throw new InvalidOperationException("Wait for the selected surfaces to be ready.");
@@ -400,22 +411,37 @@ namespace ClothingFitPreview
             AdoptCopiedMultiMaterials(); // By Claude (0.43.12)
             foreach(var item in multiTargets)
             {
-                item.VisibleAtStrokeStart=item.Visible;
                 if(!item.Visible)continue;
                 if(!MultiTargetCurrent(item))throw new InvalidOperationException("A selected material changed. Check the painting targets.");
-                if(item.Document.Active.Locked || !item.Document.Active.Visible)
+                if(item.Document.Active.Locked || !item.Document.Active.Visible || item.Document.Layers[item.Document.OwnerIndex(item.Document.ActiveLayer)].Locked)
                     throw new InvalidOperationException("Choose an unlocked, visible layer on each checked texture.");
+                // By Claude (0.50.109): one stroke paints either layers or masks, never a mix.
+                if(item.Document.ActiveIsMask!=document.ActiveIsMask)
+                    throw new InvalidOperationException(document.ActiveIsMask ? "Some checked textures are set to paint on their layer. Turn on Link layer creation and deletion, or choose Paint on: Mask on each checked texture."
+                        : "Some checked textures are set to paint on a mask. Choose Paint on: Layer on each of them first.");
                 touched.Add(item.Document);
             }
             gpuStroke=false;gpuCommitting=false;gpuDecided=false;gpuSubmitted=false;
             multiGpuBook=null;multiGpuStrokeTargets.Clear();
-            multiHistory.BeginNamedStroke(touched, HistoryDocument, actionName ?? BrushHistoryLabel);
+            BeginCheckedPaintHistory(touched, actionName ?? BrushHistoryLabel);
+        }
+
+        private void BeginCheckedPaintHistory(IEnumerable<TexturePaintDocument> touched, string actionName)
+        {
+            // Validation runs on every tick of a queued stroke or fill. Include
+            // checked slots with no selection, whose visibility is also checked.
+            foreach (var item in multiTargets) item.VisibleAtStrokeStart = item.Visible;
+            multiHistory.BeginNamedStroke(touched, HistoryDocument, actionName);
         }
 
         private bool MultiTargetCurrent(MultiPaintTarget item)
         {
-            if(!item.Renderer || !item.Original || !item.Renderer.transform.IsChildOf(character.transform))return false;
-            return MultiOriginalMaterial(item.Renderer,item.Slot)==item.Original && AssignedPaintTexture(item.Original,item.Property)==item.Source;
+            if(!item.Renderer || !item.Original || !OwnsPaintTransform(item.Renderer.transform))return false;
+            if (MultiOriginalMaterial(item.Renderer,item.Slot) != item.Original) return false;
+            if (item.Mask != null)
+                return item.Mask.Current(character, item.Renderer, item.Slot, item.Original) && item.Mask.Mask == item.Source &&
+                    CurrentCheckedMaskOwner(item);
+            return AssignedPaintTexture(item.Original,item.Property)==item.Source;
         }
 
         private void CaptureMultiSurfaces()
@@ -444,7 +470,7 @@ namespace ClothingFitPreview
                 item.Surface.Surface.Cutout=multiMode==1 || (multiMode==0 && mainTransparency) ? null :
                     ResolvePaintCutout(item.Renderer,item.Slot,ClothingUvController.MeshForRenderer(item.Renderer),item.Original,
                     item.Surface.UvChannel==0?item.Surface.UV:null);
-                SetMultiSurfaceMapping(item.Surface, item.Original, item.Property, item.Source);
+                SetMultiSurfaceMapping(item.Surface, item.Original, item.Property, item.Source, item.Mask);
                 BindPaintFaceSelection(item.Document, item.Renderer, item.Slot, item.Original, item.Surface);
             }
             SyncMultiRestrictions(); // By Claude (0.43.89): each mesh limited to its own selected faces
@@ -457,8 +483,15 @@ namespace ClothingFitPreview
             InvalidateMultiOccluders();
         }
 
-        private static void SetMultiSurfaceMapping(TexturePaintSurface geometry, Material material, string property, Texture image)
+        private static void SetMultiSurfaceMapping(TexturePaintSurface geometry, Material material, string property, Texture image,
+            ClothingColorMaskBinding binding)
         {
+            if (binding != null)
+            {
+                binding.MeshToMask(material, out geometry.Scale, out geometry.Offset, geometry.UV, geometry.Triangles);
+                geometry.Repeat = binding.Repeat;
+                return;
+            }
             geometry.Scale = material.GetTextureScale(property);
             geometry.Offset = material.GetTextureOffset(property);
             geometry.Repeat = !image || image.wrapMode == TextureWrapMode.Repeat;
@@ -479,7 +512,11 @@ namespace ClothingFitPreview
         {
             if(!MultiMeshPainting)return;
             foreach(var row in checklist)row.BindFailure=null;
-            rebindChecklist=true;
+            // By Claude (0.50.127): a texture type switch does not change which meshes are worn, so the rows
+            // keep the meshes they are linked to. Finding them again from their saved identity dropped a
+            // checked body whose saved character no longer matched the loaded card (user report). The
+            // character check still runs when a project opens or the outfit changes.
+            nextChecklistCheck=0;
             RefreshChecklistMembership(true);
             int missing=0;
             foreach(var row in EquippedChecklistRows())if(row.Checked && row.Problem!=null)missing++;

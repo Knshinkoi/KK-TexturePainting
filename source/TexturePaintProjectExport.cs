@@ -59,7 +59,7 @@ namespace ClothingFitPreview
         private List<ProjectExportInventory.Row> ProjectExportRows()
         {
             var entries=new List<ProjectExportInventory.Input>();
-            if(ProjectOpen && character && character.fileStatus.coordinateType==projectUniform)
+            if(ProjectOpen && PaintRoot && (studioItem != null || character.fileStatus.coordinateType==projectUniform))
                 foreach(var record in namedTextures.Values)
                 {
                     if(record.CleanupHidden || !EquippedForProjectExport(record.Edit.Renderer,record.Edit.Slot,record.Info.ItemKey,record.Info.Material))continue;
@@ -173,7 +173,7 @@ namespace ClothingFitPreview
                 {
                     // By Claude (0.41.6): skin overlays reuse the seam data prepared for their preview.
                     var seams=StoredOverlaySeams(exporting);
-                    if(seams!=null)pixels=TexturePaintGpuSeams.Apply(exporting.Original,exporting.Composite,seams);
+                    if(seams!=null)pixels=exporting.PaddedPixels(seams);
                     else note="Show this overlay in 2D view once to prepare its edge padding.";
                 }
                 else pixels=ProjectPaddedPixels(row,record,exporting,out note);
@@ -211,7 +211,7 @@ namespace ClothingFitPreview
                 slots[other.Slot]=MultiOriginalMaterial(other.Renderer,other.Slot);
             }
             uint[] pairs=ProjectSeamPairs(record,doc,users.Count==1 && row.Sources.Count==1 ? null : users,out warning);
-            return pairs.Length==0?doc.Composite:TexturePaintGpuSeams.Apply(doc.Original,doc.Composite,pairs);
+            return pairs.Length==0?doc.Composite:doc.PaddedPixels(pairs);
         }
 
         // By Claude (0.44.3): the padding map of a painted texture (export, Material Editor
@@ -219,26 +219,43 @@ namespace ClothingFitPreview
         // can't be made; 'warning' then says why.
         private uint[] ProjectSeamPairs(NamedTexture record,TexturePaintDocument doc,Dictionary<Renderer,Dictionary<int,Material>> users,out string warning)
         {
-            warning="";
-            var edit=record.Edit;
-            var mesh=ClothingUvController.MeshForRenderer(edit.Renderer);
-            if(!mesh || edit.Slot>=mesh.subMeshCount){warning="Material slot has no matching mesh faces.";return new uint[0];}
-            var mat=MultiOriginalMaterial(edit.Renderer,edit.Slot);
-            if(!mat || !mat.HasProperty(doc.Property)){warning="The material no longer has this texture property.";return new uint[0];}
-            // Seams need the target UVs and triangle indices only. Skinned positions,
-            // hit tests, selection and live preview are independent of PNG output.
-            int channel=PaintUvChannel(mat,doc.Property,uvChannel);
-            var uv=channel==1?mesh.uv2:mesh.uv;
-            if(uv.Length!=mesh.vertexCount || mesh.GetTopology(edit.Slot)!=MeshTopology.Triangles)
-            {warning="The selected UV set or triangle data is unavailable.";return new uint[0];}
-            Texture tex=mat.GetTexture(doc.Property);
-            var layout=new TexturePaintSurface{UV=uv,Triangles=mesh.GetTriangles(edit.Slot),UvChannel=channel,
-                Scale=mat.GetTextureScale(doc.Property),Offset=mat.GetTextureOffset(doc.Property),Repeat=!tex || tex.wrapMode==TextureWrapMode.Repeat};
+            var edit = record.Edit;
+            var material = MultiOriginalMaterial(edit.Renderer, edit.Slot);
+            var layout = ProjectSeamLayout(edit.Renderer, edit.Slot, material, doc.Property, out warning);
+            if (layout == null) return new uint[0];
+            Func<Renderer,int,TexturePaintSurface> sharedLayout = null;
+            if (users != null)
+                sharedLayout = (renderer, materialSlot) =>
+                {
+                    string ignored;
+                    return ProjectSeamLayout(renderer, materialSlot, users[renderer][materialSlot], doc.Property, out ignored);
+                };
             string note;
-            uint[] pairs=TexturePaintGpuSeams.BuildWithMaterials(edit.Renderer,edit.Slot,mat,doc.Property,doc.Width,doc.Height,layout,SeamOptions,out note,users,MultiOriginalMaterial);
+            uint[] pairs = TexturePaintGpuSeams.BuildWithSharedLayouts(edit.Renderer, edit.Slot, material, doc.Property,
+                doc.Width, doc.Height, layout, SeamOptions, out note, users, MultiOriginalMaterial, sharedLayout);
             // By Claude (0.44.3): the note's wording changed in 0.44.2; the export warning checked the old words.
             if(note.StartsWith("Padding skipped",StringComparison.Ordinal))warning=note;
             return pairs;
+        }
+
+        private TexturePaintSurface ProjectSeamLayout(Renderer renderer, int materialSlot, Material material, string property,
+            out string warning)
+        {
+            warning = "";
+            var mesh = ClothingUvController.MeshForRenderer(renderer);
+            if (!mesh || materialSlot < 0 || materialSlot >= mesh.subMeshCount)
+            { warning = "Material slot has no matching mesh faces."; return null; }
+            if (!material || !material.HasProperty(property))
+            { warning = "The material no longer has this texture property."; return null; }
+            // The preview and export share the active UV mapping without needing a pose or hit test.
+            int channel = PaintUvChannel(material, property, uvChannel);
+            var uv = channel == 1 ? mesh.uv2 : mesh.uv;
+            if (uv.Length != mesh.vertexCount || mesh.GetTopology(materialSlot) != MeshTopology.Triangles)
+            { warning = "The selected UV set or triangle data is unavailable."; return null; }
+            Texture texture = material.GetTexture(property);
+            return new TexturePaintSurface { UV = uv, Triangles = mesh.GetTriangles(materialSlot), UvChannel = channel,
+                Scale = material.GetTextureScale(property), Offset = material.GetTextureOffset(property),
+                Repeat = !texture || texture.wrapMode == TextureWrapMode.Repeat };
         }
     }
 }

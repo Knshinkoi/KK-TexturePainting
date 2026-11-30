@@ -86,9 +86,9 @@ namespace ClothingFitPreview
         // This mirrors Stamp's face filtering and affine bounds. The GPU makes
         // the final per-pixel coverage, visibility, shape and donor decisions.
         internal TexturePaintGpuNative.Triangle[] PrepareGpuDab(Hit hit, float radius, Vector3 right, Vector3 up,
-            int width, int height, TextureBrushShape shape, bool wrap, float wrapMaximumBend = TexturePaintWrapPatch.DefaultMaximumBend, ITexturePaintWrapMap wrapMap = null)
+            int width, int height, TextureBrushShape shape, bool wrap, float wrapMaximumBend = TexturePaintWrapPatch.DefaultMaximumBend, ITexturePaintWrapMap wrapMap = null, bool ignoreFaceSelection = false)
         {
-            CollectGpuDab(hit, radius, right, up, width, height, shape, wrap, wrapMaximumBend, wrapMap);
+            CollectGpuDab(hit, radius, right, up, width, height, shape, wrap, wrapMaximumBend, wrapMap, ignoreFaceSelection);
             return gpuCandidates.ToArray();
         }
 
@@ -103,7 +103,7 @@ namespace ClothingFitPreview
         }
 
         private void CollectGpuDab(Hit hit, float radius, Vector3 right, Vector3 up,
-            int width, int height, TextureBrushShape shape, bool wrap, float wrapMaximumBend, ITexturePaintWrapMap wrapMap)
+            int width, int height, TextureBrushShape shape, bool wrap, float wrapMaximumBend, ITexturePaintWrapMap wrapMap, bool ignoreFaceSelection = false)
         {
             if (Surface == null || radius <= 0 || !GpuFinite(radius) || width < 1 || height < 1)
                 throw new ArgumentException("The painting surface or brush size is invalid.");
@@ -114,7 +114,7 @@ namespace ClothingFitPreview
             IEnumerable<int> faces = patch == null ? (IEnumerable<int>)candidateFaces : patch.Faces;
             foreach (int face in faces)
             {
-                if (Restrict && !SelectedFaces.Contains(SourceFaces == null ? face : SourceFaces[face])) continue;
+                if (!ignoreFaceSelection && Restrict && !SelectedFaces.Contains(SourceFaces == null ? face : SourceFaces[face])) continue;
                 int at = face * 3, ia = Triangles[at], ib = Triangles[at + 1], ic = Triangles[at + 2];
                 Vector3 a = Positions[ia], b = Positions[ib], c = Positions[ic];
                 if (patch == null)

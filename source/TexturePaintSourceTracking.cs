@@ -83,8 +83,8 @@ namespace ClothingFitPreview
             CheckOperationMemory(estimate);
             var change=new Change {
                 OldLayers=CopyLayers(), NewLayers=new List<TexturePaintLayer>(), OldActive=ActiveLayer, NewActive=ActiveLayer,
-                OldResolution=new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask },
-                NewResolution=new ResolutionState { Width=width, Height=height, Original=pixels, Selection=ResizeColorSelection(width,height) }
+                OldResolution=new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
+                NewResolution=new ResolutionState { Width=width, Height=height, Original=pixels, Selection=ResizeColorSelection(width,height), AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
             };
             // An untouched Original texture layer is rebuilt from the new image after
             // installation; an edited one is resampled like any other layer.
@@ -94,7 +94,7 @@ namespace ClothingFitPreview
                 var layer=Layers[i];
                 if(!sameSize && layer.IsOriginal && OriginalDiffs(layer).Count==0)
                 {
-                    change.NewLayers.Add(new TexturePaintLayer(layer.Name) { IsOriginal=true, Locked=layer.Locked, Visible=layer.Visible, Opacity=layer.Opacity,Saturation=layer.Saturation, Brightness = layer.Brightness, Contrast = layer.Contrast, Imported=layer.Imported });
+                    change.NewLayers.Add(new TexturePaintLayer(layer.Name) { IsOriginal=true, Locked=layer.Locked, Visible=layer.Visible, Opacity=layer.Opacity,Saturation = layer.Saturation, Hue = layer.Hue, LockTransparency = layer.LockTransparency, Brightness = layer.Brightness, Contrast = layer.Contrast, Imported=layer.Imported, Baked=layer.Baked });
                     refill.Add(i);
                 }
                 else change.NewLayers.Add(sameSize?layer.Copy():ResizeLayer(layer,width,height));

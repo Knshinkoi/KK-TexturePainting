@@ -80,12 +80,14 @@ namespace ClothingFitPreview
 
         private void DrawBakeColorOptions(UiTheme theme, int effect)
         {
-            if (!bakeAsSelection)
+            bool gradient = effect == BakeOmbre && ombreTwoPoints;
+            if (gradient || !bakeAsSelection)
             {
                 bakeBlend[effect] = GUILayout.Toolbar(Mathf.Clamp(bakeBlend[effect], 0, 4), BakeBlendContent, theme.BakeSetting);
-                if (bakeBlend[effect] != 0 && bakeFromTexture[effect])
+                if (!gradient && bakeBlend[effect] != 0 && bakeFromTexture[effect])
                     GUILayout.Label("Tip: with a blend mode, Single color usually works best (the mode already mixes with the colors under it).", theme.MeshDetail);
             }
+            if (gradient) return;
             if (effect == BakePattern && patternPainted && !patternNone) return; // By Claude (0.50.5): the picture's own colors (0.50.8: not for No pattern)
             bool from = GUILayout.Toolbar(bakeFromTexture[effect] ? 1 : 0, BakeColorModeContent, theme.BakeSetting) == 1;
             bakeFromTexture[effect] = from;

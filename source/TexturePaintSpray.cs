@@ -20,7 +20,7 @@ namespace ClothingFitPreview
         private const int SprayMostPerFrame = 32;
 
         // Spray replaces the normal stroke for Paint and Eraser.
-        private bool Spraying { get { return sprayOn && (tool == 0 || tool == 1); } }
+        private bool Spraying { get { return sprayOn && !DragPainting && (tool == 0 || tool == 1); } }
 
         private float SprayUnit() { return (float)sprayRandom.NextDouble(); }
 
@@ -87,14 +87,14 @@ namespace ClothingFitPreview
                 var thin = WorldPaintDab(worldRadius, owner, hit.Face, ownerDoc);
                 Quaternion rotate = Quaternion.AngleAxis(brushRotation + turn, camera.transform.forward);
                 Vector3 right = rotate * camera.transform.right, up = rotate * camera.transform.up;
-                var dab = new PaintSample { Hit = hit, OwnerSurface = owner, View = camera.transform.position, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, Right = right, Up = up, Delta = Vector3.zero };
+                var dab = new PaintSample { Hit = hit, OwnerSurface = owner, View = camera.transform.position, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum, Right = right, Up = up, Delta = Vector3.zero };
                 ApplyPen(ref dab, pen); dab.OpacityScale *= strength; samples.Add(dab);
                 if (showMirror) // By Claude (0.50.2): also across several meshes
                 {
                     TexturePaintSurface.Hit mirror; TexturePaintSurface mirrorOwner;
                     if (MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner))
                     {
-                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(camera.transform.position, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound,
+                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(camera.transform.position, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum,
                             Right = TexturePaintSurface.ReflectDirection(right, MirrorNormal), Up = TexturePaintSurface.ReflectDirection(up, MirrorNormal), Delta = Vector3.zero };
                         ApplyPen(ref mirrored, pen); mirrored.OpacityScale *= strength; samples.Add(mirrored);
                     }
@@ -102,9 +102,9 @@ namespace ClothingFitPreview
             }
             if (samples.Count == 0) return;
             float feather = brushShape == null && Mathf.Abs(brushAspect - 1f) > .001f ? 0 : softness;
-            if (PaintAcrossCheckedMeshes) jobs.Enqueue(RunMultiSamples(samples, WorldBrushColor, MultiPaintsMainColor ? 7 : ChannelBits, flow, opacity, feather, tool == 1, StrokeShape(true),
+            if (PaintAcrossCheckedMeshes) jobs.Enqueue(RunMultiSamples(samples, WorldBrushColor, MultiPaintsMainColor && !PaintingMask ? 7 : ChannelBits, flow, opacity, feather, StrokeErases, StrokeShape(true),
                 MultiPaintsMainColor ? GroupBrushHasColors : UsesOriginalBrushColors, wrapSurface, EffectiveWrapMaximumBend, 0).GetEnumerator());
-            else jobs.Enqueue(RunSamples(samples, paintColor, ChannelBits, flow, opacity, feather, tool == 1, false, StrokeShape(), PrepareCompanion(), wrapSurface, EffectiveWrapMaximumBend, UsesOriginalBrushColors, 0).GetEnumerator());
+            else jobs.Enqueue(RunSamples(samples, paintColor, ChannelBits, flow, opacity, feather, StrokeErases, false, StrokeShape(), PrepareCompanion(), wrapSurface, EffectiveWrapMaximumBend, UsesOriginalBrushColors, 0).GetEnumerator());
         }
 
         // Called on every 2D-view repaint while the canvas stroke is held.
@@ -134,7 +134,7 @@ namespace ClothingFitPreview
             }
             if (samples.Count == 0) return;
             jobs.Enqueue(CanvasDabs(samples, canvasMesh, canvasCompanion, paintColor, ChannelBits, flow, opacity,
-                brushShape == null && Mathf.Abs(brushAspect - 1f) > .001f ? 0 : softness, tool == 1, false, StrokeShape(), UsesOriginalBrushColors, 0).GetEnumerator());
+                brushShape == null && Mathf.Abs(brushAspect - 1f) > .001f ? 0 : softness, StrokeErases, false, StrokeShape(), UsesOriginalBrushColors, 0).GetEnumerator());
         }
 
         // The Spray settings, shown under the stroke chips while Spray is on.

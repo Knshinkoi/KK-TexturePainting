@@ -9,7 +9,8 @@ namespace ClothingFitPreview
     // texel. Each selection dab runs the paint dab's reach, visibility, alpha-cutout and
     // other-mesh tests there; the finished area is copied back without waiting and
     // only the texels that changed are written into the document. The CPU path stays
-    // for the CPU engine, older helpers, multi-mesh, repeating UVs and any GPU error.
+    // for the CPU engine, older helpers, repeating UVs and any GPU error. Checked meshes use
+    // TexturePaintMultiGpuSelection to account for all receivers and their shared visibility.
     internal sealed partial class TexturePaintingPanel
     {
         private sealed class GpuSelectionWork { internal List<SelectionDab> Dabs; internal int Next; internal int Count = -1; } // By Claude (0.48.2): Count = prepared triangles in gpuSelectionTriangles
@@ -181,9 +182,13 @@ namespace ClothingFitPreview
         // Writes only the texels whose bit changed since the last copy.
         private void ApplyGpuSelection(TexturePaintDocument owner, uint[] read)
         {
+            ApplyGpuSelection(owner, gpuSelectionWords, read);
+        }
+
+        private static void ApplyGpuSelection(TexturePaintDocument owner, uint[] known, uint[] read)
+        {
             if (owner == null || owner.ColorSelectionMask == null) throw new InvalidOperationException("The selection being edited is gone.");
             int pixels = owner.Width * owner.Height;
-            uint[] known = gpuSelectionWords;
             for (int w = 0; w < read.Length; w++)
             {
                 uint now = read[w], diff = now ^ known[w];

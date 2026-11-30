@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using UnityEngine;
 
 namespace ClothingFitPreview
@@ -23,6 +24,45 @@ namespace ClothingFitPreview
                 sourceFaces = surface.SourceFaces == null ? null : (int[])surface.SourceFaces.Clone();
                 mappedUv = CaptureMappedSelectionUvs(surface);
                 Repeat = surface.Repeat;
+            }
+
+            private SelectionTransferMapping(int vertices, int[] indices, int[] faces, Vector2[] uv, bool repeat)
+            {
+                vertexCount = vertices; triangles = indices; sourceFaces = faces; mappedUv = uv; Repeat = repeat;
+            }
+
+            internal int FaceCount { get { return triangles.Length / 3; } }
+
+            internal void WriteTo(BinaryWriter writer)
+            {
+                writer.Write(vertexCount); writer.Write(Repeat);
+                WriteSlotInts(writer, triangles); WriteSlotInts(writer, sourceFaces);
+                writer.Write(mappedUv != null);
+                if (mappedUv != null)
+                    foreach (Vector2 uv in mappedUv) { writer.Write(uv.x); writer.Write(uv.y); }
+            }
+
+            internal static SelectionTransferMapping ReadFrom(BinaryReader reader)
+            {
+                int vertices = SlotCount(reader, (int)(MaxSelectionFileBytes / 8));
+                bool repeat = reader.ReadBoolean();
+                int[] indices = ReadSlotInts(reader, (int)(MaxSelectionFileBytes / 4), false);
+                if (vertices == 0 || indices.Length == 0 || indices.Length % 3 != 0) throw new IOException("Invalid saved selection topology.");
+                foreach (int index in indices)
+                    if (index < 0 || index >= vertices) throw new IOException("Invalid saved selection vertex.");
+                int[] faces = ReadSlotInts(reader, indices.Length / 3, true);
+                if (faces != null && faces.Length != indices.Length / 3) throw new IOException("Invalid saved selection face mapping.");
+                Vector2[] uv = null;
+                if (reader.ReadBoolean())
+                {
+                    RequireSlotBytes(reader, 8L * vertices);
+                    uv = new Vector2[vertices];
+                    for (int i = 0; i < vertices; i++) uv[i] = new Vector2(reader.ReadSingle(), reader.ReadSingle());
+                    foreach (int index in indices)
+                        if (!(Mathf.Abs(uv[index].x) <= 10000f && Mathf.Abs(uv[index].y) <= 10000f))
+                            throw new IOException("Invalid saved selection UV coordinates.");
+                }
+                return new SelectionTransferMapping(vertices, indices, faces, uv, repeat);
             }
 
             internal long RetainedBytes
@@ -104,6 +144,12 @@ namespace ClothingFitPreview
         private static byte[] TransferSelectionPixels(byte[] sourceMask, int sourceWidth, int sourceHeight,
             SelectionTransferMapping source, TexturePaintSurface destination, int destinationWidth, int destinationHeight)
         {
+            return TransferAreaPixels(sourceMask,sourceWidth,sourceHeight,source,destination,destinationWidth,destinationHeight,false);
+        }
+
+        private static byte[] TransferAreaPixels(byte[] sourceMask, int sourceWidth, int sourceHeight,
+            SelectionTransferMapping source, TexturePaintSurface destination, int destinationWidth, int destinationHeight, bool includeAnyFace)
+        {
             if (sourceMask == null || !ValidSelectionTransferSize(sourceWidth, sourceHeight) ||
                 sourceMask.Length != sourceWidth * sourceHeight || !ValidSelectionTransferSize(destinationWidth, destinationHeight) ||
                 !CanTransferSelectionPixels(source, destination))
@@ -123,7 +169,7 @@ namespace ClothingFitPreview
             var result = new byte[destinationWidth * destinationHeight];
             if (!Array.Exists(sourceMask, value => value != 0)) return result;
             if (!RasterSelectionTransfer(sourceMask, sourceWidth, sourceHeight, source, destinationUv,
-                destination.Triangles, destination.Repeat, result, destinationWidth, destinationHeight))
+                destination.Triangles, destination.Repeat, result, destinationWidth, destinationHeight, includeAnyFace))
                 return null;
             return Array.Exists(result, value => value != 0) ? result : null;
         }
@@ -156,12 +202,21 @@ namespace ClothingFitPreview
         }
 
         private static bool RasterSelectionTransfer(byte[] sourceMask, int sourceWidth, int sourceHeight,
-            SelectionTransferMapping source, Vector2[] destinationUv, int[] triangles, bool repeat, byte[] result, int width, int height)
+            SelectionTransferMapping source, Vector2[] destinationUv, int[] triangles, bool repeat, byte[] result, int width, int height, bool includeAnyFace)
+        {
+            return RasterMappedArea(sourceMask, sourceWidth, sourceHeight, source.UvAt, source.Repeat, destinationUv, triangles,
+                repeat, result, width, height, includeAnyFace, null, false);
+        }
+
+        private static bool RasterMappedArea(byte[] sourceMask, int sourceWidth, int sourceHeight,
+            Func<int, Vector2> sourceUv, bool sourceRepeat, Vector2[] destinationUv, int[] triangles, bool repeat,
+            byte[] result, int width, int height, bool includeAnyFace, Predicate<int> allowFace, bool clipSource)
         {
             var covered = new uint[(result.Length + 31) / 32];
             long examined = 0;
             for (int t = 0; t < triangles.Length; t += 3)
             {
+                if (allowFace != null && !allowFace(t / 3)) continue;
                 int ia = triangles[t], ib = triangles[t + 1], ic = triangles[t + 2];
                 Vector2 a = destinationUv[ia], b = destinationUv[ib], c = destinationUv[ic];
                 double ax = (double)a.x * width, ay = (double)a.y * height;
@@ -180,7 +235,7 @@ namespace ClothingFitPreview
                 examined += (long)(maxX - minX + 1) * (maxY - minY + 1);
                 if (examined > SelectionTransferMaxRasterPixels) return false;
 
-                Vector2 sourceA = source.UvAt(ia), sourceB = source.UvAt(ib), sourceC = source.UvAt(ic);
+                Vector2 sourceA = sourceUv(ia), sourceB = sourceUv(ib), sourceC = sourceUv(ic);
                 double sx = (double)sourceA.x * sourceWidth, sy = (double)sourceA.y * sourceHeight;
                 double sbx = (double)sourceB.x * sourceWidth - sx, sby = (double)sourceB.y * sourceHeight - sy;
                 double scx = (double)sourceC.x * sourceWidth - sx, scy = (double)sourceC.y * sourceHeight - sy;
@@ -200,13 +255,16 @@ namespace ClothingFitPreview
                         uint bit = 1u << (at & 31);
                         int word = at >> 5;
                         bool wasCovered = (covered[word] & bit) != 0;
-                        if (wasCovered && result[at] == 0) continue;
+                        if (wasCovered && result[at] == (includeAnyFace ? 255 : 0)) continue;
 
-                        int xFrom = SelectionTransferAddress((int)Math.Floor(sx + v * sbx + w * scx), sourceWidth, source.Repeat);
-                        int yFrom = SelectionTransferAddress((int)Math.Floor(sy + v * sby + w * scy), sourceHeight, source.Repeat);
+                        int rawX = (int)Math.Floor(sx + v * sbx + w * scx), rawY = (int)Math.Floor(sy + v * sby + w * scy);
+                        if (clipSource && (rawX < 0 || rawX >= sourceWidth || rawY < 0 || rawY >= sourceHeight)) continue;
+                        int xFrom = SelectionTransferAddress(rawX, sourceWidth, sourceRepeat);
+                        int yFrom = SelectionTransferAddress(rawY, sourceHeight, sourceRepeat);
                         byte value = sourceMask[yFrom * sourceWidth + xFrom];
-                        // UV overlaps can only store one value. Keep the part selected on every face using this texel.
-                        if (!wasCovered || value < result[at]) result[at] = value;
+                        // A limiting selection requires agreement on every face. A painted relief
+                        // deposits its strongest coverage wherever the normal texel is shared.
+                        if (!wasCovered || (includeAnyFace ? value > result[at] : value < result[at])) result[at] = value;
                         covered[word] |= bit;
                     }
                 }

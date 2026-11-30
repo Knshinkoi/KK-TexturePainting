@@ -12,6 +12,9 @@ namespace ClothingFitPreview
     internal struct TexturePatternProjection
     {
         internal bool FromView;          // flat from the camera; otherwise from three sides
+        internal bool Wrapped;
+        internal bool Fabric;
+        private Vector2 wrapCenter, wrapRadius, winding;
         internal Vector3 Right, Up;      // camera axes for FromView
         internal float Width, Height;    // size of one repeat on the character, in meters
         internal float Cos, Sin;         // pattern rotation
@@ -26,6 +29,76 @@ namespace ClothingFitPreview
             float rs = s * Cos - t * Sin, rt = s * Sin + t * Cos;
             return new Vector2(rs / Width, rt / Height);
         }
+
+        // Fit one belt to a horizontal slice through the garment. On a jacket
+        // this measures the torso rather than the span of the extended sleeves.
+        internal void FitWrap(List<TexturePaintSurface> pieces)
+        {
+            Bounds bounds = new Bounds();
+            bool started = false;
+            foreach (var piece in pieces)
+                foreach (int i in piece.Triangles)
+                {
+                    Vector3 p = piece.Positions[i];
+                    if (!started) { bounds = new Bounds(p, Vector3.zero); started = true; }
+                    else bounds.Encapsulate(p);
+                }
+            if (!started) throw new InvalidOperationException("There are no visible faces to wrap.");
+            Vector3 size = bounds.size;
+            // A flat card or horizontal lid has no useful belt. Use its plane.
+            if (Mathf.Min(size.x, Mathf.Min(size.y, size.z)) <= .01f * Mathf.Max(size.x, Mathf.Max(size.y, size.z)))
+            {
+                FromView = true;
+                Right = size.x <= size.z && size.x <= size.y ? Vector3.forward : Vector3.right;
+                Up = size.y < size.x && size.y <= size.z ? Vector3.forward : Vector3.up;
+                return;
+            }
+            float mid = bounds.center.y;
+            Vector2 low = new Vector2(float.PositiveInfinity, float.PositiveInfinity), high = -low;
+            foreach (var piece in pieces)
+            {
+                int[] tri = piece.Triangles;
+                for (int t = 0; t < tri.Length; t += 3)
+                    for (int j = 0; j < 3; j++)
+                    {
+                        Vector3 a = piece.Positions[tri[t+j]], b = piece.Positions[tri[t+(j+1)%3]];
+                        if ((a.y <= mid) == (b.y <= mid)) continue;
+                        Vector3 p = a + (b-a) * ((mid-a.y)/(b.y-a.y));
+                        low.x = Mathf.Min(low.x,p.x); low.y = Mathf.Min(low.y,p.z);
+                        high.x = Mathf.Max(high.x,p.x); high.y = Mathf.Max(high.y,p.z);
+                    }
+            }
+            if (high.x-low.x < .0001f || high.y-low.y < .0001f)
+            {
+                low = new Vector2(bounds.min.x, bounds.min.z);
+                high = new Vector2(bounds.max.x, bounds.max.z);
+            }
+            wrapRadius = (high-low)*.5f; wrapCenter = (high+low)*.5f;
+            float aRadius = wrapRadius.x, bRadius = wrapRadius.y;
+            float wrapLength = Mathf.PI * (3*(aRadius+bRadius) - Mathf.Sqrt((3*aRadius+bRadius)*(aRadius+3*bRadius)));
+            // A full turn must advance whole tiles on both axes, even with a
+            // rotated or non-square stamp. The two sides of the closure then match.
+            Vector2 ideal = Tile(wrapLength, 0);
+            winding = new Vector2(Mathf.Round(ideal.x), Mathf.Round(ideal.y));
+            if (winding.x == 0 && winding.y == 0)
+            {
+                if (Mathf.Abs(ideal.x) >= Mathf.Abs(ideal.y)) winding.x = Mathf.Sign(ideal.x);
+                else winding.y = Mathf.Sign(ideal.y);
+            }
+            Wrapped = true;
+        }
+
+        internal Vector2 WrapTile(Vector3 point)
+        {
+            float dx = point.x-wrapCenter.x, x = dx/wrapRadius.x, z = (point.z-wrapCenter.y)/wrapRadius.y;
+            float turn = Mathf.Atan2(x,-z) / (2f*Mathf.PI);
+            // Beyond the torso, advance along an outstretched sleeve. Base this
+            // on lateral reach only: changing depth at the bust or hem must not
+            // reverse the circumferential mapping across the front of the print.
+            float reach = Mathf.Max(0, Mathf.Abs(dx) - 1.5f*wrapRadius.x);
+            float extension = Mathf.Sign(dx) * reach*reach / (reach + .25f*wrapRadius.x);
+            return winding*turn + Tile(extension,point.y);
+        }
     }
 
     internal sealed partial class TexturePaintSurface
@@ -34,13 +107,14 @@ namespace ClothingFitPreview
         // selected ones and the selected area, as Fill does). From three sides, each
         // face blends the views along the X, Y and Z axes by how much it faces each.
         internal IEnumerable<int> PatternFill(TexturePaintDocument document, TextureBrushShape pattern, TexturePatternProjection projection,
-            Color color, bool useColors, int channels, float opacity, TexturePaintSurface sharedMarks = null)
+            Color color, bool useColors, int channels, float opacity, TexturePaintSurface sharedMarks = null, Vector2[] fabric = null)
         {
             if (Surface == null || pattern == null || projection.Width <= 0 || projection.Height <= 0) yield break;
             Color32 value = color;
             var marks = sharedMarks ?? this;
             if (sharedMarks == null) ClearStamp(document.Width * document.Height);
             float patternPixel = Mathf.Min(projection.Width / pattern.Width, projection.Height / pattern.Height); // meters per image pixel
+            if (projection.Fabric && fabric == null) fabric = TexturePaintFabricPattern.TileCoordinates(this, projection);
             int work = 0;
             for (int face = 0; face < Triangles.Length / 3; face++)
             {
@@ -56,7 +130,14 @@ namespace ClothingFitPreview
                 float texelArea = Mathf.Abs(det) * document.Width * document.Height;
                 float pixelsPerTexel = texelArea > 0 ? Mathf.Sqrt(area / texelArea) / patternPixel : 1f;
                 float wx = 0, wy = 0, wz = 1;
-                if (!projection.FromView)
+                Vector2 fabricA = Vector2.zero, fabricAB = Vector2.zero, fabricAC = Vector2.zero;
+                if (fabric != null)
+                {
+                    fabricA = fabric[Triangles[t]];
+                    fabricAB = fabric[Triangles[t+1]] - fabricA;
+                    fabricAC = fabric[Triangles[t+2]] - fabricA;
+                }
+                else if (!projection.FromView && !projection.Wrapped)
                 {
                     float ax = Mathf.Abs(normal.x), ay = Mathf.Abs(normal.y), az = Mathf.Abs(normal.z);
                     if (projection.Sharpness >= .999f)
@@ -87,7 +168,11 @@ namespace ClothingFitPreview
                     if (!document.ColorAllowsPixel(px, py)) continue;
                     Vector3 point = pa * (1 - v - w) + pb * v + pc * w;
                     float coverage = 0, red = 0, green = 0, blue = 0;
-                    if (projection.FromView)
+                    if (fabric != null)
+                        SamplePatternPlane(pattern, fabricA + v*fabricAB + w*fabricAC, 1f, pixelsPerTexel, ref coverage, ref red, ref green, ref blue);
+                    else if (projection.Wrapped)
+                        SamplePatternPlane(pattern, projection.WrapTile(point), 1f, pixelsPerTexel, ref coverage, ref red, ref green, ref blue);
+                    else if (projection.FromView)
                         SamplePatternPlane(pattern, projection.Tile(Vector3.Dot(point, projection.Right), Vector3.Dot(point, projection.Up)), 1f, pixelsPerTexel, ref coverage, ref red, ref green, ref blue);
                     else
                     {
@@ -121,12 +206,19 @@ namespace ClothingFitPreview
     {
         private float patternSizeCm = 10f;
         private bool patternFromView;
+        private int colorPatternLayout;
         private float patternBlendSharpness; // By Claude (0.43.61): 0 soft (default) .. 1 hard
         private bool showPatternFill;
 
         private static readonly GUIContent[] PatternProjectionContent = {
             new GUIContent("All around", "Lay the pattern over the garment from three sides (front/back, left/right, top/bottom), blended where the surface turns. Good for prints that should cover the whole piece evenly."),
             new GUIContent("From this view", "Lay the pattern flat from the current camera angle, like a projector. Good for a print you want straight as you see it, such as stripes on the front. Surfaces seen from the side are stretched.")
+        };
+        private static readonly GUIContent[] ColorPatternLayouts = {
+            new GUIContent("Wrap around", "Wrap one continuous print around an upright garment. Repeats meet at the back. The size is approximate so a whole number of tiles fits around the body."),
+            new GUIContent("Three sides", "The previous All around fill. Blend projections from three directions, with adjustable softness."),
+            PatternProjectionContent[1],
+            new GUIContent("Follow fabric UVs", "Repeat the image along each UV island, sized from the fabric in 3D. Good for sleeves and shoulders. The print can change direction or start at a different point where two islands meet.")
         };
 
         // Shown with the Paint tool when an image brush is loaded.
@@ -135,16 +227,17 @@ namespace ClothingFitPreview
             if (tool != 0 || document == null) return;
             if (IsNormalTarget) { DrawReliefPatternFill(theme); return; } // By Claude (0.43.69)
             if (GUILayout.Button(new GUIContent((showPatternFill ? "▼  " : "▶  ") + "Seamless pattern fill",
-                "Repeat the current image brush across the garment as a pattern. The pattern is laid out on the character in 3D, so it continues across the texture's seams" +
-                (PaintAcrossCheckedMeshes ? " and from one checked piece to the next." : ".")))) showPatternFill = !showPatternFill;
+                "Repeat the current image brush across the garment. Choose how the print follows the surface."))) showPatternFill = !showPatternFill;
             if (!showPatternFill) return;
             if (brushShape == null)
             {
                 GUILayout.Label("Choose an image brush first. A black-and-white image fills with the paint color; an image brush with Keep original colors fills with its own colors. Tileable images repeat without visible joins.", theme.MeshDetail);
                 return;
             }
-            patternFromView = GUILayout.Toolbar(patternFromView ? 1 : 0, PatternProjectionContent) == 1;
-            if (!patternFromView)
+            colorPatternLayout = GUILayout.Toolbar(colorPatternLayout, ColorPatternLayouts);
+            if (colorPatternLayout == 3)
+                GUILayout.Label("Follows each UV piece. Prints can meet at different points along a seam.", theme.MeshDetail);
+            if (colorPatternLayout == 1)
             {
                 int percent = Mathf.RoundToInt(patternBlendSharpness * 100);
                 patternBlendSharpness = PaintSlider("Blend between sides: " + (percent <= 0 ? "Soft" : percent >= 100 ? "Hard" : percent + "% hard"),
@@ -160,7 +253,7 @@ namespace ClothingFitPreview
             {
                 GUI.enabled = before && !Busy && multiTargets.Count > 0;
                 if (GUILayout.Button(new GUIContent("Fill checked pieces with pattern",
-                    "Fill every visible checked piece with the pattern on its active layer. The pattern continues from one piece to the next. One Undo covers all of them."),
+                    "Fill every visible checked piece with the pattern on its active layer. One Undo covers all of them."),
                     GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton)) // By Claude (0.43.55): orange, like other action buttons
                     Attempt(delegate { BeginPatternFill(); });
             }
@@ -177,7 +270,7 @@ namespace ClothingFitPreview
             GUI.enabled = before;
         }
 
-        private TexturePatternProjection CurrentPatternProjection()
+        private TexturePatternProjection CurrentPatternProjection(bool fromView)
         {
             float size = Mathf.Max(.0001f, patternSizeCm / 100f);
             // By Claude (0.43.74): a repeat keeps the image's own proportions (times Brush aspect ratio).
@@ -187,9 +280,9 @@ namespace ClothingFitPreview
             var projection = new TexturePatternProjection
             {
                 Width = aspect >= 1 ? size * aspect : size, Height = aspect >= 1 ? size : size / aspect,
-                Cos = Mathf.Cos(angle), Sin = Mathf.Sin(angle), FromView = patternFromView, Sharpness = patternBlendSharpness
+                Cos = Mathf.Cos(angle), Sin = Mathf.Sin(angle), FromView = fromView, Sharpness = patternBlendSharpness
             };
-            if (patternFromView)
+            if (fromView)
             {
                 Camera camera = Camera.main;
                 if (!camera) throw new InvalidOperationException("There is no camera to project the pattern from.");
@@ -205,7 +298,20 @@ namespace ClothingFitPreview
             if (IsNormalTarget) throw new InvalidOperationException("Patterns are color images; normal maps store directions.");
             if (Busy || multiHistory.IsOpen) throw new InvalidOperationException("Let the current stroke finish first.");
             if (!enabled || !CanEditTarget || !textureGeometryReady) throw new InvalidOperationException("Turn editing on and wait for the garment to be ready.");
-            TexturePatternProjection projection = CurrentPatternProjection();
+            TexturePatternProjection projection = CurrentPatternProjection(colorPatternLayout == 2);
+            projection.Fabric = colorPatternLayout == 3;
+            if (colorPatternLayout == 0)
+            {
+                var pieces = new List<TexturePaintSurface>();
+                if (PaintAcrossCheckedMeshes)
+                {
+                    foreach (var item in multiTargets)
+                        if (item.Visible && item.Document != null && item.Surface != null && item.Surface.Surface != null && !pieces.Contains(item.Surface))
+                            pieces.Add(item.Surface);
+                }
+                else if (surface != null && surface.Surface != null) pieces.Add(surface);
+                projection.FitWrap(pieces);
+            }
             TextureBrushShape pattern = brushShape;
             if (PaintAcrossCheckedMeshes)
             {
@@ -235,6 +341,21 @@ namespace ClothingFitPreview
         {
             // Pieces sharing one texture share their marks, so a pixel used by both is filled once.
             var marks = new Dictionary<TexturePaintDocument, TexturePaintSurface>();
+            var fabric = new Dictionary<TexturePaintSurface,Vector2[]>();
+            if (projection.Fabric)
+            {
+                var groups = new Dictionary<TexturePaintDocument,List<TexturePaintSurface>>();
+                foreach (var item in multiTargets)
+                {
+                    if (!item.Visible || item.Document == null || item.Surface == null || item.Surface.Surface == null) continue;
+                    List<TexturePaintSurface> group;
+                    if (!groups.TryGetValue(item.Document, out group))
+                        groups[item.Document] = group = new List<TexturePaintSurface>();
+                    if (!group.Contains(item.Surface)) group.Add(item.Surface);
+                }
+                foreach (var group in groups.Values)
+                    if (group.Count > 1) TexturePaintFabricPattern.FitShared(group, projection, fabric);
+            }
             foreach (var item in multiTargets)
             {
                 if (!item.Visible || item.Surface == null || item.Surface.Surface == null || item.Document == null) continue;
@@ -244,7 +365,9 @@ namespace ClothingFitPreview
                     owner = item.Surface; marks.Add(item.Document, owner);
                     owner.ClearStamp(item.Document.Width * item.Document.Height);
                 }
-                foreach (int work in item.Surface.PatternFill(item.Document, pattern, projection, color, colored, bits, strength, owner)) yield return work;
+                Vector2[] tiles;
+                fabric.TryGetValue(item.Surface, out tiles);
+                foreach (int work in item.Surface.PatternFill(item.Document, pattern, projection, color, colored, bits, strength, owner, tiles)) yield return work;
             }
         }
     }

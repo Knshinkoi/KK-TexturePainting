@@ -51,7 +51,7 @@ namespace ClothingFitPreview
         private static bool TrySampleUntouchedPayload(TextureProject project, TextureProjectEntry entry, out UntouchedProof proof)
         {
             proof = new UntouchedProof();
-            if (entry.Payload == Guid.Empty || entry.HasPaint == true || entry.LayerCount != 1) return false;
+            if (entry.Payload == Guid.Empty || entry.HasLayerLinks || entry.HasPaint == true || entry.LayerCount != 1) return false;
             try
             {
                 var file = new FileInfo(PayloadPath(project.Folder, entry.Payload));

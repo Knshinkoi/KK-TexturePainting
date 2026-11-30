@@ -10,22 +10,44 @@ namespace ClothingFitPreview
     internal static class UiExplanations
     {
         private static bool enabled,suppressed,collectHints;
+        internal static bool BakeControls;
+        private static int hoverContext;
         // Labels repeat across frames, but slider values and target names can change.
         // Bound the cache and invalidate it when a tab changes the meaning of a label.
         private static readonly Dictionary<string,string> hintCache=new Dictionary<string,string>(StringComparer.Ordinal);
         private static int tab,contentIndex;
         private static readonly List<GUIContent> contents=new List<GUIContent>();
-        private sealed class HoverState { internal string Text; internal float Since; internal Vector2 Anchor; }
-        private static readonly HoverState[] hoverStates = { new HoverState(), new HoverState() };
-        private static HoverState hoverState = hoverStates[0];
+        private sealed class HoverState
+        {
+            internal string Text;
+            internal string ControlHint;
+            private float since;
+            private Vector2 anchor;
+            private int frame;
+
+            internal bool Ready(string tip, Vector2 mouse, int currentFrame, float now)
+            {
+                bool stale = currentFrame - frame > 2;
+                frame = currentFrame;
+                if (stale || Text != tip || (mouse - anchor).sqrMagnitude > 36f)
+                {
+                    Text = tip;
+                    anchor = mouse;
+                    since = now;
+                    return false;
+                }
+                return now - since >= .55f;
+            }
+        }
+        internal const int DetachedTools = 2, DetachedLayers = 3;
+        private static readonly HoverState[] hoverStates = { new HoverState(), new HoverState(), new HoverState(), new HoverState() };
         private static string lastLabel, lastHint;
-        private static string hovered { get { return hoverState.Text; } set { hoverState.Text=value; } }
-        private static float since { get { return hoverState.Since; } set { hoverState.Since=value; } }
-        private static Vector2 anchor { get { return hoverState.Anchor; } set { hoverState.Anchor=value; } }
         internal static bool Enabled {get{return enabled;}}
         internal static void BeginFrame(bool explanationsEnabled,bool suppress,int currentTab,Rect window,int context=0)
         {
-            hoverState=hoverStates[context];
+            hoverContext=context;
+            hoverStates[context].ControlHint=null;
+            BakeControls=false;
             if(tab!=currentTab)hintCache.Clear();
             enabled=explanationsEnabled;suppressed=suppress;tab=currentTab;contentIndex=0;lastLabel=lastHint=null;
             collectHints=enabled && !suppress && Event.current.type==EventType.Repaint &&
@@ -33,7 +55,22 @@ namespace ClothingFitPreview
                 !Input.GetMouseButton(0) && !Input.GetMouseButton(1) && !Input.GetMouseButton(2);
             GUI.tooltip=string.Empty;
             if(!enabled||suppressed||Event.current.rawType==EventType.KeyDown||Event.current.rawType==EventType.KeyUp)
-            {hovered=null;since=Time.realtimeSinceStartup;}
+                hoverStates[context].Text=null;
+        }
+        // Window callbacks run with their own local mouse position and GUI scale.
+        // Start collecting there so a repaint of the main window cannot clear a detached panel's hover timer.
+        internal static void BeginDetachedWindow(int context, Rect bounds, bool allowed)
+        {
+            hoverContext=context;
+            hoverStates[context].ControlHint=null;
+            BakeControls=false;
+            collectHints = enabled && !suppressed && allowed && Event.current.type == EventType.Repaint &&
+                bounds.Contains(Event.current.mousePosition) && GUIUtility.hotControl == 0 &&
+                !Input.GetMouseButton(0) && !Input.GetMouseButton(1) && !Input.GetMouseButton(2);
+            lastLabel = lastHint = null;
+            GUI.tooltip = string.Empty;
+            if (!allowed || !enabled || suppressed || Event.current.rawType == EventType.KeyDown || Event.current.rawType == EventType.KeyUp ||
+                Event.current.type == EventType.Repaint && !collectHints) hoverStates[context].Text = null;
         }
         internal static GUIContent Content(string label)
         {return Rent(label,null,collectHints?HintFor(label):null);}
@@ -65,9 +102,51 @@ namespace ClothingFitPreview
             // An empty, non-interactive label supplies a tooltip to sliders and
             // text fields. It adds no control ID or layout entry and is clipped
             // by the same native GUI clip stack as the actual control.
-            bool before=GUI.enabled;GUI.enabled=true;
-            GUI.Label(rect,Rent(string.Empty,null,hint),GUIStyle.none);
-            GUI.enabled=before;
+            HintRect(rect,hint,BakeControls);
+        }
+
+        // Ask a native label inside the current scroll clip to confirm the hit.
+        // A disabled button can still explain itself, and closing the scroll
+        // group later in this repaint cannot erase the confirmed explanation.
+        internal static void HintRect(Rect rect,string hint,bool remember)
+        {
+            if (!collectHints || string.IsNullOrEmpty(hint) || !rect.Contains(Event.current.mousePosition)) return;
+            bool before=GUI.enabled;
+            string previous=remember ? GUI.tooltip : null;
+            try
+            {
+                GUI.enabled=true;
+                if (remember) GUI.tooltip=string.Empty;
+                GUI.Label(rect,Rent(string.Empty,null,hint),GUIStyle.none);
+                if (remember)
+                {
+                    if (GUI.tooltip==hint) hoverStates[hoverContext].ControlHint=hint;
+                    else GUI.tooltip=previous;
+                }
+            }
+            finally { GUI.enabled=before; }
+        }
+
+        internal static void HintButton(GUIContent content)
+        {
+            if (BakeControls && collectHints && content!=null)
+                HintRect(ExplainedGUILayout.GetLastRect(),content.tooltip,true);
+        }
+
+        internal static void HintToolbar(GUIContent[] choices)
+        {
+            if (!BakeControls || !collectHints || choices.Length==0) return;
+            Rect row=ExplainedGUILayout.GetLastRect();
+            Vector2 mouse=Event.current.mousePosition;
+            if (row.width<=0 || !row.Contains(mouse)) return;
+            // Keep the native toolbar's own hit where available. The equal-width
+            // fallback also supplies help on disabled and already-selected cells.
+            string nativeHint=GUI.tooltip;
+            foreach (GUIContent choice in choices)
+                if (!string.IsNullOrEmpty(choice.tooltip) && choice.tooltip==nativeHint)
+                { HintRect(row,nativeHint,true); return; }
+            int column=(int)((mouse.x-row.x)/row.width*choices.Length);
+            if (column>=0 && column<choices.Length) HintRect(row,choices[column].tooltip,true);
         }
         // By Claude (0.43.27): the Paint toolbar shows its explanation in a small
         // window above the pointer. It keeps its own hover timer, so the main
@@ -114,17 +193,16 @@ namespace ClothingFitPreview
             GUI.BringWindowToFront(windowId);
         }
 
-        internal static void DrawPopup(Rect localWindowBounds,UiTheme theme)
+        internal static void DrawPopup(Rect localWindowBounds,UiTheme theme,int context=0)
         {
             if(Event.current.type!=EventType.Repaint)return;
             bool blocked=!enabled||suppressed||GUIUtility.hotControl!=0||Input.GetMouseButton(0)||Input.GetMouseButton(1)||Input.GetMouseButton(2);
-            string tip=GUI.tooltip;
+            string tip=hoverStates[context].ControlHint ?? GUI.tooltip;
+            hoverStates[context].ControlHint=null;
             if(blocked||string.IsNullOrEmpty(tip)||!localWindowBounds.Contains(Event.current.mousePosition))
-            {hovered=null;return;}
+            {hoverStates[context].Text=null;return;}
             Vector2 mouse=Event.current.mousePosition;
-            if(hovered!=tip||(mouse-anchor).sqrMagnitude>36f)
-            {hovered=tip;since=Time.realtimeSinceStartup;anchor=mouse;return;}
-            if(Time.realtimeSinceStartup-since<.55f)return;
+            if(!hoverStates[context].Ready(tip,mouse,Time.frameCount,Time.realtimeSinceStartup))return;
             // The plugin window may deliberately be dragged partly off screen.
             // Keep its explanation inside both the window and the game view.
             Vector2 screenStart=GUIUtility.ScreenToGUIPoint(Vector2.zero);
@@ -178,14 +256,14 @@ namespace ClothingFitPreview
             if(label=="Show UVs")return "Draw the selected material's mesh edges over 2D view. The guide follows the UV set chosen in Paint tools, the material's tiling, and preview zoom and pan. It does not change the mesh, paint or exported image.";
             if(Start(label,"Refresh texture"))return "Read the texture currently assigned to this material again, including changes made in MaterialEditor. Compatible painting layers are kept. A different image size needs your decision before replacing work.";
             if(Start(label,"Find source")||Start(label,"Find material"))return "Type part of a name to narrow these choices. You can keep the source and material lists open together.";
-            if(Start(label,"Blur strength"))return "Choose how strongly each brush mark blends existing paint with its neighbouring pixels. Lower values soften gently. The protected original texture is not changed.";
+            if(Start(label,"Blur strength"))return "Choose how strongly each brush mark blends existing paint with its neighbouring pixels. Lower values soften gently. The protected base texture is not changed.";
             if(Start(label,"Blur amount"))return "How far each pixel blends with its neighbours, in texture pixels. Small values soften jagged edges and noise; large values make soft, wide transitions. Over the model, hold the middle mouse button and move up or down to change it while you paint (in 2D view, hold Left Shift too).";
             if(Start(label,"Path line color"))return "Color of the path's line on the model. Pick one that stands out from the texture you are painting. Display only; it is never painted."; // By Claude (0.43.64)
             if(Start(label,"Path point color"))return "Color of the path's square points on the model. Pick one that stands out from the texture. Display only.";
             if(Start(label,"Path diamond color"))return "Color of the diamonds that bend the path's lines. Pick one that stands out from the texture. Display only.";
             if(Start(label,"Path tool"))return "Click points on the model to draw straight lines between them, and drag the small diamond in the middle of a line to bend it into a curve. Then paint along the path (Stroke path) or select the area inside it (Make selection)."; // By Claude (0.43.62)
             if(Start(label,"Blur"))return "Drag to soften paint already on the active layer: hard edges, jagged lines, noise and harsh color borders. It blends neighbouring pixels instead of adding new paint, and works on the checked pieces in multi-mesh painting too. Softness and Smooth brush edges only shape new paint; Blur changes what is already there.";
-            if(Start(label,"Smear strength"))return "Choose how strongly Smear pulls existing paint along your stroke. Lower values blend gently. The protected original texture is not changed.";
+            if(Start(label,"Smear strength"))return "Choose how strongly Smear pulls existing paint along your stroke. Lower values blend gently. The protected base texture is not changed.";
             if(Start(label,"Smear"))return "Drag paint already on the active layer along your stroke to blend colors and soften edges. Empty parts of that layer do not supply paint. The fingertip symbol beside the pointer identifies this tool. Undo is available.";
             if(Start(label,"Brush shape"))return "Choose the round brush, a PNG shape, or a saved motif. Grayscale shapes apply your paint color. A motif saved with its original colors can paint those colors together.";
             if(Start(label,"Brush rotation")||Start(label,"Stamp rotation"))return "Turn the loaded brush image. The brush guide shows its current orientation on the model.";
@@ -203,7 +281,7 @@ namespace ClothingFitPreview
             if(label=="Unselected edges")return "Color of the unselected face edges while Always show edges is on. Hidden with that checkbox off; your color is kept for next time. Does not change the texture.";
             if(label=="Selection grid color")return "Choose a readable color for the selected-area grid on the 3D model and in the 2D view. Shared by Brush selection and Select by color. This changes only the guide, not the selection or paint. Kept between game sessions. Selection grid opacity controls how strongly it shows.";
             if(label=="Selection outline color"||label=="Selected edges")return "Color of selected-face edges, selection boxes and the 2D selection brush outline. These guides share this saved color. Selection grid color is separate. This does not change your paint.";
-            if(Start(label,"Brush selection"))return "Paint or erase a hard-edged area on the mesh or in the 2D view. Painting and Fill stay inside it. Shift switches between painting and erasing; a plus or minus beside the pointer shows which.";
+            if(Start(label,"Brush selection"))return "Paint, erase or drag a box to select texture pixels on the model or in 2D. Painting and Fill stay inside the selected area.";
             if(Start(label,"Face selection"))return "Click a face to select it, or drag a box and release to select the visible faces inside. Ctrl adds and Shift removes; the pointer shows a plus or minus. Selection is shown using edges, without covering the texture.";
             if(Start(label,"Show mirror plane"))return "Show the mirror's grid, tint and outline. In multi-mesh mode the guide fits all visible checked meshes. Nearer surfaces hide the guide behind them. Hiding the guide keeps the same mirror position and rotation for painting.";
             if(Start(label,"Fill opacity"))return "Choose how strongly the fill color is applied to the active layer. Fill stays inside your current selection when there is one.";
@@ -236,14 +314,14 @@ namespace ClothingFitPreview
             if(Start(label,"Show hidden meshes"))return "Include meshes currently hidden by clothing state or visibility settings.";
             if(Start(label,"Include other character meshes"))return "Also list body, face and other meshes, beyond clothing and accessories.";
             if(Start(label,"Highlight selected meshes"))return "Show a green overlay above the selected visible meshes to help you identify them, including surfaces behind other objects. Hidden meshes stay hidden. This only changes the display, not the mesh, material or exported textures.";
-            if(Start(label,"Show original")||Start(label,"Hold to show original"))return "Hold to compare the original texture with your edits.";
+            if(Start(label,"Show original")||Start(label,"Hold to show original"))return "Hold to compare the base texture with your edits.";
             if(Start(label,"X-ray"))return "Allow selection and painting through visible surfaces. For Drag, this changes the display only; its sphere already affects all eligible vertices inside it.";
             if(Start(label,"Mirror across")||Start(label,"Mirror painting across the character"))return "Repeat the edit on its matching opposite side of the character.";
             if(Start(label,"Paint")&&(label=="Paint"||Start(label,"Paint   ")))return "Paint on the active texture layer. Turn editing on first and select an unlocked layer.";
-            if(Start(label,"Eraser"))return "Remove paint from the active layer, revealing the layers and original texture underneath. The eraser symbol beside the pointer identifies this tool.";
+            if(Start(label,"Eraser"))return "Remove paint from the active layer, revealing the layers and base texture underneath. The eraser symbol beside the pointer identifies this tool.";
             if(Start(label,"Select area"))return "Limit texture painting and filling by brushing an area, selecting faces or UV islands, or selecting by color.";
             if(Start(label,"Select")&&(label=="Select"||Start(label,"Select   ")))return "Choose the area to paint or fill using a brush, faces, UV islands or color.";
-            if(Start(label,"Eyedropper"))return "Pick a color from the game view, including clothing, hair, scenery and lighting. The small pipette beside your pointer means color picking; a crossed mark means it is currently unavailable. Click the game view for its displayed color, or 2D view for its texture color without lighting. Other plugin controls are excluded.";
+            if(Start(label,"Eyedropper"))return TexturePaintingPanel.EyedropperToolHint;
             if(Start(label,"Click"))return "Click an element or drag a selection box. Ctrl adds to the selection; Shift removes from it. The selection pointer shows a plus or minus for that choice.";
             if(Start(label,"Lasso"))return "Draw a freehand loop around the elements you want to select. Ctrl adds; Shift removes. The selection pointer shows a plus or minus for that choice.";
             if(Start(label,"Vertices"))return "Select and edit individual mesh points.";
@@ -287,12 +365,12 @@ namespace ClothingFitPreview
             if(label=="Continue")return "Return to this texture and all of its current layers.";
             if(Start(label,"Save edits for this texture"))return "Save this listed texture with all of its layers and linked overtex1 edits so you can continue later. This does not save other listed textures.";
             if(Start(label,"Save edits for current texture"))return "Save the texture you are currently editing, including every layer and linked overtex1 edits. This is not limited to the selected layer.";
-            if(Start(label,"Add saved layers"))return "Add layers from saved texture edits above the layers already open. Your original texture and existing layers are kept. The saved layers must match this texture's type and size. Undo removes the addition.";
+            if(Start(label,"Add saved layers"))return "Add layers from saved texture edits above the layers already open. Your base texture and existing layers are kept. The saved layers must match this texture's type and size. Undo removes the addition.";
             if(Start(label,"Close texture edits"))return "Remove this texture's editing data from memory. Unsaved changes require confirmation; files already saved remain on disk.";
             if(Start(label,"Keep editing"))return "Cancel closing and keep these unsaved edits.";
             if(Start(label,"Discard edits"))return "Close these texture edits and discard changes that have not been saved.";
             if(Start(label,"2D view"))return "Expand the image you are about to paint, with separate views of its color and alpha channels.";
-            if(Start(label,"Add layer"))return "Add an empty painting layer above the current layers. The original texture stays protected underneath.";
+            if(Start(label,"Add layer"))return "Add an empty painting layer above the current layers. The base texture stays protected underneath.";
             if(label=="Move up"||label=="Move up ▲")return "Move the active layer higher in the stack so it is drawn over more layers.";
             if(label=="Move down"||label=="Move down ▼")return "Move the active layer lower in the stack.";
             if(Start(label,"Delete layer"))return "Remove the active layer. Undo can restore it.";
@@ -335,7 +413,7 @@ namespace ClothingFitPreview
     }
 
     // Alias this only in the plugin's UI files. Every call still goes through
-    // Unity's original layout/control implementation; this layer adds help text.
+    // Unity's layout and control handling. This layer adds help text.
     // By Claude (0.43.30): every control first checks UiFlow. While the Paint
     // toolbar's option row is being drawn, UiFlow places the control itself.
     internal static class ExplainedGUILayout
@@ -345,21 +423,33 @@ namespace ClothingFitPreview
         private static GUIContent[] C(string[] texts){var result=new GUIContent[texts.Length];for(int i=0;i<texts.Length;i++)result[i]=C(texts[i]);return result;}
         private static GUIContent[] C(GUIContent[] texts){var result=new GUIContent[texts.Length];for(int i=0;i<texts.Length;i++)result[i]=C(texts[i]);return result;}
         private static bool F{get{return UiFlow.Active;}}
-        public static bool Button(string text,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),null,options):NativeLayout.Button(C(text),options);}
-        public static bool Button(string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),style,options):NativeLayout.Button(C(text),style,options);}
-        public static bool Button(GUIContent content,params GUILayoutOption[] options){return F?UiFlow.Button(C(content),null,options):NativeLayout.Button(C(content),options);}
-        public static bool Button(GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Button(C(content),style,options):NativeLayout.Button(C(content),style,options);}
+        public static bool Button(string text,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),null,options):ScaledWindowControls.LayoutButton(C(text),null,options);}
+        public static bool Button(string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),style,options):ScaledWindowControls.LayoutButton(C(text),style,options);}
+        public static bool Button(GUIContent content,params GUILayoutOption[] options)
+        {
+            GUIContent c=C(content);bool clicked=F?UiFlow.Button(c,null,options):ScaledWindowControls.LayoutButton(c,null,options);
+            UiExplanations.HintButton(c);return clicked;
+        }
+        public static bool Button(GUIContent content,GUIStyle style,params GUILayoutOption[] options)
+        {
+            GUIContent c=C(content);bool clicked=F?UiFlow.Button(c,style,options):ScaledWindowControls.LayoutButton(c,style,options);
+            UiExplanations.HintButton(c);return clicked;
+        }
         public static bool RepeatButton(string text,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(text),null,options):NativeLayout.RepeatButton(C(text),options);}
         public static bool RepeatButton(GUIContent content,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(content),null,options):NativeLayout.RepeatButton(C(content),options);}
         public static bool RepeatButton(GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(content),style,options):NativeLayout.RepeatButton(C(content),style,options);} // By Claude (0.43.27)
-        public static bool Toggle(bool value,string text,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),null,options):NativeLayout.Toggle(value,C(text),options);}
-        public static bool Toggle(bool value,string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),style,options):NativeLayout.Toggle(value,C(text),style,options);}
-        public static bool Toggle(bool value,GUIContent content,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(content),null,options):NativeLayout.Toggle(value,C(content),options);}
-        public static bool Toggle(bool value,GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(content),style,options):NativeLayout.Toggle(value,C(content),style,options);}
-        public static void Label(string text,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),null);else NativeLayout.Label(C(text),options);}
-        public static void Label(string text,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),style);else NativeLayout.Label(C(text),style,options);}
-        public static void Label(GUIContent content,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),null);else NativeLayout.Label(C(content),options);}
-        public static void Label(GUIContent content,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),style);else NativeLayout.Label(C(content),style,options);}
+        public static bool Toggle(bool value,string text,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),null,options):ScaledWindowControls.LayoutToggle(value,C(text),null,options);}
+        public static bool Toggle(bool value,string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),style,options):ScaledWindowControls.LayoutToggle(value,C(text),style,options);}
+        public static bool Toggle(bool value,GUIContent content,params GUILayoutOption[] options)
+        {
+            GUIContent c=C(content);bool result=F?UiFlow.Toggle(value,c,null,options):ScaledWindowControls.LayoutToggle(value,c,null,options);
+            UiExplanations.HintButton(c);return result;
+        }
+        public static bool Toggle(bool value,GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(content),style,options):ScaledWindowControls.LayoutToggle(value,C(content),style,options);}
+        public static void Label(string text,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),null);else ScaledWindowControls.LayoutLabel(C(text),null,options);}
+        public static void Label(string text,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),style);else ScaledWindowControls.LayoutLabel(C(text),style,options);}
+        public static void Label(GUIContent content,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),null);else ScaledWindowControls.LayoutLabel(C(content),null,options);}
+        public static void Label(GUIContent content,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),style);else ScaledWindowControls.LayoutLabel(C(content),style,options);}
         public static void Label(Texture texture,params GUILayoutOption[] options){if(F)UiFlow.Label(texture,null);else NativeLayout.Label(texture,options);}
         public static void Label(Texture texture,GUIStyle style,params GUILayoutOption[] options){if(F)UiFlow.Label(texture,style);else NativeLayout.Label(texture,style,options);}
         public static float HorizontalSlider(float value,float left,float right,params GUILayoutOption[] options){float result=F?UiFlow.HorizontalSlider(value,left,right,null,null):NativeLayout.HorizontalSlider(value,left,right,options);UiExplanations.HintLastControl();return result;}
@@ -370,7 +460,11 @@ namespace ClothingFitPreview
         public static string TextField(string text,int max,GUIStyle style,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,max,style):NativeLayout.TextField(text,max,style,options);UiExplanations.HintLastControl();return result;}
         public static int Toolbar(int selected,string[] texts,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),null,options):NativeLayout.Toolbar(selected,C(texts),options);}
         public static int Toolbar(int selected,string[] texts,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);}
-        public static int Toolbar(int selected,GUIContent[] texts,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),null,options):NativeLayout.Toolbar(selected,C(texts),options);}
+        public static int Toolbar(int selected,GUIContent[] texts,params GUILayoutOption[] options)
+        {
+            GUIContent[] choices=C(texts);int result=F?UiFlow.Toolbar(selected,choices,null,options):NativeLayout.Toolbar(selected,choices,options);
+            UiExplanations.HintToolbar(choices);return result;
+        }
         public static int Toolbar(int selected,GUIContent[] texts,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);}
         public static int SelectionGrid(int selected,string[] texts,int columns,params GUILayoutOption[] options){return F?UiFlow.SelectionGrid(selected,C(texts),columns,null):NativeLayout.SelectionGrid(selected,C(texts),columns,options);}
         public static int SelectionGrid(int selected,string[] texts,int columns,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.SelectionGrid(selected,C(texts),columns,style):NativeLayout.SelectionGrid(selected,C(texts),columns,style,options);}

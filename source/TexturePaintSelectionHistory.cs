@@ -87,7 +87,7 @@ namespace ClothingFitPreview
                 before = last.Selection.Base;
                 historyBytes -= last.Bytes; undo.RemoveLast(); estimateDirty = true;
             }
-            SelectionStep step = BuildSelectionStep(before);
+            SelectionStep step = BuildSelectionStep(before, ColorSelectionMask, SelectionByBrush, SelectionByColor, ColorSelectionEnabled);
             if (step == null) return false;
             step.Coalesce = coalesce; step.Base = coalesce != null ? before : null;
             long bytes = 512 + (long)(step.BeforeTiles.Count + step.AfterTiles.Count) * TileSize * TileSize;
@@ -98,52 +98,52 @@ namespace ClothingFitPreview
             return true;
         }
 
-        private SelectionStep BuildSelectionStep(SelectionMark before)
+        private SelectionStep BuildSelectionStep(SelectionMark before, byte[] afterMask, bool afterBrush, bool afterColor, bool afterEnabled, List<int> changedTiles = null)
         {
-            byte[] a = before.Mask, b = ColorSelectionMask;
+            byte[] a = before.Mask, b = afterMask;
             var step = new SelectionStep
             {
                 Width = Width, Height = Height, BeforeNull = a == null, AfterNull = b == null,
                 BeforeByBrush = before.ByBrush, BeforeByColor = before.ByColor,
-                AfterByBrush = SelectionByBrush, AfterByColor = SelectionByColor
+                AfterByBrush = afterBrush, AfterByColor = afterColor
             };
             bool changed = step.BeforeNull != step.AfterNull || step.BeforeByBrush != step.AfterByBrush || step.BeforeByColor != step.AfterByColor;
             if (before.TrackEnabled)
             {
                 step.BeforeEnabled = before.Enabled;
-                step.AfterEnabled = ColorSelectionEnabled;
-                changed |= before.Enabled != ColorSelectionEnabled;
+                step.AfterEnabled = afterEnabled;
+                changed |= before.Enabled != afterEnabled;
             }
             if (a != b)
             {
                 int cols = (Width + TileSize - 1) / TileSize, rows = (Height + TileSize - 1) / TileSize;
-                for (int ty = 0; ty < rows; ty++)
-                    for (int tx = 0; tx < cols; tx++)
+                int count = changedTiles == null ? cols * rows : changedTiles.Count;
+                for (int n = 0; n < count; n++)
+                {
+                    int key = changedTiles == null ? n : changedTiles[n];
+                    int tx = key % cols, ty = key / cols;
+                    int x0 = tx * TileSize, y0 = ty * TileSize, x1 = Math.Min(Width, x0 + TileSize), y1 = Math.Min(Height, y0 + TileSize);
+                    bool differs = changedTiles != null;
+                    for (int y = y0; y < y1 && !differs; y++)
                     {
-                        int x0 = tx * TileSize, y0 = ty * TileSize, x1 = Math.Min(Width, x0 + TileSize), y1 = Math.Min(Height, y0 + TileSize);
-                        bool differs = false;
-                        for (int y = y0; y < y1 && !differs; y++)
+                        int row = y * Width;
+                        for (int x = x0; x < x1; x++)
                         {
-                            int row = y * Width;
-                            for (int x = x0; x < x1; x++)
-                            {
-                                int i = row + x;
-                                if ((a == null ? 0 : a[i]) != (b == null ? 0 : b[i])) { differs = true; break; }
-                            }
+                            int i = row + x;
+                            if ((a == null ? 0 : a[i]) != (b == null ? 0 : b[i])) { differs = true; break; }
                         }
-                        if (!differs) continue;
-                        byte[] old = new byte[TileSize * TileSize], now = new byte[TileSize * TileSize];
-                        for (int y = y0; y < y1; y++)
-                            for (int x = x0; x < x1; x++)
-                            {
-                                int i = y * Width + x, local = (y - y0) * TileSize + (x - x0);
-                                old[local] = a == null ? (byte)0 : a[i];
-                                now[local] = b == null ? (byte)0 : b[i];
-                            }
-                        int key = ty * cols + tx;
-                        step.BeforeTiles.Add(key, old); step.AfterTiles.Add(key, now);
-                        changed = true;
                     }
+                    if (!differs) continue;
+                    byte[] old = new byte[TileSize * TileSize], now = new byte[TileSize * TileSize];
+                    for (int y = y0; y < y1; y++)
+                    {
+                        int src = y * Width + x0, dest = (y - y0) * TileSize;
+                        if (a != null) Buffer.BlockCopy(a, src, old, dest, x1 - x0);
+                        if (b != null) Buffer.BlockCopy(b, src, now, dest, x1 - x0);
+                    }
+                    step.BeforeTiles.Add(key, old); step.AfterTiles.Add(key, now);
+                    changed = true;
+                }
             }
             if (before.FaceSet != null)
             {

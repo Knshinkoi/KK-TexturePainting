@@ -18,13 +18,14 @@ namespace ClothingFitPreview
         {
             internal readonly Dictionary<Texture, NormalMapInput> Assigned = new Dictionary<Texture, NormalMapInput>();
             internal readonly Dictionary<TexturePaintDocument, ImageData> Working = new Dictionary<TexturePaintDocument, ImageData>();
+            internal bool Main, Detail;
             internal long Bytes;
         }
 
         private FormNormalSources CaptureFormNormalSources(BakePiece piece, MeshData mesh, Material material, bool main, bool detail,
             FormNormalCapture capture)
         {
-            if (!material || mesh == null || mesh.Positions.Length != piece.Positions.Length ||
+            if (!material || mesh == null || mesh.UV0 == null || mesh.UV0.Length != piece.Positions.Length || mesh.Positions.Length != piece.Positions.Length ||
                 mesh.Triangles.Length != piece.Triangles.Length) return null;
             string shader = material.shader ? material.shader.name : "";
             bool standard = shader == "Standard" || shader == "Standard (Specular setup)";
@@ -178,14 +179,26 @@ namespace ClothingFitPreview
 
             internal AmbientOcclusionBake.TexelSample Sampler(Vector3 light, Func<bool> cancel)
             {
-                V3 aim = new V3(light.x, light.y, light.z).Normalized;
+                Vector3 aim = light.normalized;
+                NormalDelta delta = DeltaSampler(cancel);
+                return delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    return Mathf.Clamp01((-Vector3.Dot(delta(face, a, b, c, weights), aim) - .006f) * 3.5f);
+                };
+            }
+
+            internal delegate Vector3 NormalDelta(int face, int a, int b, int c, Vector3 weights);
+
+            internal NormalDelta DeltaSampler(Func<bool> cancel)
+            {
                 FaceFrame[] faces = CaptureFrames(cancel);
                 V2[] mainUv = main == null || main.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
                 V2[] detailUv = detail == null || detail.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
                 return delegate(int face, int a, int b, int c, Vector3 weights)
                 {
                     FaceFrame frame = faces[face];
-                    V3 n = Interpolate(mesh.Normals, a, b, c, weights).Normalized;
+                    V3 n = mesh.Normals != null && mesh.Normals.Length == mesh.Positions.Length ?
+                        Interpolate(mesh.Normals, a, b, c, weights).Normalized : frame.Normal;
                     if (n.LengthSquared < 1e-8f) n = frame.Normal;
                     float hand = frame.HasVertexTangents ?
                         mesh.Handedness[a] * weights.x + mesh.Handedness[b] * weights.y + mesh.Handedness[c] * weights.z : 0f;
@@ -194,7 +207,7 @@ namespace ClothingFitPreview
                     if (t.LengthSquared < 1e-8f)
                     {
                         t = (frame.Du - n * V3.Dot(frame.Du, n)).Normalized;
-                        if (t.LengthSquared < 1e-8f) return 0f;
+                        if (t.LengthSquared < 1e-8f) return Vector3.zero;
                         hand = 0f;
                     }
                     V3 bitangent = V3.Cross(n, t);
@@ -205,11 +218,8 @@ namespace ClothingFitPreview
                     if (main != null && detail != null)
                         mapped = NormalMath.Blend(mapped, NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)));
 
-                    // Local darkening from normal tilt, with the unperturbed
-                    // surface as the reference so a flat map adds no shade.
-                    float delta = V3.Dot(n, aim) * (1f - mapped.Z) - V3.Dot(t, aim) * mapped.X -
-                        V3.Dot(bitangent, aim) * mapped.Y * (hand < 0f ? -1f : 1f);
-                    return Mathf.Clamp01((delta - .006f) * 3.5f);
+                    V3 delta = n * (mapped.Z - 1f) + t * mapped.X + bitangent * (mapped.Y * (hand < 0f ? -1f : 1f));
+                    return new Vector3(delta.X, delta.Y, delta.Z);
                 };
             }
 

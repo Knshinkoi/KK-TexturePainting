@@ -11,21 +11,21 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.72")]
+    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.156")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess("Koikatu")]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {
-        private const string DisplayTitle="Texture Painting 0.50.72";
-        private const string InitialMessage="Choose a character, then create or open a texture painting project.";
+        private const string DisplayTitle="Texture Painting 0.50.156";
+        private const string InitialMessage="Choose a character or Studio item, then create or open a texture painting project.";
         // Existing hover descriptions use section 5 for Texture Painting.
         private const int PaintingExplanations = 5;
         private ConfigEntry<KeyboardShortcut> shortcut;
         private ConfigEntry<bool> solidUI, blockOtherShortcuts;
         private bool enableExplanations=true,showLatestEvent;
-        private bool PaintConfirmationPending {get{return texturePainting!=null&&texturePainting.HasPendingConfirmation;}}
+        private bool PaintConfirmationPending {get{return visible && texturePainting!=null && texturePainting.HasPendingConfirmation;}}
         private UiTheme theme;
         private bool visible,windowDrag,resizing;
         private UiInputShield inputShield;
@@ -38,6 +38,7 @@ namespace ClothingFitPreview
         private int resizeControl;
         private SelectionHighlight highlight;
         private readonly List<Renderer> highlightWanted=new List<Renderer>();
+        private readonly Dictionary<Renderer,List<int>> highlightSlots=new Dictionary<Renderer,List<int>>(); // By Claude (0.50.116)
         private Vector2 scroll,eventScroll;
         private string status=InitialMessage;
         private EditorContext editorContext;
@@ -56,6 +57,8 @@ namespace ClothingFitPreview
             PluginOutputPaths.Initialize(Config);
             PaintMemoryPreferences.Initialize(Config);
             PaintEdgePreferences.Initialize(Config); // By Claude (0.43.34)
+            RainbowPreferences.Initialize(Config); // By Claude (0.50.155)
+            LiningPreferences.Initialize(Config);
             PenPressure.Initialize(Config); // By Claude (0.43.22)
             PaintToolbar.Initialize(Config); // By Claude (0.43.27)
             ReferenceOverlay.Initialize(Config); // By Claude (0.50.24)
@@ -97,17 +100,24 @@ namespace ClothingFitPreview
             SyncHighlight();
         }
 
+        private void OnApplicationFocus(bool focused)
+        {
+            if (!focused && texturePainting != null) texturePainting.CancelBrushBoxPress();
+        }
+
         private void ClosePanel()
         {
             if (PaintConfirmationPending) { closeRequested = false; return; }
+            visible=false;
+            if(texturePainting!=null)texturePainting.SetWindowActive(false);
+            CameraInputGuard.Release(this);
             if(texturePainting!=null){texturePainting.FinishFloatingPointer();texturePainting.FinishFloatingLayersPointer();}
             ReferenceOverlay.FinishPointer();
             Try(StopTexturePainting);
-            visible=false;
             OtherPluginShortcutGuard.WindowOpen=false;
             closeRequested=toggleMinimizeRequested=false;
             FinishMainResize();FinishScaledTitleDrag();windowDrag=false;
-            CameraInputGuard.Release(this);DisposeHighlight();DisposeInputShield();
+            DisposeHighlight();DisposeInputShield();
         }
 
         private void OnDisable()
@@ -137,9 +147,26 @@ namespace ClothingFitPreview
             try{action();}catch(Exception ex){Logger.LogError(ex);}
         }
         private void OnDestroy(){CleanupEditorResource(ColorPreferences.Flush);CleanupEditorResource(ReferenceOverlay.Dispose);OnDisable();CleanupEditorResource(ToolCursorBadge.ReleaseAll);}
-        private static ChaControl Character()
+        private static ChaControl Character(out OCIItem item)
         {
-            if(StudioAPI.InsideStudio){if(!StudioAPI.StudioLoaded)return null;var chars=StudioAPI.GetSelectedObjects().OfType<OCIChar>().ToArray();return chars.Length==1?chars[0].charInfo:null;}
+            item = null;
+            if (StudioAPI.InsideStudio)
+            {
+                if (!StudioAPI.StudioLoaded) return null;
+                ObjectCtrlInfo only = null;
+                OCIChar actor = null;
+                int count = 0, actors = 0;
+                foreach (var entry in StudioAPI.GetSelectedObjects())
+                {
+                    only = entry;
+                    count++;
+                    if (entry is OCIChar) { actor = (OCIChar)entry; actors++; }
+                }
+                // Preserve the existing character selection rule. An item must be selected on its own.
+                if (actors == 1) return actor.charInfo;
+                if (count == 1) item = only as OCIItem;
+                return null;
+            }
             return MakerAPI.InsideAndLoaded?MakerAPI.GetCharacterControl():null;
         }
         private void OnGUI()
@@ -205,6 +232,7 @@ namespace ClothingFitPreview
                     texturePainting.DrawFloatingLayers(theme,floatingLayers,!PaintConfirmationPending); // By Claude (0.50.20)
                 GUI.enabled=previousEnabled;
                 if (texturePainting != null) texturePainting.DrawQuickColor(theme, !hadConfirmation && !closeRequested);
+                if (texturePainting != null && !minimized) texturePainting.DrawLayerSwitchToast(theme); // By Claude (0.50.109): F / V layer name
                 if(texturePainting!=null && texturePainting.BrushEditorOpen)
                 {
                     texturePainting.DrawBrushEditor(theme,enableExplanations);
@@ -273,6 +301,8 @@ namespace ClothingFitPreview
             if(texturePainting!=null)texturePainting.DrawPaintProgress(theme,!PaintConfirmationPending);
             if(showLatestEvent)DrawEvents();
             GUILayout.EndArea();
+            if(texturePainting!=null)texturePainting.DrawProjectDragGhost(theme,new Rect(0,0,window.width,window.height)); // By Claude (0.50.96): drag card on top
+            if(texturePainting!=null)texturePainting.DrawInventoryHoverPreview(theme,new Rect(0,0,window.width,window.height)); // By Claude (0.50.152)
             DrawScaleControls();
             if(windowScale==1f&&!resizing)GUI.DragWindow(new Rect(0,0,window.width-74,22));
             if(!attachedChecklist.Contains(new Vector2(Input.mousePosition.x,Screen.height-Input.mousePosition.y)))
@@ -359,20 +389,35 @@ namespace ClothingFitPreview
         }
         private void SyncHighlight()
         {
-            if(!visible||minimized){DisposeHighlight();return;}
+            if(!visible){DisposeHighlight();return;}
+            if(minimized){SyncMinimizedHighlight();return;} // By Claude (0.50.117)
             highlightWanted.Clear();
+            highlightSlots.Clear();
+            float highlightStrength=1f;
             int highlightSlot=-1;
+            var highlightTint=HighlightTint.Point; // By Claude (0.50.150)
             if(texturePainting!=null && !PaintConfirmationPending)
             {
                 Renderer helperMesh;
                 var helperPointer=new Vector2(Input.mousePosition.x,Screen.height-Input.mousePosition.y);
                 if(!windowDrag && !resizing && texturePainting.TryGetChecklistHover(helperPointer,out helperMesh,out highlightSlot))
+                {
                     highlightWanted.Add(helperMesh);
+                    highlightTint=highlightSlot>=0?HighlightTint.Material:HighlightTint.Mesh; // By Claude (0.50.150)
+                }
                 else if(texturePainting.InProjectWork)
                 {
                     var mouse=new Vector2(Input.mousePosition.x,Screen.height-Input.mousePosition.y);
                     if(!windowDrag && !resizing && WindowOnScreen.Contains(mouse))
+                    {
                         texturePainting.CollectWorkHover(mouse,highlightWanted,out highlightSlot);
+                        // By Claude (0.50.150): blue for a mesh row, lavender for a material row, green for whole items.
+                        if(highlightWanted.Count>0 && !texturePainting.WorkHoverWholeItem)
+                            highlightTint=highlightSlot>=0?HighlightTint.Material:HighlightTint.Mesh;
+                    }
+                    // By Claude (0.50.116): the layer stack header's 1-second light, when no list row is pointed at.
+                    if(highlightWanted.Count==0)texturePainting.CollectStackFlash(highlightWanted,highlightSlots,out highlightStrength);
+                    if(highlightSlots.Count==0)highlightStrength=1f;
                 }
                 else
                 {
@@ -382,8 +427,23 @@ namespace ClothingFitPreview
             }
             else{DisposeHighlight();return;}
             if(highlightWanted.Count==0){DisposeHighlight();return;}
-            try{if(highlight==null)highlight=new SelectionHighlight();highlight.Set(highlightWanted,highlightSlot);}
+            // By Claude (0.50.149): only the stack flash fills highlightSlots; it is drawn orange.
+            if(highlightSlots.Count>0)highlightTint=HighlightTint.StackFlash;
+            try{if(highlight==null)highlight=new SelectionHighlight();highlight.Set(highlightWanted,highlightSlot,highlightSlots.Count>0?highlightSlots:null,highlightStrength,highlightTint);}
             catch(Exception ex){DisposeHighlight();status="Selection highlighting unavailable: "+ex.Message;if(texturePainting!=null)texturePainting.StopProjectHighlight();}
+        }
+        // By Claude (0.50.117): a detached Layers window stays open while this window is minimized,
+        // so its layer stack header keeps lighting the model.
+        private void SyncMinimizedHighlight()
+        {
+            highlightWanted.Clear();
+            highlightSlots.Clear();
+            float strength=1f;
+            if(texturePainting!=null && !PaintConfirmationPending && texturePainting.InProjectWork && floatingLayers.width>0)
+                texturePainting.CollectStackFlash(highlightWanted,highlightSlots,out strength);
+            if(highlightWanted.Count==0){DisposeHighlight();return;}
+            try{if(highlight==null)highlight=new SelectionHighlight();highlight.Set(highlightWanted,-1,highlightSlots,strength,HighlightTint.StackFlash);} // By Claude (0.50.149): orange
+            catch(Exception ex){DisposeHighlight();status="Selection highlighting unavailable: "+ex.Message;texturePainting.StopProjectHighlight();}
         }
         private void DisposeHighlight(){highlightWanted.Clear();var old=highlight;highlight=null;if(old!=null)old.Dispose();}
         private void SyncInputShield()
