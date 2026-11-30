@@ -1,6 +1,6 @@
 # KK Texture Painting
 
-A standalone texture painter for Koikatu Character Maker and CharaStudio. Paint characters and Studio items in 3D or in the 2D texture view, work with layers, and open painting projects created with Clothing Fit 0.50.72.
+A standalone texture painter for Koikatu Character Maker and CharaStudio. Paint characters and Studio items in 3D or in the 2D texture view
 
 ## Install
 
