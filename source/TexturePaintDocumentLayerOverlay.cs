@@ -39,13 +39,27 @@ namespace ClothingFitPreview
 
         internal byte[] RenderLayerOverlay()
         {
+            var rgba = RenderLayerOverlayOrEmpty();
+            if (rgba == null) throw new InvalidOperationException("These layers have no visible color to export.");
+            return rgba;
+        }
+
+        private byte[] RenderLayerOverlayOrEmpty()
+        {
             var rgba = new byte[checked(Width * Height * 4)];
             var stack = new VisibleTileStack();
             bool found = false;
             for (int key = 0; key < OverlayTileCount; ++key)
                 found |= WriteOverlayTile(key, stack, rgba);
-            if (!found) throw new InvalidOperationException("These layers have no visible color to export.");
-            return rgba;
+            return found ? rgba : null;
+        }
+
+        internal byte[] RenderSkinPlacementBase()
+        {
+            foreach (var layer in Layers)
+                if (layer.Visible && layer.Opacity > 0 && layer.Tiles.Count != 0)
+                    return RenderLayerOverlayOrEmpty();
+            return null;
         }
 
         private bool WriteOverlayTile(int key, VisibleTileStack stack, byte[] output)
@@ -55,10 +69,11 @@ namespace ClothingFitPreview
             int x0, y0, x1, y1;
             GetTileBounds(key, out x0, out y0, out x1, out y1);
             bool found = false;
+            bool skinOverlay = TexturePaintingPanel.IsOverlayProperty(Property);
             for (int y = y0; y < y1; y++)
                 for (int x = x0; x < x1; x++)
                 {
-                    var paint = stack.Sample(((y - y0) * TileSize + x - x0) * 8);
+                    var paint = stack.Sample(((y - y0) * TileSize + x - x0) * 8, skinOverlay);
                     // PNG has one shared opacity. For individual RGB channel edits
                     // keep each channel's contribution over transparent black.
                     float coverage = Math.Max(paint.Red.Coverage, Math.Max(paint.Green.Coverage, paint.Blue.Coverage));

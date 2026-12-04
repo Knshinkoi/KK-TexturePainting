@@ -96,7 +96,7 @@ namespace ClothingFitPreview
                 return count!=0;
             }
 
-            internal LayerPaintPixel Sample(int at)
+            internal LayerPaintPixel Sample(int at, bool skinOverlay = false)
             {
                 var p=new LayerPaintPixel();
                 ComposeWeights(entries,count,at,channelWeights);
@@ -104,6 +104,25 @@ namespace ClothingFitPreview
                 {
                     var tile=entries[i].Tile;var layer=entries[i].Layer;
                     float r,g,b; Adjust(tile,at,layer.Hue,layer.Saturation,layer.Brightness,layer.Contrast,out r,out g,out b);
+                    // An RGBA placement stores source alpha in weight A. Its RGB weights
+                    // were normalized for the flat document and can be 255 at a soft edge.
+                    if (skinOverlay && layer.Imported && tile[at+3] == 255 && tile[at+4] > 0 &&
+                        tile[at+4] >= tile[at+7] && tile[at+4] == tile[at+5] && tile[at+5] == tile[at+6])
+                    {
+                        float amount = channelWeights[i*4+3];
+                        if (amount <= 0) continue;
+                        float visibility = 1 - p.Alpha.Coverage + p.Alpha.Premultiplied / 255f;
+                        float previous = visibility * Math.Max(p.Red.Coverage, Math.Max(p.Green.Coverage,p.Blue.Coverage));
+                        p.Red.Premultiplied *= visibility;
+                        p.Green.Premultiplied *= visibility;
+                        p.Blue.Premultiplied *= visibility;
+                        p.Red.Coverage = p.Green.Coverage = p.Blue.Coverage = previous;
+                        p.Alpha = default(LayerChannel);
+                        p.Red.Add(r,amount);
+                        p.Green.Add(g,amount);
+                        p.Blue.Add(b,amount);
+                        continue;
+                    }
                     p.Red.Add(r,channelWeights[i*4]);
                     p.Green.Add(g,channelWeights[i*4+1]);
                     p.Blue.Add(b,channelWeights[i*4+2]);

@@ -172,7 +172,7 @@ namespace ClothingFitPreview
                 default: return "ksox:FaceUnder";
             }
         }
-        private static bool IsOverlayProperty(string property) { return property != null && property.StartsWith("ksox:", StringComparison.Ordinal); }
+        internal static bool IsOverlayProperty(string property) { return property != null && property.StartsWith("ksox:", StringComparison.Ordinal); }
         private static int OverlayTypeOf(string property)
         {
             for (int type = 1; type <= 4; type++) if (OverlayProperty(type) == property) return type;
@@ -307,7 +307,7 @@ namespace ClothingFitPreview
             if (Time.realtimeSinceStartup < nextOverlaySync) return;
             // By Claude (0.41.7): refresh faster while a stroke is shown live.
             bool stroking = document != null && IsOverlayProperty(document.Property) && (document.InStroke || gesture || Busy);
-            nextOverlaySync = Time.realtimeSinceStartup + (stroking ? .1f : .2f);
+            nextOverlaySync = Time.realtimeSinceStartup + (skinGpuHandle != IntPtr.Zero && placementOverlayDirty ? .067f : stroking ? .1f : .2f);
             var wanted = new Dictionary<int, TexturePaintDocument>();
             if (character)
                 foreach (var entry in documents.Values)

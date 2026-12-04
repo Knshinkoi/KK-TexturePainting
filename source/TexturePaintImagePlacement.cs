@@ -93,6 +93,9 @@ namespace ClothingFitPreview
             return true;
         }
 
+        // The pixel array is immutable for the duration of a placement.
+        internal ImagePlacement Snapshot() { return (ImagePlacement)MemberwiseClone(); }
+
         internal void Dispose()
         {
             if (Image) UnityEngine.Object.Destroy(Image);
@@ -263,6 +266,7 @@ namespace ClothingFitPreview
 
         private void ReleasePlacementTextures()
         {
+            ResetSkinImagePlacement();
             if (placementRt) { placementRt.Release(); UnityEngine.Object.Destroy(placementRt); }
             placementRt = null;
             if (placementMaskTexture) UnityEngine.Object.Destroy(placementMaskTexture);
@@ -327,6 +331,7 @@ namespace ClothingFitPreview
             if (!Placing) return;
             if (placement.Projector != null) { RenderProjectionPlacement(); return; } // By Claude (0.50.167)
             if (placement.NormalImage) { RenderNormalPlacement(); return; }
+            if (ViewingOverlay && !TransformingLayer) { RenderSkinImagePlacement(); return; }
             Texture source = PlacementBase();
             if (!source) return;
             int w = document.Width, h = document.Height;
@@ -391,6 +396,106 @@ namespace ClothingFitPreview
                 placementKey = key; placementOverlayDirty = true;
                 if (mode == ClothingMaskMode) DirtyClothingMaskPreview();
             }
+        }
+
+        private byte[] skinPlacementBase, skinPlacementPixels;
+        private long skinPlacementRevision = -1;
+        private Texture2D skinPlacementUpload;
+        private IEnumerator<int> skinPlacementRows;
+        private PlacementPreviewState skinPlacementState;
+        private bool hasSkinPlacementState;
+
+        private long SkinPlacementBytes()
+        {
+            return (skinPlacementBase == null ? 0L : skinPlacementBase.LongLength) +
+                (skinPlacementPixels == null ? 0L : skinPlacementPixels.LongLength) +
+                (skinPlacementUpload ? (long)skinPlacementUpload.width * skinPlacementUpload.height * 4 : 0L);
+        }
+
+        private void ResetSkinImagePlacement()
+        {
+            ReleaseSkinGpu(); skinGpuFailure = null;
+            if (skinPlacementRows != null) skinPlacementRows.Dispose();
+            skinPlacementRows = null;
+            skinPlacementBase = skinPlacementPixels = null;
+            skinPlacementRevision = -1;
+            hasSkinPlacementState = false;
+            if (skinPlacementUpload) UnityEngine.Object.Destroy(skinPlacementUpload);
+            skinPlacementUpload = null;
+        }
+
+        private static void BlendSkinPlacementPixel(byte[] pixels, int at, float red, float green, float blue, byte alpha)
+        {
+            if (alpha == 0) return;
+            float below = pixels[at+3] * (1f - alpha / 255f);
+            float combined = alpha + below;
+            pixels[at] = TexturePaintDocument.RoundByte((Mathf.RoundToInt(red) * alpha + pixels[at] * below) / combined);
+            pixels[at+1] = TexturePaintDocument.RoundByte((Mathf.RoundToInt(green) * alpha + pixels[at+1] * below) / combined);
+            pixels[at+2] = TexturePaintDocument.RoundByte((Mathf.RoundToInt(blue) * alpha + pixels[at+2] * below) / combined);
+            pixels[at+3] = TexturePaintDocument.RoundByte(combined);
+        }
+
+        // KSOX takes straight RGBA. A Sprite blend into an empty render target
+        // multiplies RGB by alpha, which the skin shader then applies a second time.
+        private void RenderSkinImagePlacement()
+        {
+            var p = placement;
+            bool masked = UpdatePlacementMask();
+            int w = document.Width, h = document.Height;
+            var state = new PlacementPreviewState {
+                Center=p.Center, Angle=p.Angle, ScaleX=p.ScaleX, ScaleY=p.ScaleY,
+                Tile=p.Tile, FlipX=p.FlipX, FlipY=p.FlipY, Width=w, Height=h,
+                Revision=document.GpuRevision, MaskKey=masked ? placementMaskKey : null,
+                Linear=QualitySettings.activeColorSpace == ColorSpace.Linear
+            };
+            if (DrawSkinGpu(state,masked ? placementMask : null)) return;
+            if (skinPlacementRows == null)
+            {
+                if (hasSkinPlacementState && state.Matches(skinPlacementState) && placementRt && placementRt.IsCreated()) return;
+                int length = checked(w * h * 4);
+                if (skinPlacementPixels == null || skinPlacementPixels.Length != length)
+                {
+                    EnsureWorkspaceGrowth((long)length * 3);
+                    skinPlacementPixels = new byte[length];
+                }
+                if (!hasSkinPlacementState || skinPlacementRevision != state.Revision ||
+                    w != skinPlacementState.Width || h != skinPlacementState.Height)
+                {
+                    skinPlacementBase = document.RenderSkinPlacementBase();
+                    skinPlacementRevision = state.Revision;
+                }
+                if (skinPlacementBase == null) Array.Clear(skinPlacementPixels, 0, length);
+                else Buffer.BlockCopy(skinPlacementBase, 0, skinPlacementPixels, 0, length);
+                skinPlacementState = state;
+                hasSkinPlacementState = true;
+                skinPlacementRows = RasterizeImageRows(p.Snapshot(), document, 15, masked ? placementMask : null,
+                    null, skinPlacementPixels, false, null).GetEnumerator();
+            }
+            // Finish one coherent transform even during a drag, then pick up the newest.
+            long deadline = System.Diagnostics.Stopwatch.GetTimestamp() + System.Diagnostics.Stopwatch.Frequency / 250;
+            do
+            {
+                if (skinPlacementRows.MoveNext()) continue;
+                skinPlacementRows.Dispose();
+                skinPlacementRows = null;
+                if (skinPlacementState.Width != w || skinPlacementState.Height != h || skinPlacementRevision != state.Revision) return;
+                if (!skinPlacementUpload || skinPlacementUpload.width != w || skinPlacementUpload.height != h)
+                {
+                    if (skinPlacementUpload) UnityEngine.Object.Destroy(skinPlacementUpload);
+                    skinPlacementUpload = new Texture2D(w,h,TextureFormat.RGBA32,false,false) { hideFlags=HideFlags.HideAndDontSave };
+                }
+                skinPlacementUpload.LoadRawTextureData(skinPlacementPixels);
+                skinPlacementUpload.Apply(false, false);
+                EnsurePlacementUploadTarget(w,h);
+                var previous = RenderTexture.active;
+                bool oldSrgb = GL.sRGBWrite;
+                try { GL.sRGBWrite = state.Linear; Graphics.Blit(skinPlacementUpload, placementRt); }
+                finally { GL.sRGBWrite = oldSrgb; RenderTexture.active = previous; }
+                placementOverlayDirty = true;
+                nextReferenceRefresh = 0;
+                lastInspect = -1;
+                return;
+            } while (System.Diagnostics.Stopwatch.GetTimestamp() < deadline);
         }
 
         // Copies of the image needed to cover the texture when tiling.
@@ -476,8 +581,19 @@ namespace ClothingFitPreview
 
         private void CopyPlacementToOverlay(OverlayEdit edit, int type)
         {
-            if (!placementOverlayDirty) return;
-            placementOverlayDirty = false;
+            if (skinGpuHandle != IntPtr.Zero)
+            {
+                var wanted = OverlaySeams(edit, edit.Document);
+                edit.SeamPairs = wanted;
+                if (wanted != skinGpuSeams || !placementOverlayDirty) return;
+                SkinOverlayBridge.SetPreview(character,type,wanted != null && wanted.Length != 0 ? skinGpuPadded : skinGpuFlat);
+                SkinOverlayBridge.Rebuild(character,type);
+                edit.Revision = -1;
+                placementOverlayDirty = false;
+                return;
+            }
+            uint[] seams = skinPlacementUpload ? OverlaySeams(edit, edit.Document) : null;
+            if (!placementOverlayDirty && (!skinPlacementUpload || ReferenceEquals(edit.SeamPairs, seams))) return;
             var doc = edit.Document;
             if (!edit.Texture || edit.Texture.width != doc.Width || edit.Texture.height != doc.Height)
             {
@@ -485,12 +601,25 @@ namespace ClothingFitPreview
                 edit.Texture = new Texture2D(doc.Width, doc.Height, TextureFormat.RGBA32, false, false)
                 { name = "Clothing Fit " + OverlayLabel(type), hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp };
             }
-            var previous = RenderTexture.active;
-            try { RenderTexture.active = placementRt; edit.Texture.ReadPixels(new Rect(0, 0, doc.Width, doc.Height), 0, 0, false); edit.Texture.Apply(false, false); }
-            finally { RenderTexture.active = previous; }
+            if (skinPlacementUpload)
+            {
+                byte[] pixels = skinPlacementUpload.GetRawTextureData();
+                if (seams != null && seams.Length != 0)
+                    pixels = TexturePaintGpuSeams.ApplyOverEmpty(pixels, seams, out edit.Padded);
+                edit.Texture.LoadRawTextureData(pixels);
+                edit.Texture.Apply(false, false);
+            }
+            else
+            {
+                var previous = RenderTexture.active;
+                try { RenderTexture.active = placementRt; edit.Texture.ReadPixels(new Rect(0, 0, doc.Width, doc.Height), 0, 0, false); edit.Texture.Apply(false, false); }
+                finally { RenderTexture.active = previous; }
+            }
             SkinOverlayBridge.SetPreview(character, type, edit.Texture);
             SkinOverlayBridge.Rebuild(character, type);
             edit.Revision = -1;
+            if (skinPlacementUpload) edit.SeamPairs = seams;
+            placementOverlayDirty = false;
         }
 
         // ---- Place: one CPU pass writes the image into a new layer ----
@@ -543,6 +672,7 @@ namespace ClothingFitPreview
             byte[] composite = doc.Composite;
             bool single = SingleChannelBits(bits);
             bool overAlpha = (bits & 8) != 0 && !single;
+            bool skinImage = !p.NormalImage && bits == 15 && IsOverlayProperty(doc.Property);
             for (int y = y0; y < y1; y++)
             {
                 for (int x = x0; x < x1; x++)
@@ -551,11 +681,17 @@ namespace ClothingFitPreview
                     Vector2 uv = p.ImageCoordinate(x + .5f - p.Center.x, y + .5f - p.Center.y, cos, sin, invX, invY);
                     float alpha, red, green, blue;
                     if (!p.Sample(uv.x, uv.y, out red, out green, out blue, out alpha)) continue;
+                    byte coverage = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255), 0, 255);
+                    if (skinImage && coverage == 0) continue;
+                    if (tiles == null)
+                    {
+                        BlendSkinPlacementPixel(preview, (y * w + x) * 4, red, green, blue, coverage);
+                        continue;
+                    }
                     int key = (y / TexturePaintDocument.TileSize) * columns + x / TexturePaintDocument.TileSize;
                     byte[] tile;
                     if (!tiles.TryGetValue(key, out tile)) { if (reserveTile != null) reserveTile(); tile = new byte[TexturePaintDocument.TileBytes]; tiles.Add(key, tile); }
                     int at = ((y % TexturePaintDocument.TileSize) * TexturePaintDocument.TileSize + x % TexturePaintDocument.TileSize) * 8;
-                    byte coverage = (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * 255), 0, 255);
                     if (p.NormalImage)
                     {
                         if (mask != null) coverage = (byte)((coverage * mask[y * w + x] + 127) / 255);
@@ -592,8 +728,9 @@ namespace ClothingFitPreview
                     if ((bits & 2) != 0) tile[at + 5] = colorCoverage;
                     if ((bits & 4) != 0) tile[at + 6] = colorCoverage;
                 }
-                if (p.NormalImage) yield return y;
+                if (p.NormalImage || tiles == null) yield return y;
             }
+            if (tiles == null) yield break;
             // A tile can end up empty when only rounded-away pixels touched it.
             var empty = new List<int>();
             foreach (var pair in tiles)

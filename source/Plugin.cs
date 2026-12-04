@@ -11,14 +11,14 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.198")]
+    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.200")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess("Koikatu")]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {
-        private const string DisplayTitle="Texture Painting 0.50.198";
+        private const string DisplayTitle="Texture Painting 0.50.200";
         private const string InitialMessage="Choose a character or Studio item, then create or open a texture painting project.";
         // Existing hover descriptions use section 5 for Texture Painting.
         private const int PaintingExplanations = 5;

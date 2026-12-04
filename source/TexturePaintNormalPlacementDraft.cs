@@ -44,7 +44,7 @@ namespace ClothingFitPreview
         private void RenderNormalDraft(ImagePlacement p, byte[] mask, bool linear)
         {
             int w = document.Width, h = document.Height;
-            EnsureNormalPlacementTarget(w, h);
+            EnsurePlacementUploadTarget(w, h);
             int tw = Math.Min(w, NormalDraftSide), th = Math.Min(h, NormalDraftSide);
             if (normalDraftTexture && (normalDraftTexture.width != tw || normalDraftTexture.height != th))
                 ReleaseNormalDraft();

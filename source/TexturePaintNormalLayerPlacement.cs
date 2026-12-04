@@ -11,11 +11,11 @@ namespace ClothingFitPreview
         private Dictionary<int,byte[]> normalPreviewTiles;
         private byte[] normalPreviewPixels;
         private Texture2D normalPreviewUpload;
-        private NormalPlacementState normalState;
+        private PlacementPreviewState normalState;
         private bool hasNormalState;
         private readonly Stopwatch normalPlacementClock = new Stopwatch();
 
-        private struct NormalPlacementState
+        private struct PlacementPreviewState
         {
             internal Vector2 Center;
             internal float Angle, ScaleX, ScaleY;
@@ -27,7 +27,7 @@ namespace ClothingFitPreview
             internal Vector2 MappingScale, MappingOffset;
             internal bool Repeat;
 
-            internal bool Matches(NormalPlacementState b)
+            internal bool Matches(PlacementPreviewState b)
             {
                 return Center.Equals(b.Center) && Angle == b.Angle && ScaleX == b.ScaleX && ScaleY == b.ScaleY &&
                     FlipX == b.FlipX && FlipY == b.FlipY && Tile == b.Tile && Linear == b.Linear &&
@@ -72,7 +72,7 @@ namespace ClothingFitPreview
             return bytes + NormalDraftBytes();
         }
 
-        private void EnsureNormalPlacementTarget(int w, int h)
+        private void EnsurePlacementUploadTarget(int w, int h)
         {
             if (!placementRt || placementRt.width != w || placementRt.height != h)
             {
@@ -80,7 +80,7 @@ namespace ClothingFitPreview
                 placementRt = new RenderTexture(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default)
                     { hideFlags=HideFlags.HideAndDontSave, filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Repeat };
             }
-            if (!placementRt.IsCreated() && !placementRt.Create()) throw new InvalidOperationException("The normal preview could not be created.");
+            if (!placementRt.IsCreated() && !placementRt.Create()) throw new InvalidOperationException("The placement preview could not be created.");
         }
 
         // Produce the preview and the editable layer from the same packed G/A pixels.
@@ -90,7 +90,7 @@ namespace ClothingFitPreview
             var p = placement;
             bool masked = UpdatePlacementMask();
             bool linear = QualitySettings.activeColorSpace == ColorSpace.Linear;
-            var state = new NormalPlacementState {
+            var state = new PlacementPreviewState {
                 Center=p.Center, Angle=p.Angle, ScaleX=p.ScaleX, ScaleY=p.ScaleY, FlipX=p.FlipX, FlipY=p.FlipY,
                 Tile=p.Tile, Linear=linear, Width=document.Width, Height=document.Height, Revision=document.GpuRevision, MaskKey=masked ? placementMaskKey : null,
                 Uvs=placementMaskUvs, Triangles=placementMaskTriangles, MappingScale=placementMaskScale,
@@ -152,7 +152,7 @@ namespace ClothingFitPreview
                 }
                 normalPreviewUpload.LoadRawTextureData(normalPreviewPixels);
                 normalPreviewUpload.Apply(false, false);
-                EnsureNormalPlacementTarget(w, h);
+                EnsurePlacementUploadTarget(w, h);
                 var old = RenderTexture.active;
                 bool oldSrgb = GL.sRGBWrite;
                 try { GL.sRGBWrite = linear; Graphics.Blit(normalPreviewUpload, placementRt); }
