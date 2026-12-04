@@ -44,6 +44,12 @@ namespace ClothingFitPreview
                 string path;
                 return TryNormalTarget(ChaControl, renderer, out part, out path) ? path : null;
             }
+            // By Claude (0.50.162): accessory UVs use the keys of their painted normals.
+            if (IsAccessoryPiece(ChaControl, renderer))
+            {
+                string accessoryPath;
+                return TryNormalTarget(ChaControl, renderer, out part, out accessoryPath) ? accessoryPath : null;
+            }
             part = PartOf(ChaControl, renderer);
             if (part != CharacterUvPart.None) return PartRendererKey(ChaControl, renderer, part);
             int slot = Slot(ChaControl, renderer);
@@ -66,16 +72,14 @@ namespace ClothingFitPreview
         {
             if (key.StartsWith(AccessoryNormalPrefix, StringComparison.Ordinal))
             {
-                if (normals)
-                    foreach (var candidate in AccessoryNormalCandidates(ChaControl, key)) yield return candidate;
+                // By Claude (0.50.162): accessory UVs use the same keys as their normals.
+                foreach (var candidate in AccessoryNormalCandidates(ChaControl, key)) yield return candidate;
                 yield break;
             }
-            if (IsFaceKey(key) || IsBodyKey(key))
+            if (IsFaceKey(key) || IsBodyKey(key) || IsHairKey(key))
             {
-                var part = IsFaceKey(key) ? CharacterUvPart.Face : CharacterUvPart.Body;
-                var root = PartRoot(ChaControl, part);
-                if (!root) yield break;
-                foreach (var renderer in root.GetComponentsInChildren<Renderer>(true))
+                var part = IsFaceKey(key) ? CharacterUvPart.Face : IsHairKey(key) ? CharacterUvPart.Hair : CharacterUvPart.Body;
+                foreach (var renderer in PartRenderers(ChaControl, part))
                 {
                     if (normals)
                     {

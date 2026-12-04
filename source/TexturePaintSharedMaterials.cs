@@ -15,9 +15,10 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private int sharedMeshCount, shownSharedMeshCount;
+        private string sharedMeshNames = ""; // By Claude (0.50.172): which meshes share the shown texture
 
         private static string SharedMaterialName(Material material)
-        { return material ? FormattedSendMaterial(CleanMultiMaterialName(material.name)) : ""; }
+        { return material ? FormattedSendMaterial(material.name.Replace(" [CF temporary paint preview]","")) : ""; }
 
         // Callers compare the assigned images; this decides whether two material
         // slots are one Material Editor destination on the same equipped item.
@@ -48,7 +49,7 @@ namespace ClothingFitPreview
                 if(doc==null || doc.Property!=property || !other || (other==piece && entry.Slot==index) ||
                     !OwnsPaintTransform(other.transform))continue;
                 var otherMaterial=MultiOriginalMaterial(other,entry.Slot);
-                if(!otherMaterial || AssignedPaintTexture(otherMaterial,property)!=input)continue;
+                if(!otherMaterial || !SameSharedImage(AssignedPaintTexture(otherMaterial,property),input,property))continue; // By Claude (0.50.174)
                 if(SameMaterialDestination(piece,material,other,otherMaterial))return entry;
             }
             return null;
@@ -92,7 +93,7 @@ namespace ClothingFitPreview
                     try
                     {
                         Material otherMaterial=MultiOriginalMaterial(other,i);
-                        if(!otherMaterial || !otherMaterial.HasProperty(property) || AssignedPaintTexture(otherMaterial,property)!=input)continue;
+                        if(!otherMaterial || !otherMaterial.HasProperty(property) || !SameSharedImage(AssignedPaintTexture(otherMaterial,property),input,property))continue; // By Claude (0.50.174)
                         if(!SameMaterialDestination(target,material,other,otherMaterial))continue;
                         // A mesh with its own saved edits keeps them; it is joined the usual way when opened.
                         BindReturningProjectTarget(other,i,otherMaterial,property,key,input);
@@ -102,6 +103,30 @@ namespace ClothingFitPreview
                     catch(Exception){ }
                 }
             }
+        }
+
+        // By Claude (0.50.172): the same meshes SharedMeshCount counts, as "mesh · Slot N · material".
+        private string SharedMeshNames(TexturePaintDocument doc,Renderer piece,int index)
+        {
+            if(doc==null || !PaintRoot)return "";
+            var seen=new HashSet<long>();
+            var names=new List<string>();
+            Action<Renderer,int> add=delegate(Renderer renderer,int slotIndex)
+            {
+                if(!seen.Add(((long)renderer.GetInstanceID()<<8)^slotIndex))return;
+                var material=MultiOriginalMaterial(renderer,slotIndex);
+                names.Add(renderer.name+" · Slot "+(slotIndex+1)+(material?" · "+CleanMultiMaterialName(material.name):""));
+            };
+            foreach(var entry in documents.Values)
+            {
+                if(entry.Document!=doc || !entry.Renderer || (entry.Renderer==piece && entry.Slot==index) ||
+                    !OwnsPaintTransform(entry.Renderer.transform))continue;
+                add(entry.Renderer,entry.Slot);
+            }
+            if(doc.Property==ClothingMaskProperty)
+                foreach(var named in namedTextures.Values)
+                    if(OtherEquippedMaskSlot(named,doc,piece,index))add(named.Edit.Renderer,named.Info.Slot);
+            return string.Join(", ",names.ToArray());
         }
 
         private int SharedMeshCount(TexturePaintDocument doc,Renderer piece,int index)
@@ -138,7 +163,7 @@ namespace ClothingFitPreview
                 if(entry==watched || entry.Document!=watched.Document || !entry.Renderer ||
                     (entry.Renderer==watched.Renderer && entry.Slot==watched.Slot) ||
                     !OwnsPaintTransform(entry.Renderer.transform))continue;
-                if(AssignedPaintTexture(LookupOriginalMaskMaterial(entry.Renderer,entry.Slot),property)!=input)return true;
+                if(!SameSharedImage(AssignedPaintTexture(LookupOriginalMaskMaterial(entry.Renderer,entry.Slot),property),input,property))return true; // By Claude (0.50.174)
             }
             return false;
         }

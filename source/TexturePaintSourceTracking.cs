@@ -48,13 +48,6 @@ namespace ClothingFitPreview
             return null;
         }
 
-        private static bool SamePixels(byte[] a,byte[] b)
-        {
-            if(a==null || b==null || a.Length!=b.Length)return false;
-            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
-            return true;
-        }
-
         // A material slot now holds an image of another size. Follow it: the base is
         // replaced and existing layers are resampled, as one Undo step.
         private void AdoptReplacementSize(TexturePaintDocument doc,Texture texture,byte[] pixels)
@@ -78,13 +71,17 @@ namespace ClothingFitPreview
             EndStroke(); CommitOpacity(); SyncCompanion();
             bool sameSize=width==Width && height==Height;
             long estimate=(long)width*height*(ColorSelectionMask==null?8:9);
+            if (UvBaseCoverage != null) estimate += (long)width * height * 4 + (width * height + 7) / 8;
             long newTiles=(long)((width+TileSize-1)/TileSize)*((height+TileSize-1)/TileSize);
             if(!sameSize)foreach(var layer in Layers)estimate+=(layer.IsOriginal?newTiles:ResizedTileKeys(layer,width,height).Count)*TileBytes;
             CheckOperationMemory(estimate);
+            byte[] nextCoverage = ResizeUvBaseCoverage(width, height);
+            if (nextCoverage != null)
+                pixels = sameSize ? PreserveUvBase(pixels) : ResizeBase(width, height, (byte[])pixels.Clone(), nextCoverage);
             var change=new Change {
                 OldLayers=CopyLayers(), NewLayers=new List<TexturePaintLayer>(), OldActive=ActiveLayer, NewActive=ActiveLayer,
-                OldResolution=new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
-                NewResolution=new ResolutionState { Width=width, Height=height, Original=pixels, Selection=ResizeColorSelection(width,height), AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
+                OldResolution=new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask, UvBaseCoverage=UvBaseCoverage, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
+                NewResolution=new ResolutionState { Width=width, Height=height, Original=pixels, Selection=ResizeColorSelection(width,height), UvBaseCoverage=nextCoverage, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
             };
             // An untouched Original texture layer is rebuilt from the new image after
             // installation; an edited one is resampled like any other layer.
@@ -103,6 +100,7 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("The resized layers would exceed the editable texture size limit. Your layers were kept. Combine visible layers or close unused layers first.");
             change.Bytes=Original.LongLength+pixels.LongLength+LayerBytes(change.OldLayers)+LayerBytes(change.NewLayers)+
                 (ColorSelectionMask==null?0:ColorSelectionMask.LongLength+change.NewResolution.Selection.LongLength);
+            change.Bytes += UvCoverageHistoryBytes(change);
             var node=new LinkedListNode<Change>(change);
             PrepareResizeInstallation(change)();
             foreach(int i in refill)

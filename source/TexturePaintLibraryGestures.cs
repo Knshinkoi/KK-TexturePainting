@@ -28,7 +28,7 @@ namespace ClothingFitPreview
         {
             if (library==null) return;
             pressedProject=item;
-            projectDragStart=GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
+            projectDragStart=InspectionScreenPoint(Event.current.mousePosition); // By Claude (0.50.198)
             projectDragControl=GUIUtility.hotControl;
             draggingProjects=false;
         }
@@ -48,7 +48,7 @@ namespace ClothingFitPreview
             if (!draggingProjects || !GUI.enabled || (e.type!=EventType.Repaint && e.type!=EventType.MouseUp)) return;
             Rect bounds=GUILayoutUtility.GetLastRect();
             bool inside=bounds.Contains(Event.current.mousePosition) &&
-                (!haveInspectionScrollBounds || inspectionScrollBounds.Contains(GUIUtility.GUIToScreenPoint(Event.current.mousePosition)));
+                (!haveInspectionScrollBounds || inspectionScrollBounds.Contains(InspectionScreenPoint(Event.current.mousePosition))); // By Claude (0.50.198)
             if (inside) hoveredDropFolder=id;
             // By Claude (0.50.96): every drop place is outlined during a drag; the one under the pointer is filled.
             if (Event.current.type==EventType.Repaint) DrawDropZone(bounds,inside);
@@ -70,7 +70,7 @@ namespace ClothingFitPreview
             if (e.type==EventType.MouseDrag && e.button==0)
             {
                 bool was=draggingProjects;
-                draggingProjects|=(GUIUtility.GUIToScreenPoint(e.mousePosition)-projectDragStart).sqrMagnitude>=25f;
+                draggingProjects|=(InspectionScreenPoint(e.mousePosition)-projectDragStart).sqrMagnitude>=25f;
                 if (draggingProjects && !was) GUIUtility.keyboardControl=0; // By Claude (0.50.96): Backspace cancels the drag, it doesn't edit a text box
                 if (draggingProjects) e.Use();
             }

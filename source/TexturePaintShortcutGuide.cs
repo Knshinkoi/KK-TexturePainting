@@ -50,7 +50,11 @@ namespace ClothingFitPreview
             if (UvEditing)
             {
                 ShortcutGroup(uvPickIsland ? "UV editor · Islands" : "UV editor · Vertices", null);
-                if (uvPickIsland) ShortcutRow("Click a vertex", "Select its entire UV island");
+                if (uvPickIsland)
+                {
+                    ShortcutRow("Hover over the model", "Highlight the UV island in both views");
+                    ShortcutRow("Click the model or a vertex in 2D", "Select its entire UV island");
+                }
                 else
                 {
                     ShortcutRow("Click a vertex or drag from empty space", "Select vertices");
@@ -251,6 +255,18 @@ namespace ClothingFitPreview
 
         private void DrawPlacementShortcuts()
         {
+            if (Projecting) // By Claude (0.50.167)
+            {
+                ShortcutGroup("Projecting an image onto the model", null);
+                ShortcutRow("Drag the image on the model", "Move it (with the Select tool: drag its round center)");
+                ShortcutRow("Drag a corner", "Resize; Shift keeps proportions");
+                ShortcutRow("Drag the round handle", "Rotate; Shift snaps to 15° steps");
+                ShortcutRow("Hold Left Alt", "Move the camera; the image stays on the model");
+                ShortcutRow("Enter", "Place on new layers");
+                ShortcutRow("Backspace", "Cancel");
+                ShortcutRow("S", "Select area, to change the selection while placing");
+                return;
+            }
             ShortcutGroup("Placing an image", null);
             ShortcutRow("Enter", "Apply the placement");
             ShortcutRow("Backspace", "Cancel");

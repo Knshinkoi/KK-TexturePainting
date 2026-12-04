@@ -20,20 +20,20 @@ namespace ClothingFitPreview
         }
 
         // Dock to an edge of the main window. Slide along that edge around open panels.
-        internal static bool TryDock(Rect view, Rect main, Rect[] panels, float width, float height, float gap, out Rect box)
+        internal static bool TryDock(Rect view, Rect main, Rect[] panels, float width, float height, float gap, out Rect box, float? anchorY = null)
         {
             box = new Rect();
             if (width <= 0 || height <= 0 || view.width < width || view.height < height ||
                 main.width <= 0 || main.height <= 0 || !main.Overlaps(view)) return false;
 
-            return TryEdge(true, main.xMax + gap, view, main, panels, width, height, gap, out box) ||
-                TryEdge(true, main.xMin - gap - width, view, main, panels, width, height, gap, out box) ||
+            return TryEdge(true, main.xMax + gap, view, main, panels, width, height, gap, out box, anchorY) ||
+                TryEdge(true, main.xMin - gap - width, view, main, panels, width, height, gap, out box, anchorY) ||
                 TryEdge(false, main.yMax + gap, view, main, panels, width, height, gap, out box) ||
                 TryEdge(false, main.yMin - gap - height, view, main, panels, width, height, gap, out box);
         }
 
         private static bool TryEdge(bool vertical, float fixedPosition, Rect view, Rect main,
-            Rect[] panels, float width, float height, float gap, out Rect box)
+            Rect[] panels, float width, float height, float gap, out Rect box, float? anchor = null)
         {
             box = new Rect();
             if (vertical ? fixedPosition < view.xMin || fixedPosition + width > view.xMax
@@ -47,7 +47,7 @@ namespace ClothingFitPreview
             float low = Mathf.Max(vertical ? view.yMin : view.xMin, start + overlap - length);
             float high = Mathf.Min((vertical ? view.yMax : view.xMax) - length, end - overlap);
             if (low > high) return false;
-            float preferred = Mathf.Clamp(start, low, high);
+            float preferred = Mathf.Clamp(anchor ?? start, low, high);
             float best = float.PositiveInfinity;
             for (int i = -1; i < panels.Length * 2; i++)
             {

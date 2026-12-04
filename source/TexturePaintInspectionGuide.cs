@@ -31,6 +31,7 @@ namespace ClothingFitPreview
         private string guideBuiltProperty;
         // The guide choices offered for the current material and texture.
         private readonly List<int> guideChoices = new List<int>();
+        private readonly List<int> customGuideSlots = new List<int>();
         private GUIContent[] guideChoiceLabels = new GUIContent[0];
         private Material guideChoicesMaterial;
         private TexturePaintDocument guideChoicesDocument;
@@ -76,31 +77,96 @@ namespace ClothingFitPreview
                 guideChoiceLabels[i] = new GUIContent(GuideNames[guideChoices[i]], "Use the " + GuideNames[guideChoices[i]] + " of this material as the guide.");
         }
 
-        private void DrawInspectionGuideOption()
+        // By Claude (0.50.183): the custom guide choices come from the material itself: slots opened on it,
+        // and slots used before (remembered between sessions) that it has with an image, plus the current
+        // custom guide. A slot never has to be opened for editing, or stay open, to be a guide.
+        private void RefreshCustomGuideSlots(Material material)
+        {
+            customGuideSlots.Clear();
+            if (document != null && material && !UsesHairGlossShaderMapping(material, document.Property))
+            {
+                foreach (int id in openedCustomSlots)
+                {
+                    CustomSlotNames.Remember(Properties[id]);
+                    if (CustomGuideCandidate(material, Properties[id], false)) customGuideSlots.Add(id);
+                }
+                foreach (string property in CustomSlotNames.All)
+                    AddCustomGuideSlot(material, property);
+                AddCustomGuideSlot(material, guideProperty);
+            }
+            int current = Properties.IndexOf(guideProperty);
+            if (current >= FirstCustomTextureMode && Array.IndexOf(GuideProperties, guideProperty) < 0 && !customGuideSlots.Contains(current))
+                guideProperty = null;
+        }
+
+        private void AddCustomGuideSlot(Material material, string property)
+        {
+            if (!CustomGuideCandidate(material, property, true)) return;
+            int id = RegisterCustomTextureMode(property);
+            if (!customGuideSlots.Contains(id)) customGuideSlots.Add(id);
+        }
+
+        private bool CustomGuideCandidate(Material material, string property, bool needsImage)
+        {
+            if (!CustomSlotNames.Valid(property) || property == document.Property || !material.HasProperty(property) ||
+                Array.IndexOf(GuideProperties, property) >= 0 || UsesHairGlossShaderMapping(material, property)) return false;
+            if (!needsImage) return true;
+            Texture image = AssignedPaintTexture(material, property);
+            return image && (image is Texture2D || image is RenderTexture) && image.width <= 4096 && image.height <= 4096;
+        }
+
+        private void DrawInspectionGuideOption(UiTheme theme)
         {
             if (document == null || !target) return;
             Material material = null;
             try { material = SourceMaterial(); }
             catch (InvalidOperationException) { }
             RefreshGuideChoices(material);
+            bool hasGuide = guideChoices.Count > 0 || customGuideSlots.Count > 0;
+            int selected = guideChoices.IndexOf(Array.IndexOf(GuideProperties, guideProperty));
+            bool custom = selected < 0 && customGuideSlots.Contains(Properties.IndexOf(guideProperty));
+            if (!custom && selected < 0)
+            {
+                if (guideChoices.Count > 0) { selected = 0; guideProperty = GuideProperties[guideChoices[0]]; }
+                else guideProperty = customGuideSlots.Count == 0 ? null : Properties[customGuideSlots[0]];
+                custom = guideProperty != null && selected < 0;
+            }
             GUILayout.BeginHorizontal();
             bool before = GUI.enabled;
-            GUI.enabled = before && guideChoices.Count > 0;
-            bool shown = GUILayout.Toggle(guideShown && guideChoices.Count > 0, GuideToggleContent, GUILayout.ExpandWidth(false));
+            GUI.enabled = before && hasGuide;
+            GUIContent caption = GuideToggleContent;
+            if (guideShown && custom)
+            {
+                string name = GuideName(guideProperty);
+                string shortName = name.Length <= 20 ? name : name.Substring(0, 19) + "…";
+                caption = new GUIContent("Guide texture · " + shortName, "Current guide: " + name + ". " + GuideToggleContent.tooltip);
+            }
+            bool shown = GUILayout.Toggle(guideShown && hasGuide, caption, GUILayout.ExpandWidth(false));
             GUI.enabled = before;
-            if (guideChoices.Count == 0)
-                GUILayout.Label(UsesHairGlossShaderMapping(material, document.Property)
-                    ? "Other textures use a different layout from Hair gloss." : "No other texture on this material.");
+            if (!hasGuide)
+            {
+                bool hairGloss = UsesHairGlossShaderMapping(material, document.Property);
+                GUILayout.Label(hairGloss ? "Other textures use a different layout from Hair gloss." : "No other texture on this material.");
+                if (!hairGloss && material) DrawCustomGuideButton(theme); // By Claude (0.50.183): a slot by name can still be the guide
+            }
             else if (shown)
             {
-                int selected = Math.Max(0, guideChoices.IndexOf(Array.IndexOf(GuideProperties, guideProperty)));
-                selected = GUILayout.SelectionGrid(selected, guideChoiceLabels, Math.Min(4, guideChoiceLabels.Length));
-                guideProperty = GuideProperties[guideChoices[selected]];
+                if (guideChoices.Count > 0)
+                {
+                    int next = GUILayout.SelectionGrid(selected, guideChoiceLabels, Math.Min(4, guideChoiceLabels.Length));
+                    if (next >= 0 && next != selected)
+                    {
+                        guideProperty = GuideProperties[guideChoices[next]];
+                        if (slotListPurpose == SlotListPurpose.Guide) slotListPurpose = SlotListPurpose.Closed;
+                    }
+                }
+                DrawCustomGuideButton(theme);
             }
-            if (guideChoices.Count > 0) guideShown = shown;
+            if (hasGuide) guideShown = shown;
+            if (!shown && hasGuide && slotListPurpose == SlotListPurpose.Guide) slotListPurpose = SlotListPurpose.Closed;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
-            if (!guideShown || guideChoices.Count == 0) return;
+            if (!shown) return;
             GUILayout.BeginHorizontal();
             int placement = GUILayout.Toolbar(guideUnderLayers ? 2 : guideOnTop ? 0 : 1, GuidePlacementContent, GUILayout.Width(300)); // By Claude (0.43.66): Under layers
             guideUnderLayers = placement == 2; if (placement != 2) guideOnTop = placement == 0;
@@ -156,7 +222,7 @@ namespace ClothingFitPreview
         {
             guideProblem = null;
             ExpireUnderLayersGuides(false); // By Claude (0.43.66)
-            if (!guideShown || guideProperty == null || document == null || !target) return false;
+            if (!guideShown || guideProperty == null || document == null || document.Property == guideProperty || !target) return false;
             try
             {
                 Material material = SourceMaterial();
@@ -191,7 +257,7 @@ namespace ClothingFitPreview
         private static string GuideName(string property)
         {
             int index = Array.IndexOf(GuideProperties, property);
-            return index >= 0 ? GuideNames[index] : property;
+            return index >= 0 ? GuideNames[index] : PropertyLabel(property);
         }
 
         // Guide size: the source size, reduced proportionally to at most GuideMaximumSize.

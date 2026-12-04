@@ -56,9 +56,15 @@ namespace ClothingFitPreview
         }
         private void ForgetNamedProject()
         {
+            ResetCustomSlotMenu();
+            ReleaseCustomSlotReferences(null);
+            multiColorAll = true;
             ClearBakeWorkspace();
             RestoreEditingVisibility();
             lastProjectSaveTime = -1f;
+            autosaveDue = -1f;
+            autosaveIntervalMenu = null;
+            ClearAutosaveStatus();
             removedWorkingItem=false;
             ResetProjectChecklist();
             ResetWardrobeView();
@@ -96,6 +102,7 @@ namespace ClothingFitPreview
             created.CreatedFor=created.CreatedForItem ? "" : ProjectCharacterName();
             ClearProjectWork(); activeProject=created;
             ApplyNewProjectGuideDefaults(); // By Claude (0.50.130)
+            colorPatternLayout = FabricUvPatternLayout;
             projectUniform=character ? character.fileStatus.coordinateType : -1;
             BeginProjectUv(null);
             StartProjectPhysicsPause(); // By Claude (0.50.64)
@@ -128,7 +135,7 @@ namespace ClothingFitPreview
         private static string PropertyLabel(string property)
         {
             if(IsOverlayProperty(property))return OverlayLabel(OverlayTypeOf(property));
-            int index=Array.IndexOf(Properties,property);
+            int index=Properties.IndexOf(property);
             return index<0 ? property : Modes[index];
         }
         private void BindReturningProjectTarget(Renderer piece,int index,Material material,string property,string key,Texture input)
@@ -168,6 +175,7 @@ namespace ClothingFitPreview
         }
         private void ForgetProjectTexture(TexturePaintDocument doc)
         {
+            ReleaseCustomSlotReferences(doc);
             var remove=new List<string>();
             foreach(var pair in namedTextures)if(pair.Value.Edit.Document==doc)
             {
@@ -179,6 +187,14 @@ namespace ClothingFitPreview
         }
         internal void SaveNamedProject()
         {
+            WriteNamedProject(true);
+            ClearAutosaveStatus();
+            ScheduleNextAutosave();
+        }
+
+        private void WriteNamedProject(bool announce)
+        {
+            if (BakeDecisionPending) throw new InvalidOperationException(FinishBakeFirst);
             CheckProjectIdle();
             if(!ProjectOpen)throw new InvalidOperationException("Choose a project first.");
             RestoreChangedCleanupEntries();
@@ -243,9 +259,9 @@ namespace ClothingFitPreview
             }
             foreach(var doc in flags.Keys)doc.Modified=false;
             TextureProjectStore.FlushSends(activeProject);
-            Message("Saved "+activeProject.Name+"."+(removals.Count==0?" Edits for unequipped garments were kept.":
-                " Applied "+removals.Count+" staged texture "+(removals.Count==1?"removal.":"removals.")));
             SaveProjectUv();
+            if (announce) Message("Saved "+activeProject.Name+"."+(removals.Count==0?" Edits for unequipped garments were kept.":
+                " Applied "+removals.Count+" staged texture "+(removals.Count==1?"removal.":"removals.")));
         }
         private static long WardrobeRootHash(long hash,GameObject[] roots)
         {
@@ -410,6 +426,7 @@ namespace ClothingFitPreview
         {
             Material mat=MultiOriginalMaterial(piece,info.Slot);Texture input;ClothingColorMaskBinding mask;
             string key=ProjectTextureKey(info,piece,mat,out mask,out input);
+            if(IsCustomTextureProperty(info.Property))RegisterCustomTextureMode(info.Property);
             var edit=new DocumentEntry{Renderer=piece,Slot=info.Slot,MainSource=info.Property=="_MainTex"?input:null};
             var result=new NamedTexture{Info=info.Copy(),Edit=edit,RuntimeKey=key,MaskEditIdentity=mask==null?null:mask.EditIdentity};
             long stagedPixels=0,stagedBytes=0;var seen=new HashSet<TexturePaintDocument>();
@@ -454,28 +471,22 @@ namespace ClothingFitPreview
         {
             if(property=="_MainTex")return input && input==other.Edit.MainSource;
             if(!other.Edit.Renderer)return false;
-            return input==AssignedPaintTexture(MultiOriginalMaterial(other.Edit.Renderer,other.Info.Slot),property);
+            return SameSharedImage(input,AssignedPaintTexture(MultiOriginalMaterial(other.Edit.Renderer,other.Info.Slot),property),property); // By Claude (0.50.174)
         }
         private static bool RebaseProjectTexture(TexturePaintDocument doc,Texture input,string property,string receipt=null)
         {
             if(property=="_overtex1" && !input)throw new IOException("The linked overtex1 texture is unavailable.");
             // Hair gloss starts from an assigned image. Preserve the saved base if
             // the shader still has the slot but its assignment was removed.
-            if(property==HairGlossProperty && !input)return false;
+            if(!input && (property==HairGlossProperty || IsCustomTextureProperty(property)))return false;
             byte[] fresh;
             bool resized=input && (input.width!=doc.Width || input.height!=doc.Height);
             if(resized && MatchesSentImage(receipt,doc,input,null))return false;
             if(input)fresh=ReadWorkingBase(doc,input);
             else if(doc.AtlasExpanded)return false; // The project contains the base for an unassigned map.
-            else
-            {
-                fresh=new byte[doc.Original.Length];
-                if(property=="_MainTex"||string.Equals(property,"_AlphaMask",StringComparison.OrdinalIgnoreCase))
-                    for(int i=0;i<fresh.Length;i++)fresh[i]=255;
-                else if(property==ClothingMaskProperty)for(int i=3;i<fresh.Length;i+=4)fresh[i]=255;
-            }
+            else fresh=CreateUnassignedTextureBase(property,doc.Width,doc.Height);
             if(!resized && MatchesSentImage(receipt,doc,input,fresh))return false;
-            for(int i=0;i<fresh.Length;i++)if(fresh[i]!=doc.Original[i])
+            if(doc.ReplacementBaseDiffers(fresh))
             {
                 bool modified=doc.Modified;
                 doc.RefreshBase(fresh); doc.Modified=modified; doc.RecomposeDirty();return true;

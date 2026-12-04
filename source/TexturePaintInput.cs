@@ -31,7 +31,16 @@ namespace ClothingFitPreview
         private PointerEventData paintUiPointer;
         private EventSystem paintUiSystem;
         private readonly List<RaycastResult> paintUiHits = new List<RaycastResult>();
-        private void ReleasePaintControl() { brushBoxPress = null; canvasStroke = false; canvasMesh = canvasCompanion = canvasFootprint = null; CancelFaceSelection(); if (paintHotControl != 0 && GUIUtility.hotControl == paintHotControl) GUIUtility.hotControl = 0; paintHotControl = 0; }
+        private void ReleasePaintControl()
+        {
+            if (brushBoxPress != null && brushBoxPress.Stroke != null) brushBoxPress.Stroke.ReleasePreview();
+            brushBoxPress = null;
+            canvasStroke = false;
+            canvasMesh = canvasCompanion = canvasFootprint = null;
+            CancelFaceSelection();
+            if (paintHotControl != 0 && GUIUtility.hotControl == paintHotControl) GUIUtility.hotControl = 0;
+            paintHotControl = 0;
+        }
         private static bool TextureTextFocused()
         {
             if (GUIUtility.keyboardControl != 0) return true;
@@ -280,7 +289,12 @@ namespace ClothingFitPreview
             if (HasPendingConfirmation) return;
             if(IsNormalTarget&&tool==3)tool=0;
             if (makerFraming) return;
-            if (UvEditing) { picker.HandleOutsideInput(window); return; }
+            if (UvEditing)
+            {
+                if (picker.HandleOutsideInput(window)) CancelUvModelPointer();
+                else HandleUvModelPointer(e, suspended);
+                return;
+            }
             if (QuickPointerEvent(e))
                 ObserveQuickClick(e, false, !suspended && !PointerOverPaintUi(e.mousePosition));
             if (ConsumeBrushAdjustEvent(e)) return;
@@ -313,6 +327,7 @@ namespace ClothingFitPreview
             if (pathDragKind != 0 && (suspended || tool != PathTool || (e.rawType == EventType.MouseUp && e.button == 0))) { EndPathDrag(); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
             // By Claude (0.46.0): a Normals stroke ends wherever the button is released.
             if ((normalsStroke || normalsGizmoDrag) && (suspended || tool != NormalsTool || (e.rawType == EventType.MouseUp && e.button == 0))) { Attempt(EndNormalsStroke); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
+            if (HandleProjectionInput(e, control)) return; // By Claude (0.50.167)
             if (HandleOmbrePoints(e, control)) return;
             if (suspended) { if (gesture) { gesture = false; finishStroke = true; ReleasePaintControl(); } return; }
             if (picker.HandleOutsideInput(window)) return;
@@ -339,7 +354,16 @@ namespace ClothingFitPreview
             if (GUIUtility.hotControl != 0 && GUIUtility.hotControl != paintHotControl) return;
             bool overUi = PointerOverPaintUi(e.mousePosition);
             bool text = TextureTextFocused();
-            if (placement == null && HandleGlossPick(e, overUi, text)) return;
+            if (placement == null && HandleGlossPick(e, overUi)) return;
+            // Bake point pickers have first use of a model click. An ordinary paint
+            // or selection press must never start a stroke on the temporary layer.
+            if (BakeDecisionPending && !overUi && e.type == EventType.MouseDown && e.button == 0 &&
+                tool != PathTool && tool != 3)
+            {
+                Message(FinishBakeFirst);
+                e.Use();
+                return;
+            }
             // While an image is being placed, the model only shows the preview:
             // painting, tools and their shortcuts wait until Place or Cancel.
             // By Claude (0.41.3): the Select tool keeps working on the model, so faces
@@ -367,7 +391,11 @@ namespace ClothingFitPreview
                     // Eyedropper D, Path tool Z.
                     // By Claude (0.50.109): F / V move the active layer up / down the stack.
                     if (e.keyCode == KeyCode.F || e.keyCode == KeyCode.V)
-                    { int step = e.keyCode == KeyCode.F ? 1 : -1; Attempt(delegate { SwitchLayerByKey(step); }); e.Use(); return; }
+                    {
+                        int step = e.keyCode == KeyCode.F ? 1 : -1;
+                        if (!BakeDecisionPending) Attempt(delegate { SwitchLayerByKey(step); });
+                        e.Use(); return;
+                    }
                     if (e.keyCode == KeyCode.Z && PathToolAvailable) tool = PathTool;
                     else if (e.keyCode == KeyCode.C && CloneToolAvailable) tool = CloneTool; // By Claude (0.50.77)
                     else if (e.keyCode == KeyCode.X && NormalsToolAvailable) tool = NormalsTool; // By Claude (0.46.0)
@@ -393,7 +421,7 @@ namespace ClothingFitPreview
                 if (MaskToolBlocked()) { e.Use(); return; } // By Claude (0.50.109)
                 GUIUtility.keyboardControl = 0;
                 if (tool == 3) { Attempt(delegate { PickEyedropper3D(camera, e.mousePosition); }); e.Use(); return; }
-                if (UsingBrushBox) { Attempt(delegate { BeginBrushBox(e,control,camera,false); }); e.Use(); return; }
+                if (UsingBrushBox || UsingFreehandBrushXray) { Attempt(delegate { BeginBrushBox(e,control,camera,false); }); e.Use(); return; }
                 // By Claude (0.43.88): Select area across the checked meshes.
                 if (PaintAcrossCheckedMeshes && tool == 2)
                 {
@@ -681,11 +709,16 @@ namespace ClothingFitPreview
             {DrawTextureToolCursor(window,false);return;}
             Camera camera = Camera.main; if (!camera){DrawTextureToolCursor(window,false);return;}
             Vector2 mouse = Event.current.mousePosition;
+            if (DrawProjectionHandles(camera, mouse)) { hasHover = hasMirroredHover = false; return; } // By Claude (0.50.167)
             if (DrawOmbrePoints(camera, mouse)) { hasHover = hasMirroredHover = false; return; }
+            if (DrawGlossPlacementCursor(window, camera, mouse)) { hasHover = hasMirroredHover = false; return; }
             bool pointSelection = tool == 2 && (SelectingFacesOrIslands || PickingSelectionColor);
-            hasHover = tool != 3 && !UsingBrushBox && !inputSuspended && !TextureTextFocused() &&
-                (GUIUtility.hotControl == 0 || GUIUtility.hotControl == paintHotControl) && !PointerOverPaintUi(mouse) &&
-                (pointSelection ? PickVisibleSelectionPoint(camera, mouse, out hover) : PaintRaycast(camera, mouse, out hover, tool == NormalsTool));
+            bool canHover = tool != 3 && (!BakeDecisionPending || tool == PathTool || PickingReliefColor) &&
+                !UsingBrushBox && !inputSuspended && !TextureTextFocused() &&
+                (GUIUtility.hotControl == 0 || GUIUtility.hotControl == paintHotControl) && !PointerOverPaintUi(mouse);
+            hasHover = canHover && ((pointSelection || tool == PathTool) ? PickVisibleSelectionPoint(camera, mouse, out hover) : PaintRaycast(camera, mouse, out hover, tool == NormalsTool));
+            if (UsingFreehandBrushXray && canHover && !hasHover && brushBoxPress == null)
+                Circle(mouse,radius,selectedEdgeColor,2f);
             hasMirroredHover = false;
             if (tool == NormalsTool) DrawNormalsGizmo(camera); // By Claude (0.47.0)
             if (hasHover)
@@ -694,7 +727,7 @@ namespace ClothingFitPreview
                 TexturePaintSurface normalHoverSurface = tool == NormalsTool ? (PaintAcrossCheckedMeshes ? multiHitSurface : surface) : null;
                 if (tool == NormalsTool) DrawNormalLines(camera, hover.Point, hoverRadius); // By Claude (0.46.0)
                 bool brushCursor = tool != 2 || (selectionMethod == 0 && !SelectingBrushBox);
-                if (brushCursor) DrawBrushBoundary(mouse, radius, tool == 1 ? new Color(1,.6f,.4f) : WorldBrushColor, 2);
+                if (brushCursor && brushBoxPress == null) DrawBrushBoundary(mouse, radius, tool == 1 ? new Color(1,.6f,.4f) : WorldBrushColor, 2);
                 if (PaintAcrossCheckedMeshes && wrapSurface && showMultiBrushCoverage && (tool==0 || tool==1))
                     DrawMultiWrappedBrushPreview(camera, multiHitSurface, hover, hoverRadius);
                 else if (PaintAcrossCheckedMeshes && showMultiBrushCoverage && brushCursor && tool != NormalsTool)
@@ -730,7 +763,9 @@ namespace ClothingFitPreview
             if (gesture && straight && !UsingBrushBox && !Spraying && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)) Line(lineStart, lastPointer, paintColor, 2);
             DrawCloneMarker(camera, mouse); // By Claude (0.50.77)
             DrawFaceSelectionBox();
-            if (brushBoxPress != null && !brushBoxPress.OnCanvas)
+            if (brushBoxPress != null && brushBoxPress.Stroke != null)
+                DrawBrushXrayTrace(brushBoxPress.Stroke, brushBoxPress.Remove);
+            else if (brushBoxPress != null && !brushBoxPress.OnCanvas)
                 OutlineCanvasRect(brushBoxPress.Start,brushBoxPress.End,selectedEdgeColor);
             if (tool == PathTool) DrawPathOverlay(camera, mouse, !inputSuspended && !PointerOverPaintUi(mouse)); // By Claude (0.43.62)
             DrawTextureToolCursor(window,hasHover);
@@ -748,6 +783,18 @@ namespace ClothingFitPreview
             for (int i = 1; i <= 64; i++) { float a = i * Mathf.PI * 2 / 64; Vector2 next = center + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * size; Line(old,next,color,thickness); old=next; }
         }
         private void Line(Vector2 a, Vector2 b, Color color, float thickness)
+        {
+            Vector2 d = b - a;
+            float start,end;
+            if (customSlotBounds.width > 0 && CrossesPanel(a,d,customSlotBounds,thickness,out start,out end))
+            {
+                if (start > 0) LineOutsideChecklist(a,a+d*start,color,thickness);
+                if (end < 1) LineOutsideChecklist(a+d*end,b,color,thickness);
+                return;
+            }
+            LineOutsideChecklist(a,b,color,thickness);
+        }
+        private void LineOutsideChecklist(Vector2 a,Vector2 b,Color color,float thickness)
         {
             Vector2 d = b - a;
             float start,end;

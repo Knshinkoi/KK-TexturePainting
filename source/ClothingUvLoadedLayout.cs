@@ -33,6 +33,7 @@ namespace ClothingFitPreview
             if (!ChaControl || ChaControl.chaFile == null) return;
             RememberLoadedPart(CharacterUvPart.Body, GetBodyExtData());
             RememberLoadedPart(CharacterUvPart.Face, GetFaceExtData());
+            RememberLoadedPart(CharacterUvPart.Hair, GetHairExtData()); // By Claude (0.50.162)
             if (ChaControl.chaFile.coordinate == null) return;
             for (int i=0;i<ChaControl.chaFile.coordinate.Length;i++)
             {
@@ -58,13 +59,13 @@ namespace ClothingFitPreview
             if (!CanEdit(ChaControl,renderer,out issue)) throw new InvalidOperationException(issue);
             CharacterUvPart characterPart = PartOf(ChaControl,renderer);
             if (characterPart != CharacterUvPart.None) return LoadedPartLayout(renderer,characterPart,channel);
-            int slot = Slot(ChaControl,renderer), outfit = ChaControl.fileStatus.coordinateType;
-            string part = PartKey(ChaControl,slot);
-            if (part == null) throw new InvalidOperationException("Wait for the clothing to finish loading.");
+            int outfit = ChaControl.fileStatus.coordinateType;
+            // By Claude (0.50.162): clothing and accessories, both saved with the outfit.
+            string path = PathFor(renderer,false);
+            if (path == null) throw new InvalidOperationException("Wait for the "+PieceName(ChaControl,renderer)+" to finish loading.");
             var visible = MeshForRenderer(renderer);
             Binding owned;
             Mesh source = active.TryGetValue(renderer,out owned) && owned.Copy == visible ? owned.Source : visible;
-            string path = RendererKey(ChaControl,ChaControl.objClothes[slot].transform,renderer,part);
             string key = path+PaintingMeshIdentity.Topology(source)+"|"+channel;
             RememberLoadedOutfit(outfit, GetClothesExtData(-1));
             var loaded = loadedOutfits[outfit];
@@ -72,21 +73,23 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("This saved UV layout uses a different version.");
             Vector2[] values = channel == 0 ? source.uv : source.uv2;
             if (!ClothingUvPatch.TryLoadedLayout(values,WorkingPatch(key),Patch(loaded,key),out values))
-                throw new InvalidOperationException("This garment no longer matches the UV layout in the loaded card.");
+                throw new InvalidOperationException("This "+(IsAccessoryPiece(ChaControl,renderer)?"accessory":"garment")+" no longer matches the UV layout in the loaded card.");
             return values;
         }
 
         private Vector2[] LoadedPartLayout(Renderer renderer, CharacterUvPart part, int channel)
         {
             Mesh source = SourceForEdit(renderer);
-            string key = PartRendererKey(ChaControl,renderer,part)+PaintingMeshIdentity.Topology(source)+"|"+channel;
+            string path = PartRendererKey(ChaControl,renderer,part);
+            if (path == null) throw new InvalidOperationException("Wait for the "+PieceName(ChaControl,renderer)+" to finish loading.");
+            string key = path+PaintingMeshIdentity.Topology(source)+"|"+channel;
             RememberLoadedPart(part, GetPartData(part));
             var loaded = loadedParts[part];
             if (loaded != null && loaded.version != Format)
                 throw new InvalidOperationException("This saved UV layout uses a different version.");
             Vector2[] values = channel == 0 ? source.uv : source.uv2;
             if (!ClothingUvPatch.TryLoadedLayout(values,WorkingPatch(key),Patch(loaded,key),out values))
-                throw new InvalidOperationException("This "+(part==CharacterUvPart.Face?"face":"body")+" no longer matches the UV layout in the loaded card.");
+                throw new InvalidOperationException("This "+PieceName(ChaControl,renderer)+" no longer matches the UV layout in the loaded card.");
             return values;
         }
     }

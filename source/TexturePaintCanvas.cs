@@ -101,6 +101,7 @@ namespace ClothingFitPreview
             if(!GUI.enabled || !active || !enabled || !CanEditTarget || TargetHidden || makerFraming || picker.IsOpen || !textureGeometryReady ||
                 e.type!=EventType.MouseDown || e.button!=0 || e.alt || GUIUtility.hotControl!=0 ||
                 !viewport.Contains(e.mousePosition)||!image.Contains(e.mousePosition)||tool==3||tool==PathTool||tool==NormalsTool||PickingSelectionColor)return; // By Claude (0.43.62): the Path tool works on the model only for now; 0.50.49 (audit #8): so does Normals (X), whose Ctrl+Z only undoes normals
+            if(BakeDecisionPending){Message(FinishBakeFirst);e.Use();return;}
             if(Busy||gesture||finishStroke)return;
             GUIUtility.keyboardControl=0;
             if(MaskToolBlocked()){e.Use();return;} // By Claude (0.50.109)
@@ -325,7 +326,7 @@ namespace ClothingFitPreview
 
         private void DrawCanvasOverlay(Rect viewport,Rect image,Event e)
         {
-            if(e.type!=EventType.Repaint||!enabled||makerFraming||MirrorPositioning||!CanEditTarget)return;
+            if(e.type!=EventType.Repaint||!enabled||makerFraming||MirrorPositioning||!CanEditTarget||BakeDecisionPending)return;
             Vector2 pointer = e.mousePosition;
             if (!viewport.Contains(pointer) && !canvasStroke) return;
             Rect visible = Rect.MinMaxRect(Mathf.Max(viewport.xMin,image.xMin),Mathf.Max(viewport.yMin,image.yMin),

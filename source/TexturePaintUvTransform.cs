@@ -74,7 +74,7 @@ namespace ClothingFitPreview
             new GUIContent("","Rotate. Drag the ring to turn the selection around its center. The curved pointer arrow identifies rotation. Use the quarter-turn buttons for exact angles."),
             new GUIContent("","Scale. Drag the corner handle to resize the selection around its center, keeping its proportions. The diagonal pointer arrows identify resizing."),
             new GUIContent("","UV colors. Choose the colors of UV lines, vertices and the selection. The colors are kept between sessions."),
-            new GUIContent("","Reset UVs to loaded layout. Review the confirmation before restoring this mesh and UV set for the current outfit, or for the character when editing the body or face.")
+            new GUIContent("","Reset UVs to loaded layout. Review the confirmation before restoring this mesh and UV set for the current outfit, or for the character when editing the body, face or hair.")
         };
         private void DrawUvCornerToolbar(Rect viewport,UiTheme theme)
         {

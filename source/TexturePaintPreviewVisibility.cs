@@ -42,7 +42,7 @@ namespace ClothingFitPreview
             FinishInspectionAnchor(inspectionScrollBounds, inspectionScrollBounds.height / scrollView.height, ref scroll);
             if (draggingProjects)
             {
-                Vector2 mouse=GUIUtility.GUIToScreenPoint(Event.current.mousePosition);
+                Vector2 mouse=InspectionScreenPoint(Event.current.mousePosition); // By Claude (0.50.198)
                 if (inspectionScrollBounds.Contains(mouse))
                 {
                     float top=mouse.y-inspectionScrollBounds.yMin, bottom=inspectionScrollBounds.yMax-mouse.y;
@@ -54,9 +54,25 @@ namespace ClothingFitPreview
 
         private static Rect InspectionScreenRect(Rect local)
         {
-            Vector2 top = GUIUtility.GUIToScreenPoint(new Vector2(local.xMin, local.yMin));
-            Vector2 bottom = GUIUtility.GUIToScreenPoint(new Vector2(local.xMax, local.yMax));
+            Vector2 top = InspectionScreenPoint(new Vector2(local.xMin, local.yMin));
+            Vector2 bottom = InspectionScreenPoint(new Vector2(local.xMax, local.yMax));
             return Rect.MinMaxRect(top.x, top.y, bottom.x, bottom.y);
+        }
+
+        // By Claude (0.50.198): where a point of the main window really is on screen. Unity 5.6's
+        // GUIToScreenPoint adds the window and scroll offsets after the window's scale, so with the
+        // window at, say, 92% every hover rectangle sat a little below and right of its row, and a
+        // row lit the model only where the two overlapped. Convert without the scale, then apply it.
+        private static Vector2 InspectionScreenPoint(Vector2 local)
+        {
+            Matrix4x4 scale = GUI.matrix;
+            if (scale.isIdentity) return GUIUtility.GUIToScreenPoint(local);
+            try
+            {
+                GUI.matrix = Matrix4x4.identity;
+                return scale.MultiplyPoint3x4(GUIUtility.GUIToScreenPoint(local));
+            }
+            finally { GUI.matrix = scale; }
         }
 
         // Layout rectangles may be placeholders. Observe the actual image on

@@ -183,7 +183,11 @@ namespace ClothingFitPreview
             if (!layerTransferOpen || document == null) return;
             UpdateActionScope();
             GUILayout.Label(new GUIContent(" Send layers to another texture", theme.LayerGroupIcons[3]), theme.LayerGroupTitles[3]);
-            if (Event.current.type == EventType.Layout) transferTargets = LayerTransferTargets();
+            if (Event.current.type == EventType.Layout)
+            {
+                transferTargets = LayerTransferTargets();
+                RefreshActionSlots(SlotListPurpose.Transfer);
+            }
             GUILayout.BeginVertical(theme.MeshPanel);
             GUILayout.Label("Layers to send:", theme.MeshDetail);
             int picked = 0;
@@ -196,8 +200,14 @@ namespace ClothingFitPreview
                 if (next != on) { if (next) layerTransferPicked.Add(layer); else layerTransferPicked.Remove(layer); }
                 if (next) picked++;
             }
-            GUILayout.Label("Send to:", theme.MeshDetail);
-            if (transferTargets.Count == 0) GUILayout.Label("This mesh has no other texture to send to.", theme.MeshDetail);
+            GUILayout.Label(customTransferMode >= 0 ? "Send to · " + Modes[customTransferMode] : "Send to:", theme.MeshDetail);
+            if (transferTargets.Count == 0)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(transferSlots.Count == 0 ? "This mesh has no other texture to send to." : "Choose a custom texture.", theme.MeshDetail);
+                DrawActionSlotButton(theme, SlotListPurpose.Transfer);
+                GUILayout.EndHorizontal();
+            }
             for (int i = 0; i < transferTargets.Count; i += 3)
             {
                 GUILayout.BeginHorizontal();
@@ -208,18 +218,24 @@ namespace ClothingFitPreview
                     string help = TransferDestinationText(transferTargets[j].Label, target ? TargetName(target, slot) : "this mesh",
                         grouped ? scopeMaterialSharers : null, MultiMeshPainting ? scopeMaterialOthers : 0, grouped && PaintAcrossCheckedMeshes);
                     if (GUILayout.Button(new GUIContent(transferTargets[j].Label, help), layerTransferChoice == j ? theme.SubTabSelected : theme.WrappedButton))
+                    {
                         layerTransferChoice = j;
+                        customTransferMode = -1;
+                        if (slotListPurpose == SlotListPurpose.Transfer) slotListPurpose = SlotListPurpose.Closed;
+                    }
                 }
+                if (i == 0) DrawActionSlotButton(theme, SlotListPurpose.Transfer);
                 GUILayout.EndHorizontal();
             }
-            bool chosen = layerTransferChoice >= 0 && layerTransferChoice < transferTargets.Count;
-            if (chosen && NormalMode(transferTargets[layerTransferChoice].Mode) != document.IsNormalMap)
+            TransferTarget destination;
+            bool chosen = ChosenTransferTarget(out destination);
+            if (chosen && NormalMode(destination.Mode) != document.IsNormalMap)
                 GUILayout.Label("Color paint and normal-map paint use the colors differently, so the result will look odd. Send anyway only if you want that.", theme.MeshDetail);
             if (document.Companion != null)
                 GUILayout.Label("Paint on the linked overtex1 layers is not sent. Move keeps layers that have overtex1 paint.", theme.MeshDetail);
-            DrawTransferTint(theme, chosen ? transferTargets[layerTransferChoice].Mode : -1); // By Claude (0.43.57/0.43.58)
+            DrawTransferTint(theme, chosen ? destination.Mode : -1); // By Claude (0.43.57/0.43.58)
             GUILayout.BeginHorizontal();
-            GUI.enabled = before && picked > 0 && chosen && !Busy && !gesture && pendingTransfer == null && !(MultiMeshPainting && ChangingCheckedTargetsBlocked) && (!transferTint || !TransferTintMasksOnly(transferTargets[layerTransferChoice].Mode) || LayerTint.HasColor(layerTintColor));
+            GUI.enabled = before && picked > 0 && chosen && !Busy && !gesture && pendingTransfer == null && !(MultiMeshPainting && ChangingCheckedTargetsBlocked) && (!transferTint || !TransferTintMasksOnly(destination.Mode) || LayerTint.HasColor(layerTintColor));
             if (GUILayout.Button(new GUIContent("Copy", "Add copies of the ticked layers on top of the chosen texture and switch to it. This texture keeps its layers. One Undo removes the copies.")))
                 RequestLayerTransfer(false);
             if (GUILayout.Button(new GUIContent("Move", "Add the ticked layers on top of the chosen texture, remove them here, and switch to the chosen texture. One Undo puts them back here and removes them from the chosen texture.")))
@@ -230,16 +246,29 @@ namespace ClothingFitPreview
             GUILayout.EndVertical();
         }
 
+        private bool ChosenTransferTarget(out TransferTarget destination)
+        {
+            if (customTransferMode >= FirstCustomTextureMode && customTransferOwner == document && transferSlots.Contains(customTransferMode))
+            {
+                destination = new TransferTarget { Mode = customTransferMode, Label = Modes[customTransferMode] };
+                return true;
+            }
+            bool valid = layerTransferChoice >= 0 && layerTransferChoice < transferTargets.Count;
+            destination = valid ? transferTargets[layerTransferChoice] : new TransferTarget();
+            return valid;
+        }
+
         private void RequestLayerTransfer(bool move)
         {
-            if (document == null || layerTransferChoice < 0 || layerTransferChoice >= transferTargets.Count) return;
+            TransferTarget destination;
+            if (document == null || !ChosenTransferTarget(out destination)) return;
             var indices = new List<int>();
             for (int i = 0; i < document.Layers.Count; i++)
                 if (!document.Layers[i].IsOriginal && (layerTransferPicked.Contains(document.Layers[i]) ||
                     (document.Layers[i].IsMask && i > 0 && layerTransferPicked.Contains(document.Layers[i - 1])))) indices.Add(i); // By Claude (0.50.109): with its mask
             if (indices.Count == 0) return;
             pendingTransfer = new TransferRequest { Source = document, Piece = target, Slot = slot, StartMode = mode, StartOverlay = overlayType,
-                Layers = indices, Target = transferTargets[layerTransferChoice], Move = move, Tint = transferTint, TintColor = layerTintColor, TintMasksOnly = TransferTintMasksOnly(transferTargets[layerTransferChoice].Mode) };
+                Layers = indices, Target = destination, Move = move, Tint = transferTint, TintColor = layerTintColor, TintMasksOnly = TransferTintMasksOnly(destination.Mode) };
         }
 
         private void TickLayerTransfer()
@@ -262,6 +291,10 @@ namespace ClothingFitPreview
             var source = request.Source;
             if (!active || document != source || target != request.Piece || slot != request.Slot || (MultiMeshPainting && (!HasCheckedPaintFocus || ChangingCheckedTargetsBlocked)))
             { Message("Send layers: the texture changed before sending. Nothing was sent."); return; }
+            Rect mapping;
+            if (request.Target.Mode >= FirstCustomTextureMode && ActionSlotDocument(request.Target.Mode, SlotListPurpose.Transfer,
+                LookupOriginalMaskMaterial(target, slot), out mapping) == null)
+            { Message("Send layers: the destination texture is no longer available or its UV mapping changed."); return; }
             foreach (int index in request.Layers)
                 if (index >= source.Layers.Count || source.Layers[index].IsOriginal) { Message("Send layers: the layer list changed. Nothing was sent."); return; }
             var moved = new List<int>(); var kept = new List<string>();
@@ -283,7 +316,8 @@ namespace ClothingFitPreview
             if (request.Target.Mode == OverlayMode) overlayType = request.Target.Overlay;
             ChangeViewedTexture(request.Piece, request.Slot, request.Target.Mode, false);
             var destination = document;
-            if (destination == null || destination == source || target != request.Piece || slot != request.Slot)
+            if (destination == null || destination == source || target != request.Piece || slot != request.Slot ||
+                (request.Target.Mode >= FirstCustomTextureMode && destination.Property != Properties[request.Target.Mode]))
             { ReturnAfterTransfer(request); Message("Send layers: the " + request.Target.Label + " could not be opened. Nothing was sent."); return; }
             if (surface == null || surface.UvChannel != channel || (surface.Scale - scale).sqrMagnitude > 1e-10f || (surface.Offset - offset).sqrMagnitude > 1e-10f)
             { ReturnAfterTransfer(request); Message("Send layers: the " + request.Target.Label + " uses different UVs or tiling, so the layers would not line up. Nothing was sent."); return; }

@@ -236,31 +236,80 @@ namespace ClothingFitPreview
             else open();
         }
 
-        private void DrawProjectWorkBar(UiTheme theme, bool allowed)
+        private TextureProject autosaveIntervalMenu;
+        private bool showAutosaveInterval, showAutosaveChoices;
+        private static readonly int[] AutosaveIntervals = { 2, 5, 10 };
+
+        private void DrawProjectWorkBar(UiTheme theme, bool allowed, float width)
         {
             theme.PrepareProjectStyles();
-            GUILayout.BeginHorizontal(theme.ProjectCard);
+            TextureProject project = ActiveProject;
+            if (Event.current.type == EventType.Layout)
+            {
+                if (autosaveIntervalMenu != project || !project.AutosaveEnabled) autosaveIntervalMenu = null;
+                showAutosaveInterval = project.AutosaveEnabled;
+                showAutosaveChoices = autosaveIntervalMenu != null;
+            }
+            bool narrow = width < 610f;
+            GUILayout.BeginVertical(theme.ProjectCard);
+            GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical();
             GUILayout.Label(ActiveProjectName,theme.ProjectTitle);
-            GUILayout.FlexibleSpace();
-            DrawSavedState(theme);
+            DrawSavedState(theme, true);
+            GUILayout.EndVertical();
+            if (narrow)
+            {
+                GUILayout.EndHorizontal();
+                GUILayout.BeginHorizontal();
+            }
+            else GUILayout.FlexibleSpace();
             bool before=GUI.enabled;
             GUI.enabled=before && allowed && !Busy && !gesture && !HasPendingConfirmation;
-            if (GUILayout.Button(new GUIContent("Save project","Save every edited texture and its layers. The green Saved label appears for five seconds after a successful save. Save before changing Uniform Type."),theme.ProjectAction))
+            bool enabled = GUILayout.Toggle(project.AutosaveEnabled, new GUIContent("Autosave",
+                "Save changed project files at the chosen interval, after the current edit finishes. Autosave only writes to this project."), GUILayout.ExpandWidth(false));
+            if (enabled != project.AutosaveEnabled)
+                RunProjectCommand(delegate { SetProjectAutosave(enabled, project.AutosaveMinutes); });
+            if (showAutosaveInterval && GUILayout.Button(new GUIContent("Every " + project.AutosaveMinutes + " min  ▼",
+                "Choose how often to autosave this project."), GUILayout.ExpandWidth(false)))
+                autosaveIntervalMenu = autosaveIntervalMenu == project ? null : project;
+            if (narrow) GUILayout.FlexibleSpace();
+            bool actionsEnabled=GUI.enabled;
+            GUI.enabled=actionsEnabled && !BakeDecisionPending;
+            if (GUILayout.Button(new GUIContent("Save project",BakeDecisionPending ? FinishBakeFirst : "Save every edited texture and its layers. Save before changing Uniform Type."),theme.ProjectAction,GUILayout.ExpandWidth(false)))
                 RunProjectCommand(SaveFromButton); // By Claude (0.44.0): can also send changed textures
+            GUI.enabled=actionsEnabled;
             if (GUILayout.Button(new GUIContent("Close project","Close Work and free the loaded textures. You can save any pending changes first."),theme.WrappedButton,GUILayout.ExpandWidth(false)))
                 RunProjectCommand(RequestProjectClose);
-            GUILayout.EndHorizontal(); GUI.enabled=before;
+            GUILayout.EndHorizontal();
+            if (showAutosaveChoices)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                foreach (int minutes in AutosaveIntervals)
+                {
+                    if (GUILayout.Button(minutes + " min", minutes == project.AutosaveMinutes ? theme.SubTabSelected : theme.SubTab, GUILayout.ExpandWidth(false)))
+                    {
+                        int chosen = minutes;
+                        RunProjectCommand(delegate { SetProjectAutosave(true, chosen); });
+                        autosaveIntervalMenu = null;
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.EndVertical(); GUI.enabled=before;
             if (!string.IsNullOrEmpty(browserNote)) GUILayout.Label(browserNote,theme.MeshDetail);
         }
 
-        private void DrawSavedState(UiTheme theme)
+        private void DrawSavedState(UiTheme theme, bool showAutosave = false)
         {
             bool dirty = ProjectDirty;
             bool saved = ActiveProject.IsSaved;
             string status = "";
             if (dirty) status = "Unsaved changes";
             else if (!saved) status = "Not saved yet";
+            else if (showAutosave && !string.IsNullOrEmpty(ProjectAutosaveStatus)) status = ProjectAutosaveStatus;
             else if (lastProjectSaveTime >= 0f && Time.realtimeSinceStartup - lastProjectSaveTime < 5f) status = "Saved";
+            else if (showAutosave) status = "All changes saved";
             // Keep the layout entry across IMGUI events while the text expires.
             GUILayout.Label(status, dirty || !saved ? theme.ProjectAttention : theme.ProjectEquipped, GUILayout.ExpandWidth(false));
         }
@@ -331,6 +380,13 @@ namespace ClothingFitPreview
                 Message("Uniform Type changed while " + ActiveProjectName + " has unsaved changes. Choose Save or Discard.");
             }
             if (projectPromptAction != null) return; // already asking
+            if (bakePreview != null)
+            {
+                AskProject("Finish bake preview", "Uniform Type changed. Choose what to do with the " + bakePreview.Name + " preview before saving or closing this project.",
+                    "Keep as layer", KeepBakePreview, "Discard preview", DiscardBakePreview);
+                projectPromptRequired = true;
+                return;
+            }
             string name = ActiveProjectName, was = UniformName(projectUniform), now = UniformName(character.fileStatus.coordinateType);
             string failed = browserNote;
             AskProject("Uniform Type changed",

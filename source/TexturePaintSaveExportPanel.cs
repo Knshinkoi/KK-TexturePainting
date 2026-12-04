@@ -100,8 +100,8 @@ namespace ClothingFitPreview
         {
             bool before = GUI.enabled;
             GUILayout.BeginHorizontal();
-            if (SaveTile(theme, theme.IconSave, SaveAccent, "Save project", SaveStatusText(), true,
-                "Save this project's textures, layers, UV edits and painted normals, including edits made before swapping garments. Lit while there are unsaved changes.",
+            if (SaveTile(theme, theme.IconSave, SaveAccent, "Save project", SaveStatusText(), !BakeDecisionPending,
+                BakeDecisionPending ? FinishBakeFirst : "Save this project's textures, layers, UV edits and painted normals, including edits made before swapping garments. Lit while there are unsaved changes.",
                 ProjectOpen && ProjectDirty))
                 RunProjectCommand(SaveFromButton);
             string reason; bool exportReady = ExportReady(out reason);
@@ -146,7 +146,7 @@ namespace ClothingFitPreview
             GUILayout.Label(SaveSummary(), theme.MeshDetail);
             GUILayout.BeginHorizontal();
             bool before = GUI.enabled;
-            GUI.enabled = before && Empty2DViewMessage == null;
+            GUI.enabled = before && Empty2DViewMessage == null && !BakeDecisionPending;
             if (GUILayout.Button(new GUIContent(" Add saved layers", "Add saved layers to the texture currently shown in 2D. Choose a material first when the view is empty."), theme.ToolChip(SaveAccent), GUILayout.ExpandWidth(false)))
                 Attempt(OpenProject);
             GUI.enabled = before;

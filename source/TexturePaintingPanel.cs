@@ -15,8 +15,8 @@ namespace ClothingFitPreview
         private const int HairGlossMode = 8;
         internal const string HairGlossProperty = "_HairGloss";
         private const string ClothingMaskProperty = "_ColorMask";
-        private static readonly string[] Modes = { "Main texture", "Alpha mask", "Line mask", "Detail mask", "Color mask", "Skin overlay", "Normal map", "Detail normal map", "Hair gloss" };
-        private static readonly string[] Properties = { "_MainTex", "_AlphaMask", "_LineMask", "_DetailMask", ClothingMaskProperty, "ksox:BodyOver", "_NormalMap", "_NormalMapDetail", HairGlossProperty };
+        private static readonly List<string> Modes = new List<string> { "Main texture", "Alpha mask", "Line mask", "Detail mask", "Color mask", "Skin overlay", "Normal map", "Detail normal map", "Hair gloss" };
+        private static readonly List<string> Properties = new List<string> { "_MainTex", "_AlphaMask", "_LineMask", "_DetailMask", ClothingMaskProperty, "ksox:BodyOver", "_NormalMap", "_NormalMapDetail", HairGlossProperty };
         private ClothingColorMaskBinding activeMaskBinding;
         private Renderer maskProbeRenderer;
         private int maskProbeSlot;
@@ -226,6 +226,7 @@ namespace ClothingFitPreview
             TickBakeWorkspace();
             TickLayerRelief();
             TickNoiseBake();
+            TickBodyNormalsBake();
             PenPressure.SetListening(active && !disposed); PenPressure.SaveWhenIdle(); // By Claude (0.43.22)
             TickMemoryGuard(isActive);
             RefreshPaintingDimensions();
@@ -238,7 +239,7 @@ namespace ClothingFitPreview
                 }
             }
             catch(Exception ex) { gpuFailed=true;gpuFallback=ex.Message;CancelJobs();StopEditing();Message("GPU painting paused: "+ex.Message+" The current stroke was cancelled; earlier layers are kept. CPU painting is available."); }
-            if (document != null && (document.HasDirty || composing || CpuPresentationDue || CompanionNeedsUpload) && Time.realtimeSinceStartup >= nextUpload)
+            if (document != null && (!paintedTexture || document.HasDirty || composing || CpuPresentationDue || CompanionNeedsUpload) && Time.realtimeSinceStartup >= nextUpload)
             {
                 try { Upload(); }
                 catch (Exception ex)
@@ -258,6 +259,7 @@ namespace ClothingFitPreview
             if (enabled && !active) StopEditing();
             UpdateReferencePreviews();
             UpdateCameraInput();
+            TickProjectAutosave();
         }
         private void OnCamera(Camera camera)
         {
@@ -507,6 +509,18 @@ namespace ClothingFitPreview
             if (property != "_MainTex" && (texture == Texture2D.blackTexture || texture == Texture2D.whiteTexture)) return null;
             return texture;
         }
+        // Use the same shader-specific base when opening an empty slot and when restoring its saved layers.
+        private static byte[] CreateUnassignedTextureBase(string property, int width, int height)
+        {
+            var pixels = new byte[checked(width * height * 4)];
+            if (property == "_NormalMap" || property == "_NormalMapDetail")
+                NormalPaintMath.FillFlat(pixels, QualitySettings.activeColorSpace == ColorSpace.Linear);
+            else if (property == "_MainTex" || string.Equals(property, "_AlphaMask", StringComparison.OrdinalIgnoreCase))
+                for (int i = 0; i < pixels.Length; ++i) pixels[i] = 255;
+            else if (property == ClothingMaskProperty)
+                for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            return pixels;
+        }
         private string Identity()
         {
             return MaterialIdentity(target,slot,SourceMaterial());
@@ -571,7 +585,7 @@ namespace ClothingFitPreview
             RestorePreview(); DestroyTextures();
             target=renderer;slot=selectedSlot;mode=selectedMode;surface=null;companionSurface=null;companionCache=null;document=null;originalShown=false;
             activeMaskBinding=null; maskProbeUntil=0;
-            companionStatus="";sharedMeshCount=0;
+            companionStatus="";sharedMeshCount=0;sharedMeshNames=""; // By Claude (0.50.172): names
             if(!target)return;
             if (!ProjectOpen) throw new InvalidOperationException("Open or create a painting project first.");
             string property=mode==OverlayMode?OverlayProperty(overlayType):Properties[mode];Material material=SourceMaterial();
@@ -592,6 +606,7 @@ namespace ClothingFitPreview
             if(activeMaskBinding!=null) key=MaskDocumentKey(activeMaskBinding);
             DocumentEntry saved;
             Texture input=activeMaskBinding!=null?activeMaskBinding.Mask:AssignedPaintTexture(material,property);
+            if(activeMaskBinding==null)input=CustomAlphaMaskFromSiblings(target,slot,material,property,input); // By Claude (0.50.174): never start from the game's undress mask
             if(activeMaskBinding!=null && !activeMaskBinding.IsMaterialMask && !input)
             { Message("The garment’s Maker color mask could not be loaded. Choose the painting target again."); return; }
             if(activeMaskBinding!=null)CaptureSurface(); // Verify the garment's UV mapping before opening an edit.
@@ -645,10 +660,8 @@ namespace ClothingFitPreview
                 {
                     width=height=1024;
                     if (mode==ClothingMaskMode) BlankColorMaskSize(material, out width, out height);
-                    EnsureDocumentBudget(width,height);pixels=new byte[width*height*4];
-                    if(mode<2)for(int i=0;i<pixels.Length;i++)pixels[i]=255;
-                    if(IsNormalTarget)NormalPaintMath.FillFlat(pixels,QualitySettings.activeColorSpace==ColorSpace.Linear);
-                    if(mode==ClothingMaskMode)for(int i=3;i<pixels.Length;i+=4)pixels[i]=255;
+                    EnsureDocumentBudget(width,height);
+                    pixels=CreateUnassignedTextureBase(property,width,height);
                 }
                 document=new TexturePaintDocument(width,height,pixels,activeMaskBinding==null?Identity():activeMaskBinding.EditIdentity,property,true);
                 var created=new DocumentEntry{Document=document,Renderer=target,Slot=slot,MainSource=mode==0?input:null};
@@ -674,6 +687,7 @@ namespace ClothingFitPreview
             if(keepEditing)ResumeSelectedMaterial();
             string missing=input||mode==OverlayMode?"":" No image is assigned to "+property+"; this is a new working texture.";
             sharedMeshCount=SharedMeshCount(document,target,slot);
+            sharedMeshNames=SharedMeshNames(document,target,slot); // By Claude (0.50.172)
             string shared=sharedMeshCount==0?"":" This image is shared with "+sharedMeshCount+(sharedMeshCount==1?" other mesh":" other meshes")+" using the same material on this item, so edits appear on all of them.";
             Message("Painting target: "+target.name+" / "+material.name+" / "+(mode==OverlayMode?OverlayLabel(overlayType):Modes[mode])+"."+missing+shared+(TargetHidden?" Mesh is hidden.":"")+(companionStatus.Length==0?"":" "+companionStatus));
         }
@@ -733,7 +747,22 @@ namespace ClothingFitPreview
         // By Claude (0.50.110): on a mask Paint hides and the Eraser brings the layer back, inverted or not.
         // (A normal mask's paint is the hidden amount; an inverted mask's paint is the shown amount.)
         private bool StrokeErases { get { return PaintingMask && (tool == 0 || tool == 1) ? (document.Active.MaskInverted ? tool == 0 : tool == 1) : tool == 1; } }
-        private int ChannelBits { get { return PaintingMask ? 15 : IsNormalTarget ? 15 : mode == OverlayMode ? 15 : mode == 1 || mode == ClothingMaskMode ? 7 : mode == 0 ? (mainTransparency ? 8 : 7) : channels == 0 ? 7 : 1 << (channels - 1); } }
+        private static bool HasPaintChannelChoice(int paintMode)
+        {
+            return paintMode == 2 || paintMode == 3 || paintMode >= FirstCustomTextureMode;
+        }
+
+        private int PaintChannel
+        {
+            get { return mode >= FirstCustomTextureMode ? (document == null ? 0 : document.CustomPaintChannel) : channels; }
+            set
+            {
+                if (mode < FirstCustomTextureMode) channels = value;
+                else if (document != null) document.CustomPaintChannel = value;
+            }
+        }
+
+        private int ChannelBits { get { return PaintingMask ? 15 : IsNormalTarget ? 15 : mode == OverlayMode ? 15 : mode == 1 || mode == ClothingMaskMode ? 7 : mode == 0 ? (mainTransparency ? 8 : 7) : PaintChannel == 0 ? 7 : 1 << (PaintChannel - 1); } }
         private void BeginFill()
         {
             if (FillAcrossCheckedMaterials) { BeginMultiFill(); return; }

@@ -19,6 +19,13 @@ namespace ClothingFitPreview
         internal readonly GUIStyle EngineGpuButton; // By Claude (0.43.60): "Painting engine: GPU" in deep marine blue
         internal readonly GUIStyle TargetSelector,TargetLabel,OptionPanel;
         internal readonly GUIStyle[] JewelButtons=new GUIStyle[9],JewelButtonsSelected=new GUIStyle[9];
+        internal readonly GUIStyle CustomTextureButton, CustomTextureButtonSelected;
+        // By Claude (0.50.183): the silver custom slot arrows and their pop-out.
+        internal readonly GUIStyle CustomSlotArrow, CustomSlotArrowLit, CustomSlotCount, CustomSlotWindow, CustomSlotHeader, CustomSlotTitle,
+            CustomSlotClose, CustomSlotRow, CustomSlotRowSelected, CustomSlotStatus, CustomSlotNote, CustomSlotError, CustomSlotRule;
+        // By Claude (0.50.184): Open / Use button (0.50.183 used the row style, whose right margin hid the word),
+        // and arrows that leave room for the count instead of drawing it over the arrow.
+        internal readonly GUIStyle CustomSlotButton, CustomSlotArrowCounted, CustomSlotArrowCountedLit;
         private static readonly Color[] jewels={Rgb(87,155,246),Rgb(74,206,184),Rgb(226,181,87),Rgb(199,134,225),Rgb(197,211,229),Rgb(230,115,123),Rgb(102,197,139),Rgb(104,158,242),Rgb(176,155,231)};
         private readonly GUIStyle[,] textureEditCards = new GUIStyle[jewels.Length,2];
         internal readonly GUIStyle[] InspectionButtonsSelected=new GUIStyle[9];
@@ -125,6 +132,32 @@ namespace ClothingFitPreview
                 JewelButtonsSelected[i]=JewelStyle(jewels[i],true);
                 InspectionButtonsSelected[i]=JewelStyle(jewels[i],true,true);
             }
+            Color silver=Rgb(196,204,217);
+            CustomTextureButton=JewelStyle(silver,false);
+            CustomTextureButtonSelected=JewelStyle(silver,true);
+            // By Claude (0.50.183): one line, so the arrow keeps the height of the buttons beside it.
+            CustomSlotArrow=JewelStyle(silver,false);CustomSlotArrowLit=JewelStyle(silver,true);
+            foreach(var arrow in new[]{CustomSlotArrow,CustomSlotArrowLit})
+            {arrow.wordWrap=false;arrow.alignment=TextAnchor.MiddleCenter;arrow.padding=new RectOffset(0,0,arrow.padding.top,arrow.padding.bottom);arrow.clipping=TextClipping.Overflow;}
+            CustomSlotCount=new GUIStyle(Skin.label){alignment=TextAnchor.MiddleCenter,fontStyle=FontStyle.Bold,fontSize=10,wordWrap=false,clipping=TextClipping.Overflow,padding=new RectOffset(),margin=new RectOffset()};
+            CustomSlotCount.normal.background=Bordered(silver,silver,1);CustomSlotCount.normal.textColor=Rgb(27,36,50);
+            CustomSlotWindow=new GUIStyle(SolidWindow);Texture2D slotWindow=Bordered(Rgb(22,30,42),silver,1);
+            States(CustomSlotWindow,slotWindow,slotWindow,slotWindow,Color.white);CustomSlotWindow.padding=new RectOffset(0,0,0,0);
+            CustomSlotHeader=new GUIStyle(Skin.box);Texture2D slotHeader=Bordered(Rgb(58,67,82),silver,1);
+            States(CustomSlotHeader,slotHeader,slotHeader,slotHeader,Color.white);CustomSlotHeader.margin=new RectOffset();
+            CustomSlotTitle=new GUIStyle(Skin.label){alignment=TextAnchor.MiddleLeft,fontStyle=FontStyle.Bold,wordWrap=false,clipping=TextClipping.Clip};CustomSlotTitle.normal.textColor=Color.white;
+            CustomSlotClose=new GUIStyle(CustomSlotArrow){padding=new RectOffset()};
+            CustomSlotRow=JewelStyle(silver,false);CustomSlotRowSelected=JewelStyle(silver,true);
+            foreach(var row in new[]{CustomSlotRow,CustomSlotRowSelected})
+            {row.wordWrap=false;row.alignment=TextAnchor.MiddleLeft;row.clipping=TextClipping.Clip;row.padding=new RectOffset(8,88,row.padding.top,row.padding.bottom);}
+            int small=Math.Max(11,Skin.label.fontSize-1);
+            CustomSlotStatus=new GUIStyle(Skin.label){alignment=TextAnchor.MiddleRight,fontSize=small,wordWrap=false,clipping=TextClipping.Clip,padding=new RectOffset(0,8,0,0)};CustomSlotStatus.normal.textColor=Rgb(176,186,200);
+            CustomSlotNote=new GUIStyle(Skin.label){fontSize=small,wordWrap=true,padding=new RectOffset(1,1,1,1)};CustomSlotNote.normal.textColor=Rgb(174,184,198);
+            CustomSlotError=new GUIStyle(CustomSlotNote);CustomSlotError.normal.textColor=Rgb(240,138,138);
+            CustomSlotButton=JewelStyle(silver,false);CustomSlotButton.wordWrap=false;CustomSlotButton.alignment=TextAnchor.MiddleCenter;CustomSlotButton.padding=new RectOffset(2,2,0,0);CustomSlotButton.clipping=TextClipping.Overflow;
+            CustomSlotArrowCounted=new GUIStyle(CustomSlotArrow);CustomSlotArrowCountedLit=new GUIStyle(CustomSlotArrowLit);
+            foreach(var arrow in new[]{CustomSlotArrowCounted,CustomSlotArrowCountedLit})arrow.padding=new RectOffset(2,16,arrow.padding.top,arrow.padding.bottom);
+            CustomSlotRule=new GUIStyle(GUIStyle.none);CustomSlotRule.normal.background=Bordered(Rgb(51,62,77),Rgb(51,62,77),1);
             EmptyInspectionMessage=new GUIStyle(MeshDetail){alignment=TextAnchor.MiddleCenter,wordWrap=true};
             Explanation=new GUIStyle(Skin.box);Explanation.wordWrap=true;Explanation.richText=false;
             Explanation.fontSize=Math.Max(13,Skin.label.fontSize);Explanation.alignment=TextAnchor.UpperLeft;

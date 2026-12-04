@@ -103,7 +103,7 @@ namespace ClothingFitPreview
             DrawRoomFootprint(p);
             GUILayout.Label("Green marks the new spot. One Undo restores the layout and textures together.", theme.MeshDetail);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(new GUIContent("Apply", "Move the island and copy its appearance across the garment's textures."))) uvRoomApplyRequested = true;
+            if (GUILayout.Button(new GUIContent("Apply", "Copy the island's base pixels, paint and masks to the new spot on each affected texture. Each layer stays editable."))) uvRoomApplyRequested = true;
             if (GUILayout.Button("Cancel")) uvRoomReview = null;
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
@@ -169,9 +169,11 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("Select a whole island in the UV editor first.");
             if (MovedUvFaceCount() != 0) throw new InvalidOperationException("Copy or undo the pending UV move first.");
             var item = ProjectOwner(target);
-            if (uvEditChannel != 0 || uvChannel != 0 || item == null || !item.Root || item.Slot < 0 || item.Accessory ||
-                ClothingUvController.PartOf(character,target) != CharacterUvPart.None)
-                throw new InvalidOperationException("Choose a garment and its primary UVs to make room automatically.");
+            // By Claude (0.50.162): accessories and hair too. The body and face share skin textures.
+            var targetPart = ClothingUvController.PartOf(character,target);
+            if (uvEditChannel != 0 || uvChannel != 0 || item == null || !item.Root || item.Slot < 0 ||
+                targetPart == CharacterUvPart.Body || targetPart == CharacterUvPart.Face)
+                throw new InvalidOperationException("Choose a garment, accessory or hair and its primary UVs to make room automatically.");
             int[] selected = uvIslands.Vertices[uvIsland];
             if (selected.Length == 0 || !uvSelected.SetEquals(selected))
                 throw new InvalidOperationException("Select one entire island in Islands mode.");
@@ -229,7 +231,8 @@ namespace ClothingFitPreview
             {
                 string problem;
                 if (!ClothingUvController.CanEdit(character,owner.Piece,out problem)) throw new InvalidOperationException(problem);
-                if(ClothingUvController.PartOf(character,owner.Piece)!=CharacterUvPart.None)
+                var ownerPart=ClothingUvController.PartOf(character,owner.Piece); // By Claude (0.50.162)
+                if(ownerPart==CharacterUvPart.Body || ownerPart==CharacterUvPart.Face)
                     throw new InvalidOperationException("A body or face shares one of these working textures and needs its own UV mapping.");
                 CheckExtraRoomMaps(owner,constants);
                 if (owner.Faces==null || owner.Slot>=owner.Mesh.subMeshCount) throw new InvalidOperationException("A material sharing this layout uses an unsupported submesh.");
@@ -322,8 +325,12 @@ namespace ClothingFitPreview
             if(character.objClothes!=null)
                 foreach(var garment in character.objClothes)
                     if(garment && piece.transform.IsChildOf(garment.transform)){roots.Add(garment.transform);return;}
-            // An independently opened body or accessory can only be connected by
-            // a real shared working document. Look at its renderer, not the whole rig.
+            // By Claude (0.50.162): an accessory or hairstyle brings all of its own meshes, like a
+            // garment. An independently opened body can only be connected by a real shared
+            // working document. Look at its renderer, not the whole rig.
+            var owner=ProjectOwner(piece);
+            if(owner!=null && owner.Root && piece.transform.IsChildOf(owner.Root) &&
+                (owner.Accessory || ClothingUvController.PartOf(character,piece)==CharacterUvPart.Hair)){roots.Add(owner.Root);return;}
             roots.Add(piece.transform);
         }
 
@@ -337,6 +344,7 @@ namespace ClothingFitPreview
             var material=owner.Material;
             foreach(string property in AdditionalRoomProperties)
             {
+                if (owner.Maps.Exists(m => Properties[m.Mode] == property)) continue;
                 Texture image=AssignedPaintTexture(material,property);
                 if(!image || (image.width==1 && image.height==1))continue;
                 if(material.shader && (material.shader.name=="Standard" || material.shader.name=="Standard (Specular setup)"))
@@ -371,10 +379,10 @@ namespace ClothingFitPreview
 
         private void DescribeRoomMaps(RoomSlot owner)
         {
-            foreach(int m in RoomModes)
+            foreach(int m in UvMapModes(owner.Material, owner.Piece, owner.Slot))
             {
                 string property=Properties[m];
-                if(PaintUvChannel(owner.Material,property,0)!=0) continue;
+                if(UvMapChannel(owner.Material,m,0)!=0) continue;
                 ClothingColorMaskBinding mask = null;
                 Texture source;
                 if(m==ClothingMaskMode)
@@ -385,7 +393,7 @@ namespace ClothingFitPreview
                 }
                 else
                 {
-                    if(!owner.Material.HasProperty(property))continue;
+                    if(!owner.Material.HasProperty(property) && m < FirstCustomTextureMode)continue;
                     source=AssignedPaintTexture(owner.Material,property);
                 }
                 string key=mask!=null?MaskDocumentKey(mask):MultiDocumentKey(owner.Piece,owner.Slot,property);
@@ -405,8 +413,9 @@ namespace ClothingFitPreview
             }
         }
 
-        private static void CheckRoomMapping(RoomMap map,Vector2[] uv,int[] triangles)
+        private void CheckRoomMapping(RoomMap map,Vector2[] uv,int[] triangles)
         {
+            if (map.Mode >= FirstCustomTextureMode) CheckUvCustomMap(map.Owner.Material, map.Owner.Piece, map.Owner.Slot, map.Mode);
             Vector2 scale,offset;
             if(map.Mask!=null)map.Mask.MeshToMask(map.Owner.Material,out scale,out offset,uv,triangles);
             else {scale=map.Owner.Material.GetTextureScale(Properties[map.Mode]);offset=map.Owner.Material.GetTextureOffset(Properties[map.Mode]);}

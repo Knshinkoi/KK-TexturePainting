@@ -131,7 +131,7 @@ namespace ClothingFitPreview
             if (e.type == EventType.MouseDown && e.button == 0 && GUIUtility.hotControl == 0 &&
                 title.Contains(e.mousePosition) && !paintToolbar.Contains(e.mousePosition) &&
                 !paintToolbarPopup.Contains(e.mousePosition) && !floatingPaintTools.Contains(e.mousePosition) &&
-                !attachedChecklist.Contains(e.mousePosition))
+                !attachedChecklist.Contains(e.mousePosition) && !customSlotsWindow.Contains(e.mousePosition))
             {
                 titleDragStart = e.mousePosition;
                 titleWindowStart = window.position;

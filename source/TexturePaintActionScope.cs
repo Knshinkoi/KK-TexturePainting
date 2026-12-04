@@ -116,7 +116,7 @@ namespace ClothingFitPreview
                         !SameMultiMaskOwner(activeMaskBinding,target,SourceMaterial(),mask,item.Renderer,material))
                         differ.Add(TargetName(item.Renderer,item.Slot));
                 }
-                else if (AssignedPaintTexture(material,item.Property)!=input) differ.Add(TargetName(item.Renderer,item.Slot));
+                else if (!SameSharedImage(AssignedPaintTexture(material,item.Property),input,item.Property)) differ.Add(TargetName(item.Renderer,item.Slot)); // By Claude (0.50.174)
             }
             if (differ.Count > 0)
                 throw new System.InvalidOperationException("Checked meshes that shared this image now show different images (" + JoinNames(differ) +

@@ -136,7 +136,7 @@ namespace ClothingFitPreview
         private void TickLayerRelief()
         {
             if (!Busy) reliefScratch=0;
-            if (!Busy && reliefSource != null && (!ReliefPreview || !BakePreviewReplaceable())) reliefSource=null;
+            if (!Busy && reliefSource != null && !ReliefPreview) reliefSource=null;
             if (reliefWaitingForTarget!=null && (!active || !InProjectWork || uniformHeld)) reliefWaitingForTarget=null;
             if (reliefWaitingForTarget!=null && !Busy && !HasPendingConfirmation && (!finishStroke || document==null))
             {
@@ -202,6 +202,7 @@ namespace ClothingFitPreview
 
         private void StartLayerRelief(bool update)
         {
+            if (!CanStartBakeTile(BakeReliefTile)) return;
             if (Busy || bakeJob!=null || gesture || finishStroke || Placing || reliefWaitingForTarget!=null)
                 throw new InvalidOperationException("Finish the current painting action before starting the relief preview.");
             var previous=bakePreview;

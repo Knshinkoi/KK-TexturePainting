@@ -14,7 +14,7 @@ namespace ClothingFitPreview
     {
         private sealed class MultiSelectEdit { internal TexturePaintDocument Document; internal TexturePaintDocument.SelectionMark Mark; internal bool ByBrush, ByColor; }
         private List<MultiSelectEdit> multiBrushEdits;
-        private bool multiColorAll;
+        private bool multiColorAll = true;
 
         private TexturePaintDocument MultiDocumentFor(TexturePaintSurface s)
         {
@@ -160,16 +160,31 @@ namespace ClothingFitPreview
         {
             if (Busy || gesture) return;
             if (IsNormalTarget) { Message("Select by color is not used on normal maps: their colors are directions. Use Brush selection or Face selection."); return; } // By Claude (0.50.13)
-            var s = multiHitSurface; var clicked = MultiDocumentFor(s);
-            if (s == null || clicked == null) return;
-            FlushSelectionRecord();
+            var s = multiHitSurface;
+            if (s == null) return;
             Vector2 uv = Vector2.Scale(hit.UV, s.Scale) + s.Offset;
-            int x = ColorUvPixel(uv.x, clicked.Width, s.Repeat), y = ColorUvPixel(uv.y, clicked.Height, s.Repeat);
+            int bits = HasPaintChannelChoice(multiMode) ? ChannelBits : 15;
+            foreach (var member in multiTargets)
+            {
+                if (member.Surface != s || member.Document == null) continue;
+                PickCheckedSelectionColor(member, uv, s.Repeat, add, subtract, bits);
+                return;
+            }
+        }
+
+        private void PickCheckedSelectionColor(MultiPaintTarget member, Vector2 uv, bool repeat, bool add, bool subtract, int bits)
+        {
+            if (customColorMode >= 0)
+            {
+                PickMultiCustomColor(member, uv, repeat, add, subtract, bits);
+                return;
+            }
+            var clicked = member.Document;
+            int x = ColorUvPixel(uv.x, clicked.Width, repeat), y = ColorUvPixel(uv.y, clicked.Height, repeat);
+            FlushSelectionRecord();
             byte[] before = clicked.ColorSelectionMask;
             bool alreadySelected = before != null && before[y * clicked.Width + x] != 0;
             int operation = (alreadySelected || subtract) ? 2 : add ? 1 : 0;
-            int bits = 15; // colors and transparency (as SelectionChannelBits for the Main texture)
-            if (multiMode == 2 || multiMode == 3) bits = ChannelBits;
             var requests = new List<KeyValuePair<TexturePaintDocument, TextureColorSelection>>();
             clicked.EndStroke(); clicked.RecomposeDirty();
             EnsureWorkspaceGrowth((long)clicked.Width * clicked.Height * 6);
@@ -195,33 +210,43 @@ namespace ClothingFitPreview
             selectingColors = true;
             try
             {
-                foreach (var pair in requests) foreach (int work in pair.Value.Build(tolerance)) yield return work;
-                var docs = new List<TexturePaintDocument>(); var installs = new List<Action>();
-                int total = 0;
+                var results = new Dictionary<TexturePaintDocument, byte[]>();
                 foreach (var pair in requests)
                 {
-                    var doc = pair.Key; byte[] result = pair.Value.Result;
-                    if (doc.InStroke || result == null) continue;
-                    int count = 0; foreach (byte b in result) if (b != 0) count++;
-                    if (count == 0 && doc.ColorSelectionMask == null) continue; // nothing selected before or now
-                    bool byBrush = doc.SelectionByBrush && operation != 0;
-                    docs.Add(doc);
-                    installs.Add(delegate
-                    {
-                        var mark = doc.MarkSelection(null);
-                        doc.SetColorSelection(count == 0 ? null : result);
-                        if (count > 0) doc.ColorSelectionEnabled = true;
-                        doc.SelectionByColor = count > 0; doc.SelectionByBrush = count > 0 && byBrush;
-                        doc.RecordSelection(mark, null);
-                    });
-                    total += count;
+                    foreach (int work in pair.Value.Build(tolerance)) yield return work;
+                    results.Add(pair.Key, pair.Value.Result);
                 }
-                if (docs.Count > 0) multiHistory.ApplyPreparedResizes(docs, installs, HistoryDocument);
-                colorDisplayDirty = true; colorDisplayRefreshAt = 0;
-                Message(docs.Count == 0 ? "No matching color was found." :
-                    "Color selection updated on " + docs.Count + (docs.Count == 1 ? " texture: " : " textures: ") + total.ToString("N0") + " pixels.");
+                InstallMultiColorResults(results, operation, "");
             }
             finally { selectingColors = false; }
+        }
+
+        private void InstallMultiColorResults(Dictionary<TexturePaintDocument, byte[]> results, int operation, string details)
+        {
+            var docs = new List<TexturePaintDocument>(); var installs = new List<Action>();
+            int total = 0;
+            foreach (var pair in results)
+            {
+                var doc = pair.Key; byte[] result = pair.Value;
+                if (doc.InStroke || result == null) continue;
+                int count = 0; foreach (byte b in result) if (b != 0) count++;
+                if (count == 0 && doc.ColorSelectionMask == null) continue; // nothing selected before or now
+                bool byBrush = doc.SelectionByBrush && operation != 0;
+                docs.Add(doc);
+                installs.Add(delegate
+                {
+                    var mark = doc.MarkSelection(null);
+                    doc.SetColorSelection(count == 0 ? null : result);
+                    if (count > 0) doc.ColorSelectionEnabled = true;
+                    doc.SelectionByColor = count > 0; doc.SelectionByBrush = count > 0 && byBrush;
+                    doc.RecordSelection(mark, null);
+                });
+                total += count;
+            }
+            if (docs.Count > 0) multiHistory.ApplyPreparedResizes(docs, installs, HistoryDocument);
+            colorDisplayDirty = true; colorDisplayRefreshAt = 0;
+            Message((docs.Count == 0 ? "No matching color was found." :
+                "Color selection updated on " + docs.Count + (docs.Count == 1 ? " texture: " : " textures: ") + total.ToString("N0") + " pixels.") + details);
         }
 
         // ---- Panel (Select area while painting across meshes) ----
@@ -236,7 +261,7 @@ namespace ClothingFitPreview
                 SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face or drag a box on the checked meshes. Turn on X-ray to include faces behind other surfaces. Painting stays on the selected faces of each mesh." + HeldMethodHint, byFaces),
                 UvIslandSelectionButton(byIslands) };
             var held = new List<bool> { byBrush, byFaces, byIslands };
-            if (!IsNormalTarget) { methods.Add(SelectionMethodButton("Select by color", "By color", "Click directly on a visible checked mesh to select the color in that texture, or in every checked texture. Clicks in gaps do not pick nearby colors." + HeldMethodHint, byColor)); held.Add(byColor); }
+            if (!IsNormalTarget) { methods.Add(SelectionMethodButton("Select by color", "By color", "Click in the 2D texture or on a visible checked mesh to select a color. Turn on All checked textures to match that color on the other checked textures too." + HeldMethodHint, byColor)); held.Add(byColor); }
             DrawSelectionMethods(methods.ToArray(), theme, held.ToArray());
             if (IsNormalTarget) GUILayout.Label("Normal maps: Select by color is not offered, because their colors are directions, not paint.", theme.MeshDetail);
             if (SelectingFacesOrIslands) { DrawMultiFaceOptions(theme); DrawMultiSelectionStatus(theme, accent); DrawSelectionCapture(theme); return; }
@@ -246,6 +271,7 @@ namespace ClothingFitPreview
             }
             else
             {
+                DrawColorSelectionSource(theme);
                 int area = GUILayout.Toolbar(connectedColors ? 0 : 1, new[] {
                     new GUIContent("Connected area", "On the clicked texture, select matching pixels touching the clicked pixel. Other checked textures (if included) always use All matching colors."),
                     new GUIContent("All matching colors", "Select matching colors everywhere in the texture, including separate patches.") });

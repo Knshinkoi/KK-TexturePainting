@@ -142,6 +142,7 @@ namespace ClothingFitPreview
                 ? "Click a face on any checked mesh to select its whole UV island. Drag a box to select the islands it touches. Ctrl adds. Shift removes."
                 : "Click a face on any checked mesh, or drag a box and release to select faces on all of them. Ctrl adds; Shift removes. Painting, Fill and the bakes stay on the selected faces of each mesh.", theme.MeshDetail);
             DrawFaceXrayOption(); // By Claude (0.47.2)
+            DrawSelectedFaceEdgeColor(theme);
             DrawSelectionActionRow(theme, true); // By Claude (0.50.115): the same row in every selection method; the count is in the status below
         }
 

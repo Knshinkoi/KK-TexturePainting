@@ -91,14 +91,14 @@ namespace ClothingFitPreview
         {
             // Seed the separate preference from the user's previous display
             // color. Rendering restores it even before the picker is opened.
-            get { return ColorPreferences.Get(SelectionGridColorPreference,ColorPreferences.Get("texture-paint-selected-edges",selectedEdgeColor)); }
+            get { return ColorPreferences.Get(SelectionGridColorPreference,ColorPreferences.Get(SelectedEdgeColorId,selectedEdgeColor)); }
             set { ColorPreferences.Set(SelectionGridColorPreference,value); }
         }
         private void DrawColorSelectionControls(UiTheme theme)
         {
             bool maskReference = DrawColorSelectionSource(theme);
-            GUILayout.Label(maskReference
-                ? "Click the mesh or the Main 2D view. Selection follows the clothing Color mask beneath that point."
+            GUILayout.Label(customColorMode >= 0 ? "Click the mesh or the 2D view to select matching pixels from " + Modes[customColorMode] + " on this texture."
+                : maskReference ? "Click the mesh or the Main 2D view. Selection follows the clothing Color mask beneath that point."
                 : "Click a color on the mesh or in 2D view. Matching uses the texture's own pixels, without scene lighting.", theme.MeshDetail);
             int area = GUILayout.Toolbar(connectedColors ? 0 : 1, new[] {
                 new GUIContent("Connected area", "Select matching pixels touching the clicked pixel in the texture image. Separate UV islands can be separate areas."),
@@ -133,9 +133,28 @@ namespace ClothingFitPreview
         private void PickSelectionColor(Vector2 textureUv, bool add, bool subtract, int bits, bool fromPreview = false)
         {
             if (document == null || Busy || gesture) return;
+            if (fromPreview && PaintAcrossCheckedMeshes)
+            {
+                var shown = FindMultiTarget(target, slot);
+                if (shown != null && shown.Document == document)
+                {
+                    PickCheckedSelectionColor(shown, textureUv, false, add, subtract, bits);
+                    return;
+                }
+                if (customColorMode >= 0 || multiColorAll)
+                {
+                    Message("Show a checked painting texture in 2D to select across the checked meshes.");
+                    return;
+                }
+            }
             EnsureWorkspaceGrowth((long)document.Width * document.Height * 16);
             ClothingMaskReference reference = null;
-            if (mode == 0 && preferClothingMask)
+            if (customColorMode >= 0 && customColorOwner == document && !PaintAcrossCheckedMeshes)
+            {
+                try { reference = CaptureCustomSelectionReference(); }
+                catch (InvalidOperationException ex) { Message("Cannot select from the custom texture: " + ex.Message); return; }
+            }
+            else if (mode == 0 && preferClothingMask)
             {
                 try { reference = CaptureClothingSelectionReference(); }
                 catch (InvalidOperationException ex) { Message("Cannot select from this Color mask: " + ex.Message); return; }

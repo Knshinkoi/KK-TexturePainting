@@ -8,6 +8,26 @@ namespace ClothingFitPreview
     {
         internal static readonly Color SelectHeldGreen = new Color(70f / 255f, 196f / 255f, 122f / 255f, 1f);
         private GUIStyle selectionHeldButton, clearAllDim;
+        // Display order: Brush, Faces, UV island, By color.
+        private static readonly Color[] selectionCategoryAccents = {
+            Rgb(110,149,190), Rgb(193,159,111), Rgb(165,140,188), Rgb(102,169,150)
+        };
+        private readonly GUIStyle[] selectionCategoryButtons = new GUIStyle[selectionCategoryAccents.Length];
+
+        internal GUIStyle SelectionCategoryButton(int index)
+        {
+            if (selectionCategoryButtons[index] != null) return selectionCategoryButtons[index];
+            Color accent = selectionCategoryAccents[index];
+            Color fill = Color.Lerp(Rgb(18,28,43), accent, .34f);
+            Color border = Color.Lerp(Rgb(42,59,78), accent, .72f);
+            GUIStyle style = new GUIStyle(Skin.button);
+            States(style, Bordered(fill, border, 1),
+                Bordered(Color.Lerp(fill, accent, .12f), accent, 1),
+                Bordered(Color.Lerp(fill, accent, .22f), Color.Lerp(accent, Color.white, .18f), 1),
+                Color.Lerp(accent, Color.white, .60f));
+            style.border = new RectOffset(1,1,1,1);
+            return selectionCategoryButtons[index] = style;
+        }
 
         internal GUIStyle SelectionHeldButton
         {

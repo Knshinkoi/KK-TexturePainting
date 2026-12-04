@@ -13,7 +13,7 @@ namespace ClothingFitPreview
         private bool PaintSourceBlocked { get { return document!=null && document==blockedSource; } }
 
         private void BeginPreviewSource(Material real,Material display)
-        { previewSources[display]=new PaintMaterialLease(real,display); }
+        { previewSources[display]=new PaintMaterialLease(real,display,Properties.GetRange(FirstCustomTextureMode,Properties.Count-FirstCustomTextureMode)); }
 
         private void EndPreviewSource(Material display)
         {
@@ -43,6 +43,7 @@ namespace ClothingFitPreview
 
         private void SyncPreviewMaterialChanges()
         {
+            AdoptCopiedSinglePreview(); // By Claude (0.50.178): the same for single-mesh painting
             AdoptCopiedMultiMaterials(); // By Claude (0.43.11): before a copy is renamed below
             foreach(var lease in previewSources.Values)lease.Synchronize();
             RepairReplacedMaterial(previewRenderer,previewSlot,previewMaterial);
@@ -52,6 +53,9 @@ namespace ClothingFitPreview
                 var slotPreview=pair.Value;
                 if(!slotPreview.Borrowed)RepairReplacedMaterial(slotPreview.Renderer,slotPreview.Index,slotPreview.Display);
             }
+            // By Claude (0.50.177): the 0.50.175 repair of stray preview copies wrote into materials the plugin
+            // does not own at every check and kept the source watch rebuilding the texture (a blinking loop).
+            // Those images are only treated as placeholders now; closing the edits still cleans such copies.
         }
 
         private struct PaintSourceState
@@ -166,6 +170,13 @@ namespace ClothingFitPreview
                 ClothingColorMaskBinding mask=null;
                 bool hasSlot=original && original.HasProperty(property);
                 Texture input=AssignedPaintTexture(original,property);
+                // By Claude (0.50.174): the game's undress mask on this mesh is a state, not a new image.
+                // Keep the image this edit already follows (it never becomes or replaces the base).
+                if(entry.SourceObserved && property!=ClothingMaskProperty && PlaceholderImage(input,property)) // 0.50.175: our own temporary images too
+                {
+                    if(viewed && entry.SourceError!=null){blockedSource=document;paintSourceNotice=entry.SourceError;}
+                    continue;
+                }
                 if(property==ClothingMaskProperty)
                 {
                     if(viewed)mask=ResolveClothingMask();
@@ -210,11 +221,14 @@ namespace ClothingFitPreview
                     bool mainChanged=(!first && (!old.SameImage(next) || repainted)) || (recovering && (next.Main || entry.MissingImageBlocked));
                     bool overlayChanged=entry.Document.Companion!=null && ((!first && !old.SameOverlay(next)) || recovering);
                     if(!first && mask==null && multiTargets.Exists(delegate(MultiPaintTarget item){return item.Document==entry.Document && (item.Renderer!=entry.Renderer || item.Slot!=entry.Slot) &&
-                        AssignedPaintTexture(LookupOriginalMaskMaterial(item.Renderer,item.Slot),property)!=next.Main;})) // By Claude (0.43.6): compare the painted slot, not always Main
+                        !SameSharedImage(AssignedPaintTexture(LookupOriginalMaskMaterial(item.Renderer,item.Slot),property),next.Main,property);})) // By Claude (0.43.6): compare the painted slot, not always Main; 0.50.174: game undress masks
                         throw new InvalidOperationException("These materials no longer share one image. Your layers were kept. Choose their painting targets separately.");
-                    if(next.MaskSplit || (!first && mask==null && SharedSourceDiverged(entry,property,input)))
-                        throw new InvalidOperationException("Meshes that shared this material's image now show different images. Your layers were kept. Restore the material or save and close these edits.");
-                    bool newSize=false,ignored;
+                    // By Claude (0.50.174): name each mesh and its image, so a real mismatch can be found.
+                    string split=!first && mask==null ? SharedSourceDifference(entry,property,input) : null;
+                    if(next.MaskSplit || split!=null)
+                        throw new InvalidOperationException("Meshes that shared this material's image now show different images" + (split!=null ? " (" + split + ")" : "") +
+                            ". Your layers were kept. Restore the material or save and close these edits.");
+                    bool newSize=false,ignored,quiet=false; // By Claude (0.50.177): quiet = same pixels, nothing else changed
                     if(mask!=null && refreshedMasks.Contains(entry.Document)) mainChanged=false;
                     byte[] mainPixels=mainChanged?ReplacementBase(entry.Document,next.Main,true,out newSize):null;
                     byte[] overlayPixels=overlayChanged?ReplacementBase(entry.Document.Companion,next.Overlay,false,out ignored):null;
@@ -228,8 +242,17 @@ namespace ClothingFitPreview
                     else if(mainPixels!=null && repainted)
                     {
                         // A Maker color change is not a layer edit: keep the unsaved state.
-                        if(!SamePixels(mainPixels,entry.Document.Original))
+                        if(entry.Document.ReplacementBaseDiffers(mainPixels))
                         { bool modified=entry.Document.Modified; entry.Document.RefreshBase(mainPixels); entry.Document.Modified=modified; }
+                    }
+                    // By Claude (0.50.177): another image with the same pixels is not a change; rebuilding the
+                    // texture for it made the model blink at every check.
+                    else if(mainPixels!=null && !entry.Document.ReplacementBaseDiffers(mainPixels))
+                    {
+                        mainChanged=false;
+                        quiet=!overlayChanged && !recovering && SameApartFromImage(old,next);
+                        if(quiet)foreach(var it in multiTargets)
+                            if(it.Document==entry.Document && it.Renderer==entry.Renderer && it.Slot==entry.Slot && it.Source==old.Main)it.Source=next.Main;
                     }
                     else if(mainPixels!=null)entry.Document.RefreshBase(mainPixels);
                     if(overlayPixels!=null)entry.Document.Companion.RefreshBase(overlayPixels);
@@ -237,7 +260,7 @@ namespace ClothingFitPreview
                     if(property=="_MainTex")entry.MainSource=next.Main;
                     if(viewed && mask!=null && activeMaskBinding!=null && mask.Key==activeMaskBinding.Key)activeMaskBinding=mask;
                     entry.SourceError=null;entry.MissingImageBlocked=false;
-                    if(!first)
+                    if(!first && !quiet)
                     {
                         updateView|=viewed || (mask!=null && document==entry.Document);
                         if(MultiMeshPainting)foreach(var it in multiTargets)
@@ -292,6 +315,10 @@ namespace ClothingFitPreview
                 catch(Exception ex){StopEditing();Message("Material refresh paused. "+ex.Message);}
             }
         }
+
+        // By Claude (0.50.177): the slot is unchanged except for which image object (of the same size) it holds.
+        private static bool SameApartFromImage(PaintSourceState old,PaintSourceState next)
+        { var probe=next; probe.MainId=old.MainId; probe.Main=old.Main; return old.SameSlot(probe); }
 
         private byte[] ReplacementBase(TexturePaintDocument doc,Texture texture)
         { bool unused; return ReplacementBase(doc,texture,false,out unused); }

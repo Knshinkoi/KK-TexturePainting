@@ -183,17 +183,22 @@ namespace ClothingFitPreview
 
         private bool BehindUnselectedSurface(Ray ray, float limit, bool precise)
         {
+            var blocker = FindUnselectedBlocker(ray, limit, precise);
+            if (blocker == null) return false;
+            lastMultiRayBlocker = blocker;
+            return true;
+        }
+
+        private MultiBlocker FindUnselectedBlocker(Ray ray, float limit, bool precise)
+        {
             foreach (var blocker in multiBlockers)
             {
                 float enter;
+                if (!blocker.Renderer || !blocker.Renderer.enabled || !blocker.Renderer.gameObject.activeInHierarchy) continue;
                 if (!blocker.Bounds.IntersectRay(ray,out enter) || enter>limit) continue;
-                if (blocker.BlocksRay(ray, limit, precise))
-                {
-                    lastMultiRayBlocker=blocker;
-                    return true;
-                }
+                if (blocker.BlocksRay(ray, limit, precise)) return blocker;
             }
-            return false;
+            return null;
         }
 
         private bool PaintRaycast(Camera camera, Vector2 screen, out TexturePaintSurface.Hit hit, bool forNormals = false)

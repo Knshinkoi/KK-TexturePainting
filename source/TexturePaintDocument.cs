@@ -78,6 +78,12 @@ namespace ClothingFitPreview
         internal int Width { get; private set; }
         internal int Height { get; private set; }
         internal byte[] Original { get; private set; }
+        // Tool choices last for this open texture. New custom slots start with RGB.
+        internal int CustomPaintChannel;
+        internal int CustomNoiseChannel = -1;
+        // Bits mark base texels copied by a UV move. Their RGBA is already in Original.
+        // On project reopen, only the rest of the base follows the live material.
+        internal byte[] UvBaseCoverage;
         internal bool LoadedFromFile { get; private set; }
         internal TexturePaintDocument Companion;
         private bool linkedChild;
@@ -337,6 +343,7 @@ namespace ClothingFitPreview
                 if(!estimateDirty)return estimatedBytes + (Companion == null ? 0 : Companion.EstimatedBytes);
                 var arrays=new HashSet<byte[]>();arrays.Add(Original);arrays.Add(Composite);if(NormalBefore!=null)arrays.Add(NormalBefore);if(normalBeforeSpare!=null)arrays.Add(normalBeforeSpare);if(ColorSelectionMask!=null)arrays.Add(ColorSelectionMask);
                 AddLayerArrays(arrays,Layers);
+                if (UvBaseCoverage != null) arrays.Add(UvBaseCoverage);
                 foreach(Change change in undo)AddChangeArrays(arrays,change);
                 foreach(Change change in redo)AddChangeArrays(arrays,change);
                 AddChangeArrays(arrays,stroke);AddChangeArrays(arrays,opacityChange);
@@ -352,6 +359,8 @@ namespace ClothingFitPreview
             if(change==null)return;
             if(change.OldResolution!=null){arrays.Add(change.OldResolution.Original);if(change.OldResolution.Selection!=null)arrays.Add(change.OldResolution.Selection);}
             if(change.NewResolution!=null){arrays.Add(change.NewResolution.Original);if(change.NewResolution.Selection!=null)arrays.Add(change.NewResolution.Selection);}
+            if(change.OldResolution!=null && change.OldResolution.UvBaseCoverage!=null)arrays.Add(change.OldResolution.UvBaseCoverage);
+            if(change.NewResolution!=null && change.NewResolution.UvBaseCoverage!=null)arrays.Add(change.NewResolution.UvBaseCoverage);
             foreach(byte[] bytes in change.Before.Values)if(bytes!=null)arrays.Add(bytes);
             foreach(byte[] bytes in change.After.Values)if(bytes!=null)arrays.Add(bytes);
             AddLayerArrays(arrays,change.OldLayers);AddLayerArrays(arrays,change.NewLayers);AddChangeArrays(arrays,change.Linked);
@@ -359,6 +368,7 @@ namespace ClothingFitPreview
             if(change.AddedCompanion!=null)
             {
                 arrays.Add(change.AddedCompanion.Original);arrays.Add(change.AddedCompanion.Composite);
+                if(change.AddedCompanion.UvBaseCoverage!=null)arrays.Add(change.AddedCompanion.UvBaseCoverage);
                 AddLayerArrays(arrays,change.AddedCompanion.Layers);
             }
         }
@@ -494,9 +504,7 @@ namespace ClothingFitPreview
         {
             get
             {
-                for(int i=0;i<Layers.Count;i++)
-                    if(LayerHasContent(i))return true;
-                return false;
+                return HasOwnLayerPaint || (Companion != null && Companion.HasOwnLayerPaint);
             }
         }
         internal bool LayerHasContent(int index)
@@ -508,6 +516,7 @@ namespace ClothingFitPreview
         {
             get
             {
+                if (UvBaseCoverage != null) return true;
                 foreach(var layer in Layers)if(OwnLayerContent(layer))return true;
                 return false;
             }
@@ -1124,6 +1133,7 @@ namespace ClothingFitPreview
         {
             if (pixels == null || pixels.Length != Original.Length) throw new InvalidOperationException("The replacement texture has a different size. Save and close these edits before starting with it.");
             EndStroke();
+            pixels = PreserveUvBase(pixels);
             // By Claude (0.50.56, audit #4): the history is refreshed too, sharing one new tile per position.
             freshTiles = new Dictionary<int, byte[]>();
             try { ReseedOriginalLayers(pixels); ReseedOriginalHistory(pixels); }
@@ -1155,6 +1165,7 @@ namespace ClothingFitPreview
                 bool masked = HasMasksOrClips || (Companion != null && Companion.HasMasksOrClips);
                 bool exactAtlas = AtlasColumns==0 || AtlasRows==0 || (Companion!=null && (Companion.AtlasColumns==0 || Companion.AtlasRows==0));
                 int version = exactAtlas ? 10 : AtlasExpanded || (Companion != null && Companion.AtlasExpanded) ? 9 : masked ? 8 : shifted ? 7 : blended ? 6 : adjusted ? 5 : 4;
+                if (UvBaseCoverage != null || (Companion != null && Companion.UvBaseCoverage != null)) version = 11;
                 writer.Write("ClothingFitPaint"); writer.Write(version); WriteDocument(writer, version);
                 writer.Write(Companion != null); if (Companion != null) Companion.WriteDocument(writer, version);
                 if (HasLayerOrigins || (Companion != null && Companion.HasLayerOrigins))
@@ -1198,6 +1209,11 @@ namespace ClothingFitPreview
             }
             else if (version == 9) { writer.Write(AtlasColumns); writer.Write(AtlasRows); writer.Write(atlasRepeats); }
             writer.Write(Identity ?? ""); writer.Write(Property ?? ""); writer.Write(Original.Length); writer.Write(Original);
+            if (version >= 11)
+            {
+                writer.Write(UvBaseCoverage != null);
+                if (UvBaseCoverage != null) writer.Write(UvBaseCoverage);
+            }
             writer.Write(MirrorX);writer.Write(MirrorY);writer.Write(TrueMirror);writer.Write(MirrorU);writer.Write(MirrorV);
             writer.Write(UvMirrorX);writer.Write(UvMirrorY);writer.Write(UvMirrorU);writer.Write(UvMirrorV);
             writer.Write(ActiveLayer); writer.Write(Layers.Count);
@@ -1230,7 +1246,7 @@ namespace ClothingFitPreview
             using (var reader = new BinaryReader(compressed))
             {
                 if (ReadBoundedString(reader,64) != "ClothingFitPaint") throw new IOException("This is not a supported Clothing Fit texture-edits file.");
-                int version = reader.ReadInt32(); if (version < 1 || version > 10) throw new IOException("This texture-edits file uses a newer format.");
+                int version = reader.ReadInt32(); if (version < 1 || version > 11) throw new IOException("This texture-edits file uses a newer format.");
                 long reservedPaint = 0;
                 TexturePaintDocument doc = ReadDocument(reader, expectedIdentity, expectedProperty, reservePixels, reservePaint, ref reservedPaint, version);
                 if (version >= 2 && reader.ReadBoolean())
@@ -1262,7 +1278,7 @@ namespace ClothingFitPreview
                 int width = reader.ReadInt32(), height = reader.ReadInt32();
                 if (width < 1 || height < 1 || width > 4096 || height > 4096) throw new IOException("The saved texture has invalid dimensions.");
                 var axisX=new AtlasAxis(1,1);var axisY=new AtlasAxis(1,1);bool repeats=false;
-                if(version==10)
+                if(version>=10)
                 {
                     axisX=ReadAtlasAxis(reader);axisY=ReadAtlasAxis(reader);repeats=reader.ReadBoolean();
                 }
@@ -1279,6 +1295,13 @@ namespace ClothingFitPreview
                 if(reservePixels!=null)reservePixels(width,height);
                 byte[] bytes = ReadExact(reader, length);
                 var doc = new TexturePaintDocument(width, height, bytes, identity, property, true) { LoadedFromFile = true, atlasX=axisX,atlasY=axisY, atlasRepeats = repeats };
+                if (version >= 11 && reader.ReadBoolean())
+                {
+                    int countBytes = (width * height + 7) / 8;
+                    reservedPaint += countBytes;
+                    if (reservePaint != null) reservePaint(reservedPaint);
+                    doc.UvBaseCoverage = ReadExact(reader, countBytes);
+                }
                 if(version>=4){doc.MirrorX=reader.ReadBoolean();doc.MirrorY=reader.ReadBoolean();doc.TrueMirror=reader.ReadBoolean();doc.MirrorU=reader.ReadSingle();doc.MirrorV=reader.ReadSingle();
                 doc.UvMirrorX=reader.ReadBoolean();doc.UvMirrorY=reader.ReadBoolean();doc.UvMirrorU=reader.ReadSingle();doc.UvMirrorV=reader.ReadSingle();
                 if(float.IsNaN(doc.UvMirrorU)||float.IsNaN(doc.UvMirrorV)||doc.UvMirrorU<0||doc.UvMirrorU>1||doc.UvMirrorV<0||doc.UvMirrorV>1)throw new IOException("Invalid UV mirror position.");

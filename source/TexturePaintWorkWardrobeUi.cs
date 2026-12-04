@@ -150,7 +150,7 @@ namespace ClothingFitPreview
             float limit=Mathf.Max(0,contentWidth-tiles.width);
             if(e.type==EventType.MouseDown && e.button==2 && limit>0 && GUIUtility.hotControl==0 &&
                 tiles.Contains(e.mousePosition) && (!haveInspectionScrollBounds ||
-                inspectionScrollBounds.Contains(GUIUtility.GUIToScreenPoint(e.mousePosition))))
+                inspectionScrollBounds.Contains(InspectionScreenPoint(e.mousePosition)))) // By Claude (0.50.198)
             {
                 garmentPanControl=GUIUtility.hotControl=control;
                 garmentPanX=e.mousePosition.x;
@@ -265,10 +265,10 @@ namespace ClothingFitPreview
             else if(GUILayout.Button(new GUIContent(MultiMeshPainting?"View in 2D":"Continue",!row.Equipped?"Equip this item to continue painting it.":
                 !canSwitch?"Check this material to view it in 2D.":PaintAcrossCheckedMeshes?"Show this flat texture and its layers. The 3D brush paints all checked targets.":"Edit this mesh and material in the 2D and 3D views.")))
                 Attempt(delegate{ViewWorkTexture(row);});
-            GUI.enabled=before;
-            if(GUILayout.Button(new GUIContent("Save layer file","Save all layers of this texture as a separate file for Add saved layers.")))
+            GUI.enabled=before && !BakeDecisionPending;
+            if(GUILayout.Button(new GUIContent("Save layer file",BakeDecisionPending ? FinishBakeFirst : "Save all layers of this texture as a separate file for Add saved layers.")))
                 Attempt(delegate{SaveDocumentProject(doc);});
-            GUI.enabled=before && !MultiMeshPainting;
+            GUI.enabled=before && !MultiMeshPainting && !BakeDecisionPending;
             if(GUILayout.Button(new GUIContent("Close texture edits",MultiMeshPainting?"Turn off multi-mesh painting before closing individual texture edits.":row.Shared?"Close these shared layers for all slots using this edit. You will be asked before discarding unsaved changes.":
                 "Close the layers for this texture. You will be asked before discarding unsaved changes."),theme.DangerWrappedButton))
                 Attempt(delegate{CloseWorkTexture(row);});

@@ -147,6 +147,7 @@ namespace ClothingFitPreview
 
         private void StartNoiseBake(bool update)
         {
+            if (!CanStartBakeTile(BakeNoiseTile)) return;
             if (Busy || gesture || finishStroke || Placing || bakeJob != null) return;
             var previous = bakePreview;
             if (update ? !NoisePreview || !BakePreviewReplaceable() || noiseSource == null : previous != null) return;

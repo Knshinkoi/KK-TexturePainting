@@ -35,12 +35,12 @@ namespace ClothingFitPreview
         }
 
         private NormalMapInput CaptureFormNormalMap(BakePiece piece, MeshData mesh, Material material, string[] slots,
-            bool detail, bool standard, FormNormalCapture capture)
+            bool detail, bool standard, FormNormalCapture capture, bool useMaterialStrength = true)
         {
             foreach (string property in slots)
             {
                 if (!material.HasProperty(property)) continue;
-                float strength = FormMapStrength(material, property, detail);
+                float strength = useMaterialStrength ? FormMapStrength(material, property, detail) : 1f;
                 if (strength <= 0f) continue;
                 Texture assigned = AssignedPaintTexture(material, property);
                 var entry = ExistingMultiEntry(MultiDocumentKey(piece.Renderer, piece.Slot, property), assigned);

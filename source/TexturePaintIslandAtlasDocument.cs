@@ -39,55 +39,43 @@ namespace ClothingFitPreview
             return result;
         }
 
-        internal Action PrepareIslandAtlas(int factorX, int factorY,
-            Func<TexturePaintDocument,int,int,Dictionary<int,byte[]>> copyPixels, out long extraBytes,
-            Func<TexturePaintDocument,bool> repeats = null, bool preserveCompanionCanvas = false)
+        internal Action PrepareLayeredIslandAtlasSize(int width, int height,
+            Func<TexturePaintDocument, int, int, UvTextureCopy.PixelMap> mapFor, out long extraBytes,
+            Func<TexturePaintDocument, bool> repeats = null, bool preserveCompanionCanvas = false,
+            string actionName = "Make room for selected island", Action<long> checkWorkspace = null)
         {
-            if (factorX < 1 || factorY < 1 || factorX > 2 || factorY > 2 || factorX + factorY > 3 || copyPixels == null)
+            if (mapFor == null || width < Width || height < Height || (width != Width && height != Height))
                 throw new ArgumentException("Choose existing space or expand one side of the canvas.");
-            return PrepareIslandAtlasSize(checked(Width*factorX),checked(Height*factorY),copyPixels,out extraBytes,repeats,preserveCompanionCanvas);
-        }
+            if (width > 4096 || height > 4096)
+                throw new InvalidOperationException("The expanded texture exceeds the 4096 pixel canvas limit.");
 
-        internal Action PrepareIslandAtlasSize(int width,int height,
-            Func<TexturePaintDocument,int,int,Dictionary<int,byte[]>> copyPixels,out long extraBytes,
-            Func<TexturePaintDocument,bool> repeats=null,bool preserveCompanionCanvas=false)
-        {
-            if(copyPixels==null || width<Width || height<Height || (width!=Width && height!=Height))
-                throw new ArgumentException("Choose existing space or expand one side of the canvas.");
-            if(width>4096 || height>4096)throw new InvalidOperationException("The expanded texture exceeds the 4096 pixel canvas limit.");
-            int linkedWidth=0,linkedHeight=0;
-            if(Companion!=null)
+            if (InStroke || HasPendingOpacity || (Companion != null && (Companion.InStroke || Companion.HasPendingOpacity)))
+                throw new InvalidOperationException("Finish the current stroke or layer adjustment before moving an island.");
+            Action<long> check = checkWorkspace ?? CheckOperationMemory;
+            extraBytes = 0;
+            Change pending = PrepareAtlasImage(width, height, mapFor, repeats, actionName, check, ref extraBytes);
+            if (Companion != null && !preserveCompanionCanvas)
             {
-                linkedWidth=preserveCompanionCanvas ? Companion.Width : ScaledAtlasSize(Companion.Width,width,Width);
-                linkedHeight=preserveCompanionCanvas ? Companion.Height : ScaledAtlasSize(Companion.Height,height,Height);
-            }
-            long estimate = 0;
-            for (var image = this; image != null; image = image.Companion)
-            {
-                if (image.InStroke || image.HasPendingOpacity)
-                    throw new InvalidOperationException("Finish the current stroke or layer adjustment before moving an island.");
-                int w=image==this ? width : linkedWidth, h=image==this ? height : linkedHeight;
-                if (w!=image.Width || h!=image.Height)
+                int childWidth = ScaledAtlasSize(Companion.Width, width, Width);
+                int childHeight = ScaledAtlasSize(Companion.Height, height, Height);
+                var linked = Companion.PrepareAtlasImage(childWidth, childHeight, mapFor, repeats, actionName, check, ref extraBytes);
+                if (linked != null)
                 {
-                    estimate += (long)w * h * (image.ColorSelectionMask == null ? 8 : 9);
-                    if (image.UsesOriginalLayer) estimate += (long)((w+31)/32)*((h+31)/32)*TileBytes;
+                    if (pending == null) pending = AtlasStackChange(actionName);
+                    pending.Linked = linked;
                 }
             }
-            CheckOperationMemory(estimate);
-            RecomposeDirty();
-            if (Companion != null) Companion.RecomposeDirty();
-            var copied = copyPixels(this,width,height);
-            var linked = Companion == null || preserveCompanionCanvas ? null : copyPixels(Companion,linkedWidth,linkedHeight);
-            bool addLayer = (copied != null && copied.Count > 0) || (linked != null && linked.Count > 0);
-            extraBytes = 0;
-            if (!addLayer && width==Width && height==Height) return delegate {};
-            var pending = AtlasChange(width,height,copied, addLayer, repeats != null && repeats(this), ref extraBytes);
-            if (Companion != null)
-                pending.Linked = Companion.AtlasChange(linkedWidth,linkedHeight,linked, addLayer, !preserveCompanionCanvas && repeats != null && repeats(Companion), ref extraBytes);
-            CheckOperationMemory(extraBytes);
+            if (pending == null) return delegate {};
+            check(extraBytes);
             var install = PrepareResizeInstallation(pending);
             var node = new LinkedListNode<Change>(pending);
             return delegate { install(); Push(pending, node); };
+        }
+
+        private Change AtlasStackChange(string actionName)
+        {
+            return new Change { OldLayers = CopyLayers(), NewLayers = CopyLayers(),
+                OldActive = ActiveLayer, NewActive = ActiveLayer, ActionName = actionName };
         }
 
         private static int ScaledAtlasSize(int size,int output,int input)
@@ -100,49 +88,105 @@ namespace ClothingFitPreview
             return (int)(scaled/input);
         }
 
-        private Change AtlasChange(int w, int h, Dictionary<int,byte[]> copied, bool addLayer, bool repeat, ref long extraBytes)
+        private Change PrepareAtlasImage(int w, int h,
+            Func<TexturePaintDocument, int, int, UvTextureCopy.PixelMap> mapFor, Func<TexturePaintDocument, bool> repeats,
+            string actionName, Action<long> check, ref long extraBytes)
         {
-            if (addLayer && Layers.Count >= MaxLayers)
-                throw new InvalidOperationException("The texture already has 16 layers. Free one layer before copying the island.");
-            var change = new Change { OldLayers = CopyLayers(), OldActive = ActiveLayer, NewActive = addLayer ? Layers.Count : ActiveLayer,
-                ActionName = "Make room for selected island", NewLayers = new List<TexturePaintLayer>() };
-            bool expand = w!=Width || h!=Height;
-            if (expand)
+            bool expand = w != Width || h != Height;
+            var map = mapFor(this, w, h);
+            if (map != null && map.Count == 0) map = null;
+            if (!expand && map == null) return null;
+            bool repeat = expand ? repeats != null && repeats(this) : atlasRepeats;
+
+            long texels = (long)w * h;
+            long canvasBytes = texels * 8; // Base pixels plus the composed texture.
+            if (expand && ColorSelectionMask != null) canvasBytes += texels;
+            if (map != null || UvBaseCoverage != null) canvasBytes += (texels + 7) / 8;
+            long mapBytes = map == null ? 0 : map.MemoryBytes;
+            long baseTileBudget = expand && UsesOriginalLayer ? (long)((w+31)/32)*((h+31)/32)*TileBytes : 0;
+            check(extraBytes + canvasBytes + mapBytes + baseTileBudget);
+
+            var change = AtlasStackChange(actionName);
+            change.OldResolution = new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask,
+                AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats, UvBaseCoverage=UvBaseCoverage };
+            byte[] pixels = expand ? ExpandedAtlasBase(w, h, repeat) : (byte[])Original.Clone();
+            byte[] coverage = map == null && UvBaseCoverage == null ? null : AtlasBaseCoverage(w, h, repeat);
+            if (map != null) map.ApplyBase(Original, pixels, coverage);
+            byte[] selection = ColorSelectionMask;
+            if (expand && selection != null)
             {
-                var pixels = new byte[checked(w * h * 4)];
-                if (IsNormalMap) NormalPaintMath.FillFlat(pixels, NormalLinear);
-                else if (Property == "_AlphaMask") for (int i=0; i<pixels.Length; ++i) pixels[i]=255;
-                else if (Property == "_ColorMask") for (int i=3; i<pixels.Length; i+=4) pixels[i]=255;
-                CopyAtlasRows(Original, Width, Height, pixels, w, 4);
-                VisitNewAtlasGutter(w,h,repeat,delegate(int x,int y,int sx,int sy) {
-                    Buffer.BlockCopy(Original, (sy * Width + sx)*4, pixels, (y*w+x)*4, 4);
-                });
-                byte[] selection = null;
-                if (ColorSelectionMask != null)
-                {
-                    selection = new byte[w * h];
-                    CopyAtlasRows(ColorSelectionMask, Width, Height, selection, w, 1);
-                }
-                change.OldResolution = new ResolutionState { Width=Width, Height=Height, Original=Original, Selection=ColorSelectionMask,
-                    AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats };
-                change.NewResolution = new ResolutionState { Width=w, Height=h, Original=pixels, Selection=selection,
-                    AtlasX=atlasX.Grow(Width,w), AtlasY=atlasY.Grow(Height,h), AtlasRepeats=repeat };
-                extraBytes += (long)w*h*(selection == null ? 8 : 9);
-                change.Bytes += Original.LongLength + pixels.LongLength + (selection == null ? 0 : selection.LongLength + ColorSelectionMask.LongLength);
+                selection = new byte[w*h];
+                CopyAtlasRows(ColorSelectionMask, Width, Height, selection, w, 1);
             }
-            foreach (var layer in Layers)
-                change.NewLayers.Add(expand ? AtlasLayer(layer, change.NewResolution, repeat, ref extraBytes) : layer.Copy());
-            if (addLayer)
+            change.NewResolution = new ResolutionState { Width=w, Height=h, Original=pixels, Selection=selection,
+                AtlasX=atlasX.Grow(Width,w), AtlasY=atlasY.Grow(Height,h), AtlasRepeats=repeat, UvBaseCoverage=coverage };
+            extraBytes += canvasBytes;
+            change.Bytes = Original.LongLength + pixels.LongLength +
+                (UvBaseCoverage == null ? 0 : UvBaseCoverage.LongLength) + (coverage == null ? 0 : coverage.LongLength);
+            if (expand && selection != null) change.Bytes += ColorSelectionMask.LongLength + selection.LongLength;
+
+            for (int i = 0; i < Layers.Count; i++)
             {
-                var copy = new TexturePaintLayer("Moved UVs");
-                if (copied != null) foreach (var pair in copied) copy.Tiles.Add(pair.Key, pair.Value);
-                extraBytes += (long)copy.Tiles.Count * TileBytes;
-                change.NewLayers.Add(copy);
+                var source = Layers[i];
+                var destination = expand ? AtlasLayer(source, change.NewResolution, repeat, ref extraBytes) : change.NewLayers[i];
+                if (map != null)
+                {
+                    long allocated = extraBytes + mapBytes;
+                    extraBytes += map.ApplyLayer(source, destination, delegate(long bytes) { check(allocated + bytes); return true; });
+                }
+                change.NewLayers[i] = destination;
             }
             long newBytes = LayerBytes(change.NewLayers);
-            if (newBytes > MaxEditableBytes) throw new InvalidOperationException("The expanded layers exceed the editable texture size limit.");
+            if (newBytes > MaxEditableBytes)
+                throw new InvalidOperationException("The moved layers exceed the editable texture size limit.");
             change.Bytes += newBytes + LayerBytes(change.OldLayers);
             return change;
+        }
+
+        private byte[] ExpandedAtlasBase(int w, int h, bool repeat)
+        {
+            var pixels = new byte[checked(w*h*4)];
+            if (IsNormalMap) NormalPaintMath.FillFlat(pixels, NormalLinear);
+            else if (Property == "_AlphaMask") for (int i=0; i<pixels.Length; ++i) pixels[i]=255;
+            else if (Property == "_ColorMask") for (int i=3; i<pixels.Length; i+=4) pixels[i]=255;
+            CopyAtlasRows(Original, Width, Height, pixels, w, 4);
+            VisitNewAtlasGutter(w,h,repeat,delegate(int x,int y,int sx,int sy) {
+                Buffer.BlockCopy(Original,(sy*Width+sx)*4,pixels,(y*w+x)*4,4);
+            });
+            return pixels;
+        }
+
+        private byte[] AtlasBaseCoverage(int w, int h, bool repeat)
+        {
+            // The protected base is refreshed from the garment. Remember precisely
+            // which destination pixels belong to the project, even in old UV space.
+            var result = new byte[(w*h+7)/8];
+            if (UvBaseCoverage == null) return result;
+            if (w == Width && h == Height)
+            {
+                Buffer.BlockCopy(UvBaseCoverage,0,result,0,result.Length);
+                return result;
+            }
+            // Widths can be odd. Copy whole covered spans without visiting empty
+            // bytes; repeated expansions may contain only one small moved island.
+            for (int i = 0; i < UvBaseCoverage.Length; i++)
+            {
+                int bits = UvBaseCoverage[i];
+                for (int bit = 0; bits != 0; bit++, bits >>= 1)
+                {
+                    if ((bits & 1) == 0) continue;
+                    int from = i * 8 + bit;
+                    if (from >= Width * Height) break;
+                    int to = from / Width * w + from % Width;
+                    result[to >> 3] |= (byte)(1 << (to & 7));
+                }
+            }
+            VisitNewAtlasGutter(w,h,repeat,delegate(int x,int y,int sx,int sy) {
+                if (!HasUvBaseBit(UvBaseCoverage, sy * Width + sx)) return;
+                int to = y * w + x;
+                result[to >> 3] |= (byte)(1 << (to & 7));
+            });
+            return result;
         }
 
         private static void CopyAtlasRows(byte[] src, int w, int h, byte[] dst, int dw, int stride)

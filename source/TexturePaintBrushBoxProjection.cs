@@ -36,6 +36,18 @@ namespace ClothingFitPreview
                 Mathf.Min(box.xMax, viewport.xMax), Mathf.Min(box.yMax, screenHeight - viewport.yMin));
         }
 
+        // By Claude (0.50.167): a view that is not a camera (the image projector): an
+        // orthographic box whose pixels cover exactly the given rectangle.
+        internal BrushBoxProjection(Matrix4x4 worldToCamera, Matrix4x4 projectionMatrix, Rect pixels, float nearPlane, float farPlane,
+            Vector3 eye, Vector3 forward)
+        {
+            view = worldToCamera; projection = projectionMatrix;
+            viewport = pixels; screenHeight = pixels.yMax;
+            near = nearPlane; far = farPlane;
+            Orthographic = true; Eye = eye; Forward = forward;
+            Box = pixels;
+        }
+
         internal Vector4 Project(Vector3 world)
         {
             Vector3 v = view.MultiplyPoint3x4(world);

@@ -6,7 +6,7 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private const float FormLightCardWidth = 162f, FormLightCardHeight = 166f;
-        private const int FormLightPanelCount = 6;
+        private const int FormLightPanelCount = 7;
         private bool showFormLightGuide = true;
         private float formLightGuideSeenAt = -1f;
         private readonly Rect[] formLightGuidePanels = new Rect[FormLightPanelCount];
@@ -83,6 +83,7 @@ namespace ClothingFitPreview
             formLightGuidePanels[3] = floatingToolsBounds;
             formLightGuidePanels[4] = floatingLayersBounds;
             formLightGuidePanels[5] = ReferenceOverlay.InteractiveBounds;
+            formLightGuidePanels[6] = customSlotBounds;
 
             float scale = Mathf.Clamp(Screen.height / 1080f, .85f, 1.6f);
             for (int step = 0; step < 3; step++)

@@ -159,8 +159,7 @@ namespace ClothingFitPreview
             if (tex) { width = tex.width; height = tex.height; }
             else BlankColorMaskSize(material, out width, out height);
             EnsureDocumentBudget(width, height);
-            byte[] pixels = tex ? ReadPaintPixels(tex) : new byte[width * height * 4];
-            if (!tex) for (int a = 3; a < pixels.Length; a += 4) pixels[a] = 255;
+            byte[] pixels = tex ? ReadPaintPixels(tex) : CreateUnassignedTextureBase(ClothingMaskProperty, width, height);
             var working = new TexturePaintDocument(width, height, pixels, mask.EditIdentity, ClothingMaskProperty, true);
             var entry = new DocumentEntry { Document = working, Renderer = piece, Slot = index, ObservedMask = mask };
             RegisterDocumentBudget(working);

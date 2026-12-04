@@ -44,12 +44,12 @@ namespace ClothingFitPreview
                 DrawProjectBrowser(theme, interactionAllowed, windowWidth);
                 return;
             }
-            DrawProjectWorkBar(theme, interactionAllowed);
+            DrawProjectWorkBar(theme, interactionAllowed, windowWidth);
             if(!InProjectWork)return;
             GUILayout.Label(studioItem != null ? "Close this project to paint a different Studio item." : "Save your project before changing Uniform Type.",theme.TargetLabel);
             bool before = GUI.enabled;
             GUI.enabled = before && interactionAllowed && !Busy && !gesture && !HasPendingConfirmation;
-            if (!PaintRoot) { GUILayout.Label(studioItem != null ? "This Studio item was removed. Save your project to keep its layers, then close it." : "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
+            if (!PaintRoot) { DrawBakeDecisionWithoutTarget(theme); GUILayout.Label(studioItem != null ? "This Studio item was removed. Save your project to keep its layers, then close it." : "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
             workChooserWidth=windowWidth;
             DrawWorkMultiToggle(theme);
             DrawWorkWardrobe(theme);
@@ -67,6 +67,7 @@ namespace ClothingFitPreview
             if (document == null || (!PaintAcrossCheckedMeshes &&
                 (!hasViewedTexture || (MultiMeshPainting && !HasCheckedPaintFocus))))
             {
+                DrawBakeDecisionWithoutTarget(theme);
                 bool hasTextures = LoadedExportCount > 0;
                 bool hasMeshEdits = character && studioItem == null && projectUv != null && (projectUvDirty || projectUv.Records.Count != 0);
                 if(hasTextures || hasMeshEdits)
@@ -81,6 +82,7 @@ namespace ClothingFitPreview
                 return;
             }
 
+            if (!hasViewedTexture) DrawBakeDecisionWithoutTarget(theme);
             if (UvEditing)
             {
                 if (GUILayout.Button(new GUIContent("Disable UV editing to enable the rest of the tools", "Close the UV editor to use painting tools, layers, and texture saving again."), theme.DangerWrappedButton, GUILayout.Height(38), GUILayout.ExpandWidth(true)))
@@ -281,13 +283,17 @@ namespace ClothingFitPreview
             // By Claude (0.43.5): the brush on the model follows the texture type shown here.
             if(PaintAcrossCheckedMeshes && document!=null && !MultiModeSupported(mode))
                 GUILayout.Label(new GUIContent(Modes[mode]+" can't be painted across meshes. Paint it here in the 2D view.",
-                    "Painting on the model across checked meshes works for Main texture (color or transparency), Alpha mask, Line mask, Detail mask, Color mask, Normal map, Detail normal map and Hair gloss. Choose one of those to paint all checked meshes at once."),theme.MeshDetail);
+                    "Choose a shared painting mode or an opened custom texture slot to paint across checked meshes on the model."),theme.MeshDetail);
             else if (PaintAcrossCheckedMeshes && document != null && mode == ClothingMaskMode)
                 GUILayout.Label(new GUIContent("Paint Color masks on the checked meshes. Shared masks receive each stroke once.",
                     "Paint directly on each checked piece to change its material or Maker clothing mask. The checklist shows which slots have an editable mask. One Undo reverses the stroke across the affected masks."), theme.MeshDetail);
             else if(PaintAcrossCheckedMeshes && document!=null && mode==HairGlossMode)
                 GUILayout.Label(new GUIContent("Painting Hair gloss on checked materials with an assigned map.",
                     "Each supported material uses its own Hair gloss map and active layer. Checked materials without a paintable Hair gloss map are paused, and the checklist shows why."),theme.MeshDetail);
+            else if(MultiMeshPainting && mode >= FirstCustomTextureMode && mode == multiMode)
+                GUILayout.Label(new GUIContent("Painting " + Modes[mode] + " on " + multiTargets.Count +
+                    (multiTargets.Count == 1 ? " compatible checked slot." : " compatible checked slots."),
+                    "Each checked material uses its assigned " + Properties[mode] + " image. The checklist explains skipped slots. Meshes sharing a working texture receive each stroke once."), theme.MeshDetail);
             else if(PaintAcrossCheckedMeshes && document!=null && mode!=0)
                 GUILayout.Label(new GUIContent("On the model, the brush paints "+Modes[mode]+" on every checked mesh.",
                     "Each checked material's own "+Modes[mode]+" is painted, on its active layer. A checked material without an image in this slot starts a new blank one"+(mode==6||mode==7?" (flat, with no relief)":"")+"; one without this slot is left out and the checklist shows why."),theme.MeshDetail);
@@ -324,7 +330,7 @@ namespace ClothingFitPreview
                 bool before=GUI.enabled;
                 // By Claude (0.50.124): also in Paint across multiple meshes; the hover text names the texture and the checked targets it reaches.
                 UpdateActionScope();
-                string refreshBlocked=RefreshBlockReason(empty==null && document!=null,ViewingOverlay,MultiMeshPainting,HasCheckedPaintFocus,MultiMeshPainting && ChangingCheckedTargetsBlocked);
+                string refreshBlocked=BakeDecisionPending ? FinishBakeFirst : RefreshBlockReason(empty==null && document!=null,ViewingOverlay,MultiMeshPainting,HasCheckedPaintFocus,MultiMeshPainting && ChangingCheckedTargetsBlocked);
                 GUI.enabled=before && refreshBlocked==null;
                 if (GUILayout.Button(new GUIContent("Refresh texture",refreshBlocked ?? RefreshScopeText(scopeName,scopeSharers,scopeOthers)))) Attempt(RefreshSourceTexture);
                 GUI.enabled=before && empty==null && document!=null;
@@ -371,7 +377,14 @@ namespace ClothingFitPreview
             GUILayout.EndHorizontal();return current;
         }
 
-        private static int PaintTargetTint(int index) { return index==ClothingMaskMode ? 6 : index==6?7:index==7?8:index==HairGlossMode?4:index; }
+        private static int PaintTargetTint(int index)
+        {
+            // Custom slot IDs grow as properties are opened. Give them all the silver tint.
+            if (index >= FirstCustomTextureMode || index == HairGlossMode) return 4;
+            if (index == ClothingMaskMode) return 6;
+            if (index == 6 || index == 7) return index + 1;
+            return index;
+        }
 
         private int DrawPaintingTargetModes(UiTheme theme)
         {
@@ -413,9 +426,10 @@ namespace ClothingFitPreview
                 }
             }
             GUI.enabled = enabledBefore;
+            DrawCustomSlotButton(theme, source);
             GUILayout.EndHorizontal();
             if (mode == ClothingMaskMode && colorMaskProblem != null) GUILayout.Label(colorMaskProblem, theme.MeshDetail);
-            return next;
+            return DrawCustomTextureSlot(theme, source, next);
         }
 
         private const string SelectionCarryTooltip = " A compatible selection follows when you switch textures on this mesh and material.";
@@ -471,7 +485,8 @@ namespace ClothingFitPreview
             string plain = "Shared texture · also used by " + meshes + ". Edits appear on all of them.";
             if (sharedNoticeLabel == null) sharedNoticeLabel = new GUIStyle(GUI.skin.label) { richText = true, wordWrap = true };
             GUILayout.Label(new GUIContent("<color=#FF9F2E>Shared texture · also used by " + meshes + ".</color> Edits appear on all of them.",
-                "These meshes belong to the same item, use a material with the same name and show the same image, so the game and Material Editor treat them as one texture. Edits made here appear on all of them and are exported once."),
+                "These meshes belong to the same item, use a material with the same name and show the same image, so the game and Material Editor treat them as one texture. Edits made here appear on all of them and are exported once." +
+                (sharedMeshNames.Length == 0 ? "" : " (" + sharedMeshNames + ")")), // By Claude (0.50.172): which meshes
                 sharedNoticeLabel);
             UiExplanations.RememberLabel(plain);
         }
@@ -502,7 +517,7 @@ namespace ClothingFitPreview
 
         private void DrawChannelChoice(UiTheme theme)
         {
-            channels = JewelToolbar(channels, new[] { new GUIContent("RGB","Paint the red, green and blue channels together."),new GUIContent("Red","Paint only the red channel; other channels are kept."),new GUIContent("Green","Paint only the green channel; other channels are kept."),new GUIContent("Blue","Paint only the blue channel; other channels are kept."),new GUIContent("Alpha","Paint only this texture's alpha data channel; its meaning depends on the material.") },new[]{4,5,6,7,8},theme);
+            PaintChannel = JewelToolbar(PaintChannel, new[] { new GUIContent("RGB","Paint the red, green and blue channels together."),new GUIContent("Red","Paint only the red channel; other channels are kept."),new GUIContent("Green","Paint only the green channel; other channels are kept."),new GUIContent("Blue","Paint only the blue channel; other channels are kept."),new GUIContent("Alpha","Paint only this texture's alpha data channel; its meaning depends on the material.") },new[]{4,5,6,7,8},theme);
         }
 
         private void DrawAlphaUnlock()
@@ -535,8 +550,8 @@ namespace ClothingFitPreview
 
         // By Claude (0.43.30): the ordinary color case, named so the toolbar's
         // color swatch uses exactly the same label and picker.
-        private string PlainColorLabel { get { return mode == 0 && mainTransparency ? "Target opacity" : mode >= 2 && mode != OverlayMode && channels == 4 ? "Alpha channel value" : "Paint color"; } }
-        private string PlainColorContext { get { return mode == 0 && mainTransparency ? "Alpha" : mode >= 2 && mode != OverlayMode && channels == 4 ? "Mask alpha" : Modes[mode]; } }
+        private string PlainColorLabel { get { return mode == 0 && mainTransparency ? "Target opacity" : mode >= 2 && mode != OverlayMode && PaintChannel == 4 ? "Alpha channel value" : "Paint color"; } }
+        private string PlainColorContext { get { return mode == 0 && mainTransparency ? "Alpha" : mode >= 2 && mode != OverlayMode && PaintChannel == 4 ? "Mask alpha" : Modes[mode]; } }
         private bool PlainPaintColor
         {
             get { return !IsNormalTarget && !UsesOriginalBrushColors && (tool == 0 || tool == 2 || tool == 3) && mode != 4 && !(mode == 1 && !unlockAlphaColors); }

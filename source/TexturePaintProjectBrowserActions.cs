@@ -18,7 +18,7 @@ namespace ClothingFitPreview
         private void DrawProjectFolders(UiTheme theme)
         {
             if (GUILayout.Button(new GUIContent((projectFoldersExpanded ? "▼  " : "▶  ") + "Storage locations",
-                "Choose where to find saved projects and brushes, and where to put new PNG exports."), theme.WrappedButton))
+                "Choose folders for projects, exports, brushes and border patterns."), theme.WrappedButton))
                 projectFoldersExpanded = !projectFoldersExpanded;
             if (!projectFoldersExpanded) return;
             GUILayout.BeginVertical(theme.ProjectCard);
@@ -28,6 +28,8 @@ namespace ClothingFitPreview
                 "New PNG exports go in a subfolder for each painting project.");
             DrawProjectFolder(theme, "Brushes", PluginOutputPaths.Folder.Brushes,
                 "Load PNG brushes from this folder and save captured brushes here.");
+            DrawProjectFolder(theme, "Border patterns", PluginOutputPaths.Folder.BorderPatterns,
+                "Load PNG and JPG images for Pattern border and save captured patterns here.");
             GUILayout.EndVertical();
         }
 
@@ -84,6 +86,7 @@ namespace ClothingFitPreview
                 savedProjects = null;
             }
             if (kind == PluginOutputPaths.Folder.Brushes) RefreshBrushFiles();
+            if (kind == PluginOutputPaths.Folder.BorderPatterns) RefreshPatternFiles();
             browserNote = "Folder updated.";
         }
 

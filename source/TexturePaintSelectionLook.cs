@@ -160,17 +160,18 @@ namespace ClothingFitPreview
         private void DrawSelectionDisplayOptions(UiTheme theme)
         {
             showColorSelection = GUILayout.Toggle(showColorSelection, new GUIContent("Show selected area", "Mark the selected pixels on the mesh and in the 2D view. Choose how under Selection display. This changes only the guide, not the selection."));
-            if (!showColorSelection)
+            if (showColorSelection)
+                selectionLookOpen = GUILayout.Toggle(selectionLookOpen, new GUIContent((selectionLookOpen ? "▼  " : "▶  ") + "Selection display", "Choose how the selected area looks: outline, tint or grid, with your colors, thickness and opacity."), GUI.skin.button);
+            if (!showColorSelection || !selectionLookOpen)
             {
                 if (picker.OpenId == SelectionGridColorPreference || picker.OpenId == SelectionOutlineColorId) picker.Close();
                 return;
             }
-            bool open = GUILayout.Toggle(selectionLookOpen, new GUIContent((selectionLookOpen ? "▼  " : "▶  ") + "Selection display", "Choose how the selected area looks: outline, tint or grid, with your colors, thickness and opacity."), GUI.skin.button);
-            if (open != selectionLookOpen) selectionLookOpen = open;
-            if (!selectionLookOpen) return;
             GUILayout.BeginVertical(theme.OptionPanel);
             int style = GUILayout.Toolbar(Mathf.Clamp(selectionLookStyle, 0, 3), SelectionLookContent);
             if (style != selectionLookStyle) { selectionLookStyle = style; colorDisplayDirty = true; colorDisplayRefreshAt = 0; }
+            if ((style != 0 && picker.OpenId == SelectionOutlineColorId) ||
+                (style == 1 && picker.OpenId == SelectionGridColorPreference)) picker.Close();
             if (selectionLookStyle == 0)
                 SelectionOutlineColor = picker.Draw(SelectionOutlineColorId, "Outline color", SelectionOutlineColor, theme, "Display color");
             if (selectionLookStyle <= 1)

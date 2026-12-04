@@ -14,6 +14,28 @@ namespace ClothingFitPreview
     // One repeat of the pattern: straight RGBA, rows bottom-up (Unity order).
     internal sealed class PatternTile
     {
+        internal static PatternTile Decode(byte[] image)
+        {
+            var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+            try
+            {
+                texture.hideFlags = HideFlags.HideAndDontSave;
+                if (!texture.LoadImage(image, false)) throw new InvalidOperationException("This file could not be read as a PNG or JPG image.");
+                if (texture.width > 2048 || texture.height > 1024) throw new InvalidOperationException("This pattern is too large (at most 2048 x 1024 pixels). Make one repeat of the border and save it smaller.");
+                Color32[] pixels = texture.GetPixels32();
+                var rgba = new byte[pixels.Length * 4];
+                for (int i = 0; i < pixels.Length; i++)
+                {
+                    rgba[i * 4] = pixels[i].r;
+                    rgba[i * 4 + 1] = pixels[i].g;
+                    rgba[i * 4 + 2] = pixels[i].b;
+                    rgba[i * 4 + 3] = pixels[i].a;
+                }
+                return new PatternTile(texture.width, texture.height, rgba);
+            }
+            finally { UnityEngine.Object.Destroy(texture); }
+        }
+
         internal readonly int Width, Height;
         internal readonly byte[] Rgba;
         internal readonly bool HasAlpha;
@@ -151,6 +173,7 @@ namespace ClothingFitPreview
             internal readonly Dictionary<long, List<int>> Grid = new Dictionary<long, List<int>>();
             internal float Cell, Reach;
             internal BorderSettings Settings; internal PatternTile Tile;
+            internal FaceStitchStyle Stitches;
             internal float[] Piping = NoPositions; // By Claude (0.50.6): made once, not per pixel
             internal Dictionary<MeshPart, List<OpenRimUvEdge>> OpenRimEdges;
         }
@@ -167,13 +190,20 @@ namespace ClothingFitPreview
 
         internal static Prepared Prepare(List<BorderLine> lines, BorderSettings s, PatternTile tile)
         {
-            var p = new Prepared { Settings = s, Tile = tile, Piping = PipingPositions(s) };
             float lo, hi; Span(s, out lo, out hi);
-            p.Reach = Mathf.Max(-lo, hi) + .0005f;
-            p.Cell = Mathf.Max(p.Reach, .002f);
             float basePeriod = Mathf.Max(.0005f, s.Width * tile.Aspect * Mathf.Max(.05f, s.RepeatScale));
+            var p = new Prepared { Settings = s, Tile = tile, Piping = PipingPositions(s), Reach = Mathf.Max(-lo, hi) + .0005f };
+            IndexLines(p, lines, basePeriod, null);
+            return p;
+        }
+
+        private static void IndexLines(Prepared p, List<BorderLine> lines, float basePeriod, Func<bool> cancel)
+        {
+            var s = p.Settings;
+            p.Cell = Mathf.Max(p.Reach, .002f);
             for (int l = 0; l < lines.Count; l++)
             {
+                if (cancel != null && cancel()) throw new OperationCanceledException();
                 var line = lines[l];
                 if (line.Cutout) line = SmoothCutoutLine(line, s.Width);
                 int n = line.Points.Count;
@@ -190,6 +220,7 @@ namespace ClothingFitPreview
                 float along = 0; int first = p.Segments.Count;
                 for (int i = 0; i < count; i++)
                 {
+                    if ((i & 1023) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
                     Vector3 a = line.Points[i], b = line.Points[(i + 1) % n];
                     float length = (b - a).magnitude;
                     if (length < 1e-7f) continue;
@@ -211,6 +242,7 @@ namespace ClothingFitPreview
                 // Sharp corners and open ends (fans of the nearest-point mapping are cut there).
                 // By Claude (0.50.6): the turn is measured over a short stretch on each side (about a
                 // third of the band width), so tiny kinks left from pixel stairs are not corners.
+                if (!s.Mitre || p.Segments.Count == first) continue;
                 int last = p.Segments.Count - 1, m = last - first + 1;
                 float window = Mathf.Clamp(s.Width * .35f, .0008f, .003f);
                 for (int k = first; k <= last; k++)
@@ -240,6 +272,7 @@ namespace ClothingFitPreview
             }
             for (int k = 0; k < p.Segments.Count; k++)
             {
+                if ((k & 255) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
                 var seg = p.Segments[k];
                 if (IndexBorderSection(p, k, seg.A, seg.B)) continue;
                 // Long diagonal edges can span a large box despite being a
@@ -256,7 +289,6 @@ namespace ClothingFitPreview
                     from = to;
                 }
             }
-            return p;
         }
 
         private static bool IndexBorderSection(Prepared p, int index, Vector3 a, Vector3 b)
@@ -301,6 +333,11 @@ namespace ClothingFitPreview
 
         internal static Color Evaluate(Prepared p, Vector3 point, float texel, int receiver)
         {
+            return EvaluateSurface(p, point, texel, receiver, default(FaceStitchTexel));
+        }
+
+        private static Color EvaluateSurface(Prepared p, Vector3 point, float texel, int receiver, FaceStitchTexel stitchTexel)
+        {
             List<int> list;
             if (!p.Grid.TryGetValue(Key(Cell(point.x, p.Cell), Cell(point.y, p.Cell), Cell(point.z, p.Cell)), out list)) return Color.clear;
             // By Claude (0.50.6): plain float math (Mono does not inline Vector3 operators).
@@ -319,6 +356,8 @@ namespace ClothingFitPreview
                 if (seg.Cutout && d < cutoutD) { cutoutD = d; cutout = seg; cutoutT = t; cutoutRaw = raw; }
             }
             if (best == null) return Color.clear;
+            if (p.Stitches != null)
+                return p.Stitches.Sample(best, point, bestD, bestT, stitchTexel);
 
             // A folded hem can lie closer in space than the cutout edge that
             // faces this texel. Use the cutout if the hem's band cannot reach it.
@@ -426,6 +465,7 @@ namespace ClothingFitPreview
             internal HashSet<int> Faces;
             internal Vector2[] UV;
             internal int Receiver;
+            internal int[] FaceReceivers;
             internal PatternPixelVisible MirroredPixelVisible;
         }
 
@@ -907,6 +947,7 @@ namespace ClothingFitPreview
                 {
                     if ((f & 1023) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
                     if (part.Faces != null && !part.Faces.Contains(f)) continue;
+                    if (part.FaceReceivers != null && part.FaceReceivers[f] == 0) continue;
                     Vector3 pa = part.Positions[part.Triangles[f * 3]], pb = part.Positions[part.Triangles[f * 3 + 1]], pc = part.Positions[part.Triangles[f * 3 + 2]];
                     if (Near(p, Vector3.Min(pa, Vector3.Min(pb, pc)) - Vector3.one * p.Reach, Vector3.Max(pa, Vector3.Max(pb, pc)) + Vector3.one * p.Reach))
                         near.Add(((long)pi << 32) | (uint)f);
@@ -930,12 +971,14 @@ namespace ClothingFitPreview
                 if ((n & 255) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
                 int pi = (int)(near[n] >> 32), f = (int)(near[n] & 0xffffffffL);
                 var part = parts[pi];
+                int faceReceiver = part.FaceReceivers == null ? part.Receiver : part.FaceReceivers[f];
                 int ia = part.Triangles[f * 3], ib = part.Triangles[f * 3 + 1], ic = part.Triangles[f * 3 + 2];
                 Vector3 pa = part.Positions[ia], pb = part.Positions[ib], pc = part.Positions[ic];
                 Vector2 a = Pix(part.UV[ia], scales[pi], offsets[pi], w, h), b = Pix(part.UV[ib], scales[pi], offsets[pi], w, h), c = Pix(part.UV[ic], scales[pi], offsets[pi], w, h);
                 float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
                 if (Mathf.Abs(area) < 1e-9f || float.IsNaN(area) || float.IsInfinity(area)) continue;
                 float texel = Mathf.Sqrt(Vector3.Cross(pb - pa, pc - pa).magnitude / Mathf.Abs(area));
+                var stitchTexel = p.Stitches == null ? default(FaceStitchTexel) : new FaceStitchTexel(pb - pa, pc - pa, b - a, c - a, area);
                 int x0 = Mathf.FloorToInt(Mathf.Min(a.x, Mathf.Min(b.x, c.x))), x1 = Mathf.CeilToInt(Mathf.Max(a.x, Mathf.Max(b.x, c.x)));
                 int y0 = Mathf.FloorToInt(Mathf.Min(a.y, Mathf.Min(b.y, c.y))), y1 = Mathf.CeilToInt(Mathf.Max(a.y, Mathf.Max(b.y, c.y)));
                 if ((long)(x1 - x0) * (y1 - y0) > 4L * w * h) continue;
@@ -957,9 +1000,9 @@ namespace ClothingFitPreview
                         if (wa < e || wb < e || wc < e) continue;
                         float sum = wa + wb + wc;
                         Vector3 point = (pa * wa + pb * wb + pc * wc) / sum;
-                        int receiver = part.Receiver;
+                        int receiver = faceReceiver;
                         if (part.MirroredPixelVisible != null && !part.MirroredPixelVisible(ia, ib, ic, wb / sum, wc / sum)) receiver = 0;
-                        Color col = Evaluate(p, point, texel, receiver);
+                        Color col = EvaluateSurface(p, point, texel, receiver, stitchTexel);
                         float cover = Mathf.Clamp01(col.a * strength);
                         if (cover <= 0) continue;
                         int at = row * w + Mod(x, w);
@@ -987,11 +1030,12 @@ namespace ClothingFitPreview
         // By Claude (0.50.22): + the 16 built-in patterns designed with the user (TexturePaintBuiltInDesigns.cs).
         internal static readonly string[] StarterNames = { "Scroll", "Greek key", "Dots", "Zigzag", "Rope",
             "Scallops", "Lace", "Seigaiha waves", "Running wave", "Chain", "Hearts", "Stars", "Diamonds",
-            "Laurel", "Sakura", "Lacing", "Checker", "Ric-rac", "Pearls", "Braid", "Picot" };
+            "Laurel", "Sakura", "Lacing", "Checker", "Ric-rac", "Pearls", "Braid", "Picot", "Lace hearts border" };
 
         internal static PatternTile Starter(int which)
         {
-            if (which >= 5) return BuiltInPatterns.Tile(which - 5); // By Claude (0.50.22)
+            if (which == 21) return PatternTile.Decode(BundledArtwork.ReadPng("lace_hearts_border"));
+            if (which >= 5) return BuiltInPatterns.Tile(which - 5);
             const int W = 256, H = 64;
             var lines = new List<Vector2[]>(); var dots = new List<Vector3>(); float thick = 5f;
             if (which == 0)

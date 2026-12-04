@@ -87,7 +87,7 @@ namespace ClothingFitPreview
 
         private static bool NoiseChannelChoice(int paintMode)
         {
-            return paintMode == 2 || paintMode == 3 || paintMode == HairGlossMode;
+            return HasPaintChannelChoice(paintMode) || paintMode == HairGlossMode;
         }
 
         private bool CanChooseGrainColor(int paintMode)
@@ -102,7 +102,7 @@ namespace ClothingFitPreview
             if (noiseSettingsMode != mode)
             {
                 noiseSettingsMode = mode;
-                noiseChannel = channels;
+                noiseChannel = PaintChannel;
                 noiseTransparency = mode == 0 && mainTransparency;
             }
             bool before = GUI.enabled, preview = NoisePreview;
@@ -126,7 +126,11 @@ namespace ClothingFitPreview
             if (mode == 0)
                 noiseTransparency = GUILayout.Toolbar(noiseTransparency ? 1 : 0, NoiseColorChannels, theme.BakeSetting) == 1;
             else if (NoiseChannelChoice(mode))
+            {
+                if (mode >= FirstCustomTextureMode) noiseChannel = document.CustomNoiseChannel < 0 ? PaintChannel : document.CustomNoiseChannel;
                 noiseChannel = GUILayout.Toolbar(noiseChannel, NoiseMaskChannels, theme.BakeSetting);
+                if (mode >= FirstCustomTextureMode) document.CustomNoiseChannel = noiseChannel;
+            }
             else if (mode == ClothingMaskMode)
             {
                 GUILayout.Label("Mask value",theme.MeshDetail);
@@ -191,11 +195,6 @@ namespace ClothingFitPreview
             if (picker != null && picker.OpenId == NoiseColorId &&
                 (!active || !InProjectWork || !bakeOpen || bakeEffect != BakeNoiseTile || document == null ||
                  !noiseUseColor || !CanChooseGrainColor(mode))) picker.Close();
-            if (!Busy && !gesture && !multiHistory.IsOpen && NoisePreview && !BakePreviewReplaceable())
-            {
-                // A user edit or Undo takes ownership of the layer, as for other bake previews.
-                ReleaseBakeImages(); bakePreview=null;
-            }
             if (!Busy) { noiseScratch=0; if (!NoisePreview) noiseSource=null; }
             var next=noiseRequest; noiseRequest=null;
             if (next!=null && active && InProjectWork && !Busy && !uniformHeld && !HasPendingConfirmation)

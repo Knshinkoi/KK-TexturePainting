@@ -16,7 +16,7 @@ namespace ClothingFitPreview
         {
             internal PluginData Card, Working;
         }
-        private readonly ProjectSectionCache[] workingSections = new ProjectSectionCache[3]; // CharacterUvPart
+        private readonly ProjectSectionCache[] workingSections = new ProjectSectionCache[4]; // CharacterUvPart (Hair by Claude, 0.50.162)
 
         internal int BeginProjectPreview()
         {
@@ -56,7 +56,7 @@ namespace ClothingFitPreview
 
         private static CharacterUvPart SectionForKey(string key)
         {
-            return IsFaceKey(key) ? CharacterUvPart.Face : IsBodyKey(key) ? CharacterUvPart.Body : CharacterUvPart.None;
+            return IsFaceKey(key) ? CharacterUvPart.Face : IsBodyKey(key) ? CharacterUvPart.Body : IsHairKey(key) ? CharacterUvPart.Hair : CharacterUvPart.None;
         }
 
         internal static bool IsOutfitRecord(string key) { return SectionForKey(key) == CharacterUvPart.None; }

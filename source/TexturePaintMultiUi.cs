@@ -38,7 +38,7 @@ namespace ClothingFitPreview
         }
 
         private static string CleanMultiMaterialName(string name)
-        { return name.Replace(" (Instance)","").Replace(" [CF temporary paint preview]",""); }
+        { return OriginalSendMaterialName(name.Replace(" (Instance)","").Replace(" [CF temporary paint preview]","")); }
 
         private string MultiPreviewName()
         { return target ? target.name+" / Slot "+(slot+1)+" · "+CleanMultiMaterialName(PaintingMaterialName()) : "Choose a texture"; }

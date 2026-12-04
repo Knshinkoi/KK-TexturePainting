@@ -25,9 +25,34 @@ namespace ClothingFitPreview
         }
         private BakePreview bakePreview;
 
+        private int BakeDecisionTile
+        {
+            get
+            {
+                if (bakePreview != null)
+                {
+                    switch (bakePreview.Effect)
+                    {
+                        case LayerReliefEffect: return BakeReliefTile;
+                        case NoiseEffect: return BakeNoiseTile;
+                        case BodyNormalsEffect: return BakeBodyNormalsTile;
+                        default: return bakePreview.Effect;
+                    }
+                }
+                if (bakeJob != null && !bakeJob.AsSelection) return bakeJob.Effect;
+                if (reliefRequest != null || reliefWaitingForTarget != null || (reliefSource != null && Busy)) return BakeReliefTile;
+                if (noiseRequest != null || (noiseSource != null && Busy)) return BakeNoiseTile;
+                if (BodyNormalsPending) return BakeBodyNormalsTile;
+                return -1;
+            }
+        }
+
+        private bool BakeDecisionPending { get { return BakeDecisionTile >= 0; } }
+        private const string FinishBakeFirst = "Choose Keep as layer or Discard in Bake effects first.";
+
         private long BakeWorkspaceBytes()
         {
-            long bytes = ReliefWorkspaceBytes + NoiseWorkspaceBytes + (bakePreview == null ? 0 : bakePreview.ImageBytes);
+            long bytes = ReliefWorkspaceBytes + NoiseWorkspaceBytes + BodyNormalsWorkspaceBytes + (bakePreview == null ? 0 : bakePreview.ImageBytes);
             var job = bakeJob;
             return bytes + (job == null ? 0 : job.Done ? job.ImageBytes : job.WorkspaceBytes);
         }
@@ -41,6 +66,7 @@ namespace ClothingFitPreview
 
         private void ChangeBakeView()
         {
+            glossPickTarget = null;
             ResetOmbrePoints();
             if (bakePreview==null) bakeStatusText=null;
             reliefSource = null; reliefRequest = null;
@@ -57,10 +83,12 @@ namespace ClothingFitPreview
 
         private void ClearBakeWorkspace()
         {
+            glossPickTarget = glossPlacementTarget = null;
             ResetOmbrePoints();
             bakeStatusText=null;
             EndReliefEffect();
             ResetNoiseBake();
+            ClearBodyNormalsBake();
             reliefSource = null; reliefRequest = null;
             ReleaseBakeImages();
             bakePreview = null;
@@ -101,7 +129,8 @@ namespace ClothingFitPreview
                 UsesSurfaceNormalMaps(effect) ? bakeNormalMap[effect] + "/" + bakeDetailNormalMap[effect] : "",
                 effect == BakeGloss ? glossPlacementRevision.ToString(c) + "/" + glossWidth.ToString(c) + "/" + glossSoften.ToString(c) : "",
                 effect == BakeShading && formShading ? FormGeometryKey(c) : "",
-                effect == BakePattern ? PatternGeometryKey() : "", FollowVisibleBakeEdges(effect) ? "visible" : "" }); // By Claude (0.50.5)
+                effect == BakePattern ? PatternGeometryKey() : "", FollowsSelectionEdge(effect) ? BakeSelectionKey(true).ToString(c) : "",
+                FollowVisibleBakeEdges(effect) ? "visible" : "" });
         }
 
         // Colors and strength: re-applied without baking again.
@@ -294,12 +323,14 @@ namespace ClothingFitPreview
         {
             if (ReliefPreview) ReportBakeStatus(BakeReliefTile,text);
             else if (NoisePreview) ReportBakeStatus(BakeNoiseTile,text);
+            else if (BodyNormalsPreview) ReportBakeStatus(BakeBodyNormalsTile,text);
             else Message(text);
         }
 
         private void KeepBakePreview()
         {
             if (bakePreview == null) return;
+            if (bakePreview.Effect == BakeGloss) glossPickTarget = null;
             if (ReliefPreview && bakePreview.Multi && bakePreview.Documents.Count > 1)
                 ReportPreviewOutcome("Kept relief on " + bakePreview.Documents.Count + " textures. One Undo removes the whole bake.");
             else ReportPreviewOutcome("Kept \"" + bakePreview.Name + "\" as a layer. Undo still removes it.");
@@ -310,33 +341,37 @@ namespace ClothingFitPreview
         private void DiscardBakePreview()
         {
             if (bakePreview == null) return;
+            if (Busy || gesture || multiHistory.IsOpen) throw new InvalidOperationException("Finish the current action before discarding the preview.");
             string name = bakePreview.Name;
-            if (BakePreviewReplaceable())
-            {
-                foreach (var remove in PrepareBakePreviewRemovals(bakePreview, null)) remove();
-                ForgetBakePreviewGroup(bakePreview);
-                if (ReliefPreview && bakePreview.Multi)
-                {
-                    nextUpload = nextMultiUpload = 0;
-                    if (document != null) rename = document.Active.Name;
-                }
-                ReportPreviewOutcome("Discarded the \"" + name + "\" preview.");
-            }
-            else ReportPreviewOutcome("The \"" + name + "\" preview was already changed or undone, so it was left as it is. Delete it in the layer list if you do not want it.");
+            // The texture may no longer be on screen. Prepare all removals against the
+            // original documents before applying any, just as when replacing a preview.
+            foreach (var remove in PrepareBakePreviewRemovals(bakePreview, null)) remove();
+            ForgetBakePreviewGroup(bakePreview);
+            if (bakePreview.Effect == BakeGloss) glossPickTarget = null;
+            nextUpload = nextMultiUpload = 0;
+            if (document != null) rename = document.Active.Name;
+            ReportPreviewOutcome("Discarded the \"" + name + "\" preview.");
             ReleaseBakeImages();
             bakePreview = null;
+        }
+
+        private void DrawBakeDecisionWithoutTarget(UiTheme theme)
+        {
+            if (bakePreview == null) return;
+            GUILayout.Label("Bake preview · " + bakePreview.Name, theme.MeshHeading);
+            bool before = GUI.enabled;
+            GUI.enabled = before && !Busy && !gesture && !multiHistory.IsOpen && bakeJob == null;
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Keep as layer",theme.PendingWrappedButton)) KeepBakePreview();
+            if (GUILayout.Button("Discard",theme.DangerWrappedButton)) Attempt(DiscardBakePreview);
+            GUILayout.EndHorizontal();
+            GUI.enabled = before;
         }
 
         // The buttons under the bake settings (layer mode).
         private void DrawBakePreviewButtons(UiTheme theme, int effect, bool canBake, bool before)
         {
             var p = bakePreview;
-            if (p != null && !BakePreviewReplaceable() && !Busy && !gesture)
-            {
-                // Something else happened to those textures: the preview simply stays as a layer.
-                ReleaseBakeImages();
-                bakePreview = null; p = null;
-            }
             if (p == null)
             {
                 GUI.enabled = before && canBake;
@@ -361,10 +396,10 @@ namespace ClothingFitPreview
                 else p.LookChangedAt = -1;
             }
             const string releasedNote = "Changed textures: press Update preview to adjust this bake again.";
-            GUILayout.Label(p.Textures == null && p.Effect == effect ? releasedNote : stale ? (p.Effect != effect ? "Previewing \"" + p.Name + "\". Update preview replaces it with " + BakeDisplayName(effect) + "." : "Settings changed: press Update preview to see them.")
+            GUILayout.Label(p.Textures == null ? releasedNote : stale ? "Settings changed: press Update preview to see them."
                 : "Previewing \"" + p.Name + "\" on the garment. Color options and strength update by themselves; other settings need Update preview.", theme.MeshDetail);
             GUILayout.BeginHorizontal();
-            GUI.enabled = before && canBake;
+            GUI.enabled = before && canBake && BakePreviewReplaceable();
             if (GUILayout.Button(new GUIContent("Update preview", "Bake again and replace the temporary layer on the affected textures. This also refreshes the preview after changing textures. If the update fails, the previous layer stays."),
                 stale && GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton))
                 Attempt(delegate { StartBakeEffect(effect); });

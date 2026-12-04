@@ -141,9 +141,19 @@ namespace ClothingFitPreview
         private int FileChoiceStart { get { return 1+BuiltInShapeCount+(sessionMotif==null?0:1); } }
         private static bool IsBuiltInShapeChoice(int choice) { return choice>=1 && choice<=BuiltInShapeCount; }
         private readonly TextureBrushShape[] builtInShapes=new TextureBrushShape[BuiltInShapes.Names.Length];
-        private TextureBrushShape BuiltInShape(int index)
+        private readonly TextureBrushShape[] artworkPreviews = new TextureBrushShape[BuiltInShapes.Artwork.Length];
+        private TextureBrushShape BuiltInShape(int index, bool preview = false)
         {
-            if(builtInShapes[index]==null)builtInShapes[index]=new TextureBrushShape(BuiltInShapes.Size,BuiltInShapes.Size,BuiltInShapes.Rgba(index),false);
+            if (builtInShapes[index] != null) return builtInShapes[index];
+            int artwork = index - BuiltInShapes.ProceduralCount;
+            if (artwork >= 0)
+            {
+                if (preview && artworkPreviews[artwork] != null) return artworkPreviews[artwork];
+                var shape = DecodeBrushShape(BundledArtwork.ReadPng(BuiltInShapes.Artwork[artwork]), preview, false);
+                if (preview) return artworkPreviews[artwork] = shape;
+                builtInShapes[index] = shape;
+            }
+            else builtInShapes[index] = new TextureBrushShape(BuiltInShapes.Size,BuiltInShapes.Size,BuiltInShapes.Rgba(index),false);
             return builtInShapes[index];
         }
         private bool IsBuiltInShape(TextureBrushShape shape) { return shape!=null && Array.IndexOf(builtInShapes,shape)>=0; }
@@ -208,7 +218,7 @@ namespace ClothingFitPreview
             if (drawingFloatingTools) return GUI.enabled && rect.Contains(Event.current.mousePosition) &&
                 (!floatingPickerHost.HasBounds || floatingPickerHost.Screen.Contains(GUIUtility.GUIToScreenPoint(Event.current.mousePosition)));
             return GUI.enabled && rect.Contains(Event.current.mousePosition) &&
-                (!haveInspectionScrollBounds || inspectionScrollBounds.Contains(GUIUtility.GUIToScreenPoint(Event.current.mousePosition)));
+                (!haveInspectionScrollBounds || inspectionScrollBounds.Contains(InspectionScreenPoint(Event.current.mousePosition))); // By Claude (0.50.198)
         }
 
 
@@ -295,7 +305,15 @@ namespace ClothingFitPreview
         private static TextureBrushShape ReadBrushShape(string path,bool thumbnail,bool? keepColors=null)
         {
             var file=new FileInfo(path);if(file.Length>17*1024*1024)throw new InvalidOperationException("Choose a brush PNG smaller than 17 MB.");
-            byte[] png=File.ReadAllBytes(path);TextureBrushShape.ValidatePng(png);
+            if (!keepColors.HasValue && IsColorBrushFile(path)) keepColors = true;
+            var shape = DecodeBrushShape(File.ReadAllBytes(path), thumbnail, keepColors);
+            ReadReliefBrushMarks(path, shape);
+            return shape;
+        }
+
+        private static TextureBrushShape DecodeBrushShape(byte[] png, bool thumbnail, bool? keepColors)
+        {
+            TextureBrushShape.ValidatePng(png);
             Texture2D loaded=new Texture2D(2,2,TextureFormat.RGBA32,thumbnail,true);
             try
             {
@@ -306,9 +324,7 @@ namespace ClothingFitPreview
                 while(thumbnail && mip+1<loaded.mipmapCount && Math.Max(width,height)>256)
                 { mip++;width=Math.Max(1,width/2);height=Math.Max(1,height/2); }
                 Color32[] raw=loaded.GetPixels32(mip);var bytes=new byte[raw.Length*4];for(int i=0;i<raw.Length;i++){bytes[i*4]=raw[i].r;bytes[i*4+1]=raw[i].g;bytes[i*4+2]=raw[i].b;bytes[i*4+3]=raw[i].a;}
-                var shape=new TextureBrushShape(width,height,bytes,keepColors ?? (IsColorBrushFile(path) || BrushImageHasColors(bytes)));
-                ReadReliefBrushMarks(path,shape); // By Claude (0.43.69)
-                return shape;
+                return new TextureBrushShape(width,height,bytes,keepColors ?? BrushImageHasColors(bytes));
             }
             finally{UnityEngine.Object.Destroy(loaded);}
         }

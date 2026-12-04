@@ -10,7 +10,7 @@ namespace ClothingFitPreview
             internal int Width, Height;
             internal AtlasAxis AtlasX, AtlasY;
             internal bool AtlasRepeats;
-            internal byte[] Original, Selection;
+            internal byte[] Original, Selection, UvBaseCoverage;
         }
 
         internal int VisibleLayerCount
@@ -264,6 +264,7 @@ namespace ClothingFitPreview
             long linked=Companion==null?0:Companion.ResizeEstimate(kind);
             if(width==Width && height==Height)return linked;
             long bytes = (long)width * height * (ColorSelectionMask == null ? 8 : 9);
+            if (UvBaseCoverage != null) bytes += (width * height + 7) / 8;
             foreach (var layer in Layers) bytes += (long)ResizedTileKeys(layer, width, height).Count * TileBytes;
             return bytes+linked;
         }
@@ -280,11 +281,12 @@ namespace ClothingFitPreview
             var change = new Change {
                 OldLayers = CopyLayers(), NewLayers = new List<TexturePaintLayer>(),
                 OldActive = ActiveLayer, NewActive = ActiveLayer,
-                OldResolution = new ResolutionState { Width = Width, Height = Height, Original = Original, Selection = ColorSelectionMask, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
-                NewResolution = new ResolutionState { Width = width, Height = height, Original = ResizeBase(width, height), Selection = ResizeColorSelection(width,height), AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
+                OldResolution = new ResolutionState { Width = Width, Height = Height, Original = Original, Selection = ColorSelectionMask, UvBaseCoverage = UvBaseCoverage, AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats },
+                NewResolution = new ResolutionState { Width = width, Height = height, Original = ResizeBase(width, height), Selection = ResizeColorSelection(width,height), UvBaseCoverage = ResizeUvBaseCoverage(width,height), AtlasX=atlasX, AtlasY=atlasY, AtlasRepeats=atlasRepeats }
             };
             foreach (var layer in Layers) change.NewLayers.Add(ResizeLayer(layer, width, height));
             change.Bytes = Original.LongLength + change.NewResolution.Original.LongLength + LayerBytes(change.OldLayers) + LayerBytes(change.NewLayers) + (ColorSelectionMask == null ? 0 : ColorSelectionMask.LongLength + change.NewResolution.Selection.LongLength);
+            change.Bytes += UvCoverageHistoryBytes(change);
             change.Linked=linked;
             return change;
         }
@@ -293,6 +295,7 @@ namespace ClothingFitPreview
         {
             unchecked { ++ResolutionRevision; }
             Width = state.Width; Height = state.Height; Original = state.Original;
+            UvBaseCoverage = state.UvBaseCoverage;
             // Ordinary resolution changes keep the existing fraction occupied by the source.
             atlasX=state.AtlasX; atlasY=state.AtlasY; atlasRepeats=state.AtlasRepeats;
             columns = (Width + TileSize - 1) / TileSize; Composite = Original;
@@ -308,11 +311,12 @@ namespace ClothingFitPreview
                 result[y*width+x]=ColorSelectionMask[Math.Min(Height-1,(int)((y+.5)*Height/height))*Width+Math.Min(Width-1,(int)((x+.5)*Width/width))];
             return result;
         }
-        private byte[] ResizeBase(int width, int height)
+        private byte[] ResizeBase(int width, int height, byte[] result = null, byte[] onlyCovered = null)
         {
-            byte[] result = new byte[checked(width * height * 4)];
+            if (result == null) result = new byte[checked(width * height * 4)];
             for (int y = 0; y < height; y++) for (int x = 0; x < width; x++)
             {
+                if (onlyCovered != null && !HasUvBaseBit(onlyCovered, y * width + x)) continue;
                 int x0, x1, y0, y1; float fx, fy;
                 ResizeTaps(x, width, Width, out x0, out x1, out fx);
                 ResizeTaps(y, height, Height, out y0, out y1, out fy);

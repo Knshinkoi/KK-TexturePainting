@@ -22,12 +22,19 @@ namespace ClothingFitPreview
             DestroyTextures(); nextUpload = 0;
         }
 
-        private void RefreshResizedPreviews()
+        private void RefreshResizedPreviews(bool viewedTextureChanged = true)
         {
             nextExportCount=0;recheckEquippedAt=0;
             ClearReferencePreviews();
-            if(MultiMeshPainting)RefreshMultiPose();
-            DestroyTextures();nextUpload=0;
+            if (MultiMeshPainting)
+            {
+                // Secondary CPU images can still hold tiles queued for their old dimensions.
+                ReleaseMultiPreviews();
+                RefreshMultiPose();
+            }
+            if (viewedTextureChanged) DestroyTextures();
+            else ReleaseInspectionGuide(); // The guide may use one of the resized textures.
+            nextUpload=0;
             textureGeometryReady=false;nextCapture=0;
         }
     }

@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ClothingFitPreview
@@ -6,17 +8,29 @@ namespace ClothingFitPreview
     // Compare what we last assigned with what is actually there before our next write.
     internal sealed class PaintMaterialLease
     {
-        private static readonly string[] Props = { "_MainTex", "_AlphaMask", "_LineMask", "_DetailMask", "_ColorMask", "_overtex1", "_NormalMap", "_NormalMapDetail", TexturePaintingPanel.HairGlossProperty };
-        private readonly Texture[] displayed = new Texture[Props.Length], sources = new Texture[Props.Length];
-        private readonly Vector2[] scales = new Vector2[Props.Length], offsets = new Vector2[Props.Length];
+        private static readonly string[] BuiltInProps = { "_MainTex", "_AlphaMask", "_LineMask", "_DetailMask", "_ColorMask", "_overtex1", "_NormalMap", "_NormalMapDetail", TexturePaintingPanel.HairGlossProperty };
+        private readonly string[] Props;
+        private readonly Texture[] displayed, sources;
+        private readonly Vector2[] scales, offsets;
         private readonly Material source, display;
         private static readonly string[] SynchronizedFloats = { "_Cutoff", "_Alpha", "_alpha_a", "_alpha_b", "_AlphaOptionCutoff", "_AlphaOptionZWrite", "_Mode", "_SrcBlend", "_DstBlend", "_ZWrite", "_SpeclarHeight", "_SpecularHeightInvert" };
         private readonly float[] floatState = new float[SynchronizedFloats.Length];
         private int queue;
         private Shader shader;
 
-        internal PaintMaterialLease(Material real, Material temporary)
+        internal PaintMaterialLease(Material real, Material temporary) : this(real, temporary, null) {}
+
+        internal PaintMaterialLease(Material real, Material temporary, IEnumerable<string> custom)
         {
+            var properties = new List<string>(BuiltInProps);
+            if (custom != null)
+                foreach (string property in custom)
+                    if (real.HasProperty(property) && !properties.Contains(property)) properties.Add(property);
+            Props=properties.ToArray();
+            displayed=new Texture[Props.Length];
+            sources=new Texture[Props.Length];
+            scales=new Vector2[Props.Length];
+            offsets=new Vector2[Props.Length];
             source=real; display=temporary; Snapshot();
         }
         private void Snapshot()
@@ -35,7 +49,7 @@ namespace ClothingFitPreview
         internal void Bind(string p,Texture image)
         {
             if(!display || !display.HasProperty(p))return;
-            int i=System.Array.IndexOf(Props,p);
+            int i=Array.IndexOf(Props,p);
             Texture current=display.GetTexture(p);
             if(i<0 || shader!=display.shader || current!=displayed[i])return;
             if(current!=image)display.SetTexture(p,image);

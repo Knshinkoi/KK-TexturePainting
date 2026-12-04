@@ -9,8 +9,13 @@ namespace ClothingFitPreview
         private Material uvOverlayMaterial;
         private Rect uvOverlayView;
         private bool uvOverlayDirty;
+        private int uvOverlayHover = -1;
+        private TexturePaintUvOverlaps.Result uvDrawnOverlaps;
+        private bool uvDrewEdges;
+        private static readonly Color UvIslandHoverColor = new Color(.45f, 1f, .84f, 1f);
         private void ReleaseUvEditorOverlay()
         {
+            uvDrawnOverlaps = null;
             if(uvOverlay){uvOverlay.Release();UnityEngine.Object.Destroy(uvOverlay);uvOverlay=null;}
             if(uvOverlayMaterial){UnityEngine.Object.Destroy(uvOverlayMaterial);uvOverlayMaterial=null;}
         }
@@ -20,7 +25,8 @@ namespace ClothingFitPreview
             if (!uvEditActive || Event.current.type!=EventType.Repaint || !UvTargetCurrent()) return;
             try
             {
-                if (!inspectionShowUvs)
+                var overlaps = CurrentUvOverlaps();
+                if (!inspectionShowUvs && (overlaps == null || overlaps.Triangles.Count == 0))
                 {
                     DrawUvSpreadBox(viewport,image); DrawUvGizmo(viewport,image); DrawUvBox(viewport);
                     return;
@@ -47,10 +53,12 @@ namespace ClothingFitPreview
                     uvOverlayMaterial.SetInt("_Cull",0);uvOverlayMaterial.SetInt("_ZWrite",0);uvOverlayMaterial.SetInt("_ZTest",8);
                 }
                 Rect view=new Rect((viewport.x-image.x)/image.width,1f-(viewport.yMax-image.y)/image.height,viewport.width/image.width,viewport.height/image.height);
-                if(uvOverlayDirty || view!=uvOverlayView)
+                int hover = uvPickIsland ? uvModelHoverIsland : -1;
+                if(uvOverlayDirty || view!=uvOverlayView || hover!=uvOverlayHover || overlaps!=uvDrawnOverlaps || inspectionShowUvs!=uvDrewEdges)
                 {
                     RenderUvEditorOverlay(view,w,h);
-                    uvOverlayView=view; uvOverlayDirty=false;
+                    uvDrawnOverlaps=overlaps; uvDrewEdges=inspectionShowUvs;
+                    uvOverlayView=view; uvOverlayHover=hover; uvOverlayDirty=false;
                 }
                 Color previous=GUI.color;
                 try{GUI.color=Color.white;GUI.DrawTexture(viewport,uvOverlay,ScaleMode.StretchToFill,true);}
@@ -66,12 +74,6 @@ namespace ClothingFitPreview
             bool solo=uvIsland>=0 && uvSolo && !UvSpreadActive;
             bool highlightIsland=(uvPickIsland || uvFocus) && uvIsland>=0;
             int[] triangles=solo?uvIslands.Faces[uvIsland]:uvMainTriangles;
-            var lines=TexturePaintUvGuideMath.BuildUvLines(uv,triangles,uvScale,uvOffset,uvRepeat);
-            // Other meshes (Show other meshes) use their own line color. In solo
-            // mode only the chosen island is drawn, in the color of its mesh.
-            bool soloOther=solo && uvIslands.Vertices[uvIsland].Length!=0 && !UvIsMain(uvIslands.Vertices[uvIsland][0]);
-            var otherLines=!solo && uvOtherTriangles!=null && uvOtherTriangles.Length!=0 ?
-                TexturePaintUvGuideMath.BuildUvLines(uv,uvOtherTriangles,uvScale,uvOffset,uvRepeat) : null;
             var previous=RenderTexture.active;bool oldSrgb=GL.sRGBWrite;
             try
             {
@@ -80,6 +82,14 @@ namespace ClothingFitPreview
                 {
                     GL.LoadOrtho();
                     if(!uvOverlayMaterial.SetPass(0))throw new InvalidOperationException("Could not draw the UV editor.");
+                    DrawUvOverlapFill(view, CurrentUvOverlaps());
+                    if (!inspectionShowUvs) return;
+                    var lines=TexturePaintUvGuideMath.BuildUvLines(uv,triangles,uvScale,uvOffset,uvRepeat);
+                    // Other meshes (Show other meshes) use their own line color. In solo
+                    // mode only the chosen island is drawn, in the color of its mesh.
+                    bool soloOther=solo && uvIslands.Vertices[uvIsland].Length!=0 && !UvIsMain(uvIslands.Vertices[uvIsland][0]);
+                    var otherLines=!solo && uvOtherTriangles!=null && uvOtherTriangles.Length!=0 ?
+                        TexturePaintUvGuideMath.BuildUvLines(uv,uvOtherTriangles,uvScale,uvOffset,uvRepeat) : null;
                     GL.Begin(GL.LINES);
                     try
                     {
@@ -116,6 +126,14 @@ namespace ClothingFitPreview
                         }
                     }
                     finally{GL.End();}
+                    if (uvPickIsland && uvModelHoverIsland >= 0 && uvModelHoverIsland < uvIslands.Faces.Length &&
+                        uvModelHoverIsland != uvIsland && !solo)
+                    {
+                        var hovered = TexturePaintUvGuideMath.BuildUvLines(uv, uvIslands.Faces[uvModelHoverIsland], uvScale, uvOffset, uvRepeat);
+                        GL.Begin(GL.LINES);
+                        try { DrawUvLines(hovered, view, UvIslandHoverColor); }
+                        finally { GL.End(); }
+                    }
                     DrawUvSpreadWarnings(view);
                 }
                 finally{GL.PopMatrix();}

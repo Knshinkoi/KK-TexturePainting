@@ -36,10 +36,10 @@ namespace ClothingFitPreview
                 Color onFill = Color.Lerp(fill, line, .72f);
                 BakeEffectTilesOn[i] = BakeTile(onFill, text, Color.white, Color.white);
             }
-            BakeEffectIcons = new Texture2D[14]; BakeEffectIconsOn = new Texture2D[14];
+            BakeEffectIcons = new Texture2D[15]; BakeEffectIconsOn = new Texture2D[15];
             for (int k = 0; k < BakeEffectIcons.Length; k++)
             {
-                int[] c = BakeTileColors[k < 12 ? k % 6 : 6];
+                int[] c = BakeTileColors[k == 14 ? 0 : k < 12 ? k % 6 : 6];
                 BakeEffectIcons[k] = BakeIcon(BakeIconStrokes(k), Rgb(c[6], c[7], c[8]));
                 BakeEffectIconsOn[k] = BakeIcon(BakeIconStrokes(k), Color.white);
             }
@@ -162,6 +162,10 @@ namespace ClothingFitPreview
                         s.Add(Line(x,y,x+1+(col+row)%2,y));
                     }
                     break;
+                case 14: // Two surfaces with detail projected onto the upper one
+                    s.Add(Line(3,8, 8,8, 11,5, 14,8, 21,8));
+                    s.Add(Line(3,20, 8,20, 11,17, 14,20, 21,20));
+                    s.Add(Line(17,16, 17,11)); s.Add(Line(14,14, 17,11, 20,14)); break;
                 default: // Pattern border: a pattern along an edge
                     var wave = new Vector2[13];
                     for (int i = 0; i < wave.Length; i++) wave[i] = new Vector2(3 + i * 1.5f, 10 + Mathf.Sin(i * Mathf.PI / 3) * 3.5f);

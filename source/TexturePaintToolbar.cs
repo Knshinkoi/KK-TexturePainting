@@ -73,10 +73,10 @@ namespace ClothingFitPreview
             }
         }
         internal bool PaintToolbarVisible { get { return toolbarVisible; } }
-        private bool ToolbarContains(Vector2 point) { return toolbarBounds.Contains(point) || toolbarPopupBounds.Contains(point) || floatingToolsBounds.Contains(point) || floatingLayersBounds.Contains(point) || ReferenceOverlay.InteractiveBounds.Contains(point); } // By Claude (0.45.0): and the floating Paint tools; 0.50.20: and the floating Layers; 0.50.24: and the unlocked reference picture
+        private bool ToolbarContains(Vector2 point) { return customSlotBounds.Contains(point) || toolbarBounds.Contains(point) || toolbarPopupBounds.Contains(point) || floatingToolsBounds.Contains(point) || floatingLayersBounds.Contains(point) || ReferenceOverlay.InteractiveBounds.Contains(point); } // By Claude (0.45.0): and the floating Paint tools; 0.50.20: and the floating Layers; 0.50.24: and the unlocked reference picture
         private bool ToolbarOverlaps(Rect rect)
         {
-            return (toolbarBounds.width > 0 && toolbarBounds.Overlaps(rect)) || (toolbarPopupBounds.width > 0 && toolbarPopupBounds.Overlaps(rect));
+            return (customSlotBounds.width > 0 && customSlotBounds.Overlaps(rect)) || (toolbarBounds.width > 0 && toolbarBounds.Overlaps(rect)) || (toolbarPopupBounds.width > 0 && toolbarPopupBounds.Overlaps(rect));
         }
         private float ToolbarRowHeight { get { return toolbarCompact ? 38f : 46f; } }
 
@@ -193,7 +193,7 @@ namespace ClothingFitPreview
         private void FillToolbarParts()
         {
             toolbarParts.Clear();
-            if (mode == 2 || mode == 3) toolbarParts.Add(ToolbarPart.Channels);
+            if (HasPaintChannelChoice(mode)) toolbarParts.Add(ToolbarPart.Channels);
             if (mode == 1) toolbarParts.Add(ToolbarPart.AlphaUnlock);
             if (HasPaintColorChoice && !toolbarColorShown && !(toolbarDragPaint && PaintingMask)) toolbarParts.Add(ToolbarPart.PaintColor);
             if (tool == 2 && !toolbarMulti) toolbarParts.Add(ToolbarPart.SelectionOptions); // By Claude (0.43.88): multi-mesh selecting is in the main window
@@ -346,7 +346,7 @@ namespace ClothingFitPreview
                     case ToolbarGroup.Color: using (new EditingUi.ToolScope(enabled)) DrawToolbarColor(theme, rect); break;
                     case ToolbarGroup.Sliders: using (new EditingUi.ToolScope(enabled)) DrawToolbarSliders(theme, rect); break;
                     case ToolbarGroup.Brush: using (new EditingUi.ToolScope(enabled)) DrawToolbarBrush(rect); break;
-                    case ToolbarGroup.Layer: DrawToolbarLayer(rect); break;
+                    case ToolbarGroup.Layer: using (new EditingUi.ToolScope(!BakeDecisionPending)) DrawToolbarLayer(rect); break;
                     case ToolbarGroup.History: DrawToolbarHistory(rect); break;
                     case ToolbarGroup.Editing: DrawToolbarEditing(theme, rect); break;
                 }
@@ -389,6 +389,7 @@ namespace ClothingFitPreview
                         hint = CheckedFillHelp;
                         GUI.enabled = available && CheckedFillMode && !Busy && !gesture && !multiHistory.IsOpen && multiTargets.Exists(HasFillSelection);
                     }
+                    if (BakeDecisionPending) { GUI.enabled = false; hint = FinishBakeFirst; }
                 }
                 else
                 {
@@ -560,7 +561,7 @@ namespace ClothingFitPreview
         {
             int request = toolbarLayerRequest, index = toolbarLayerIndex;
             toolbarLayerRequest = 0;
-            if (request == 0 || document == null || Busy || gesture) return;
+            if (request == 0 || document == null || Busy || gesture || BakeDecisionPending) return;
             TexturePaintDocument current = document;
             Attempt(delegate
             {
@@ -662,7 +663,7 @@ namespace ClothingFitPreview
                 {
                     UiFlow.Separator();
                     ToolbarPart part = toolbarParts[i];
-                    using (new EditingUi.ToolScope(enabled || part == ToolbarPart.UvChannel)) DrawToolbarPart(theme, part);
+                    using (new EditingUi.ToolScope(!BakeDecisionPending && (enabled || part == ToolbarPart.UvChannel))) DrawToolbarPart(theme, part);
                 }
             }
             finally
@@ -811,7 +812,7 @@ namespace ClothingFitPreview
                     GUILayout.EndHorizontal();
                     using (new EditingUi.ToolScope(enabled)) DrawBrushSelector(theme);
                 }
-                else if (kind == 3) DrawToolbarLayerList(theme);
+                else if (kind == 3) using (new EditingUi.ToolScope(!BakeDecisionPending)) DrawToolbarLayerList(theme);
             }
             finally
             {

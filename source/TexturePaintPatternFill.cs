@@ -206,7 +206,8 @@ namespace ClothingFitPreview
     {
         private float patternSizeCm = 10f;
         private bool patternFromView;
-        private int colorPatternLayout;
+        private const int FabricUvPatternLayout = 3;
+        private int colorPatternLayout = FabricUvPatternLayout;
         private float patternBlendSharpness; // By Claude (0.43.61): 0 soft (default) .. 1 hard
         private bool showPatternFill;
 
@@ -235,7 +236,8 @@ namespace ClothingFitPreview
                 return;
             }
             colorPatternLayout = GUILayout.Toolbar(colorPatternLayout, ColorPatternLayouts);
-            if (colorPatternLayout == 3)
+            DrawCategoryToolbarColors(ColorPatternLayouts, colorPatternLayout, theme);
+            if (colorPatternLayout == FabricUvPatternLayout)
                 GUILayout.Label("Follows each UV piece. Prints can meet at different points along a seam.", theme.MeshDetail);
             if (colorPatternLayout == 1)
             {
@@ -299,7 +301,7 @@ namespace ClothingFitPreview
             if (Busy || multiHistory.IsOpen) throw new InvalidOperationException("Let the current stroke finish first.");
             if (!enabled || !CanEditTarget || !textureGeometryReady) throw new InvalidOperationException("Turn editing on and wait for the garment to be ready.");
             TexturePatternProjection projection = CurrentPatternProjection(colorPatternLayout == 2);
-            projection.Fabric = colorPatternLayout == 3;
+            projection.Fabric = colorPatternLayout == FabricUvPatternLayout;
             if (colorPatternLayout == 0)
             {
                 var pieces = new List<TexturePaintSurface>();

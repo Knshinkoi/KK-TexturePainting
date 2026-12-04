@@ -13,6 +13,12 @@ namespace ClothingFitPreview
             internal int Slot;
             internal Camera View;
             internal DragPaintSettings Paint;
+            internal BrushXrayStroke Stroke;
+            internal TexturePaintSurface.PathView XrayView;
+            internal TextureProject Project;
+            internal MultiPaintTarget[] Checked;
+            internal bool[] Visible;
+            internal int Layers;
             internal bool OnCanvas, Multi, Add, Remove;
             internal Vector2 Start, End;
         }
@@ -28,6 +34,14 @@ namespace ClothingFitPreview
             brushBoxPress = new BrushBoxPress { Document = document, Renderer = target, Slot = slot,
                 View = view, Paint = paint, OnCanvas = onCanvas, Multi = PaintAcrossCheckedMeshes,
                 Add = e.control && !e.shift, Remove = e.shift, Start = e.mousePosition, End = e.mousePosition };
+            if (!onCanvas && paint == null && brushSelectionXRay) SnapshotBrushXrayPress(brushBoxPress);
+            if (!onCanvas && UsingFreehandBrushXray)
+            {
+                brushBoxPress.Stroke = new BrushXrayStroke(Screen.width, Screen.height);
+                brushBoxPress.Stroke.Append(e.mousePosition, radius * PenPressure.SizeScale(PenPressure.Current));
+                brushBoxPress.Remove = BrushSelectionErases(e.shift);
+                brushBoxPress.Add = !brushBoxPress.Remove;
+            }
             canvasStroke = onCanvas;
             if (onCanvas) canvasSelection = true;
             gesture = true;
@@ -36,9 +50,37 @@ namespace ClothingFitPreview
             GUIUtility.hotControl = control;
         }
 
+        private void SnapshotBrushXrayPress(BrushBoxPress press)
+        {
+            press.XrayView = TexturePaintSurface.PathView.Of(press.View);
+            press.Project = activeProject;
+            press.Layers = press.View.cullingMask;
+            if (!press.Multi) return;
+            press.Checked = multiTargets.ToArray();
+            press.Visible = new bool[press.Checked.Length];
+            for (int i = 0; i < press.Checked.Length; i++) press.Visible[i] = press.Checked[i].Visible;
+        }
+
+        private bool BrushXrayPressCurrent(BrushBoxPress press)
+        {
+            var start = press.XrayView;
+            if (start == null) return true;
+            var view = press.View;
+            if (!view || !brushSelectionXRay || !workTab || activeProject != press.Project ||
+                view.cullingMask != press.Layers || Screen.height != start.ScreenHeight || view.pixelRect != start.Pixels ||
+                view.worldToCameraMatrix != start.WorldToCamera || view.projectionMatrix != start.Projection) return false;
+            if (press.Checked == null) return true;
+            if (multiTargets.Count != press.Checked.Length) return false;
+            for (int i = 0; i < multiTargets.Count; i++)
+                if (multiTargets[i] != press.Checked[i] || multiTargets[i].Visible != press.Visible[i]) return false;
+            return true;
+        }
+
         private bool BrushBoxCanContinue(BrushBoxPress press, Event e)
         {
-            return (press.Paint == null ? SelectingBrushBox : DragPainting) && active && enabled && CanEditTarget && textureGeometryReady &&
+            bool currentMode = press.Stroke != null ? UsingFreehandBrushXray : press.Paint == null ? SelectingBrushBox : DragPainting;
+            return currentMode && BrushXrayPressCurrent(press) && (press.Stroke == null || press.Stroke.FitsScreen(Screen.width, Screen.height)) &&
+                active && enabled && CanEditTarget && textureGeometryReady &&
                 press.Document == document && press.Renderer == target && press.Slot == slot &&
                 press.Multi == PaintAcrossCheckedMeshes && GUIUtility.hotControl == paintHotControl &&
                 !makerFraming && !UvEditing && !HasPendingConfirmation && !picker.IsOpen &&
@@ -79,11 +121,15 @@ namespace ClothingFitPreview
             if (bounds.width <= 0 || bounds.height <= 0) { CancelBrushBoxPress(); return; }
             press.End = press.Paint != null && press.OnCanvas ? e.mousePosition : ClampBrushBoxPoint(bounds, e.mousePosition);
             if (repaint && !Input.GetMouseButton(0)) release = true;
+            if (press.Stroke != null && (drag || release))
+                press.Stroke.Append(press.End, release ? press.Stroke.LastRadius : radius * PenPressure.SizeScale(PenPressure.Current));
             if (release)
             {
                 var start = ClampBrushBoxPoint(bounds, press.Start);
                 CancelBrushBoxPress(); // Complete runs with the pointer released, and may queue work.
-                if (press.OnCanvas)
+                if (press.Stroke != null)
+                    Attempt(delegate { StartModelBrushBox(press.View, press.Stroke.Bounds, press.Add, press.Remove, null, press.Stroke); });
+                else if (press.OnCanvas)
                 {
                     if (press.Paint != null)
                         Attempt(delegate { CompleteCanvasDragPaint(image, bounds, press.Start, press.End, press.Paint); });

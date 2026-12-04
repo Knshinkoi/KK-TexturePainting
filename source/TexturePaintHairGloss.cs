@@ -83,6 +83,8 @@ namespace ClothingFitPreview
 
         private bool SupportsPaintMode(Material material, Renderer piece, int index, int paintMode)
         {
+            if (paintMode >= FirstCustomTextureMode)
+                return paintMode < Properties.Count && CustomMultiSlotProblem(material, Properties[paintMode]) == null;
             if (paintMode == ClothingMaskMode)
                 return MultiMaskProblem(MultiMaskBinding(piece, index, material)) == null;
             if (!material || !material.HasProperty(Properties[paintMode])) return false;

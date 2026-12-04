@@ -59,6 +59,7 @@ namespace ClothingFitPreview
 
         private void ResetProjectChecklist()
         {
+            multiMode=0; // A new project's checklist must not bind to a previous project's custom property.
             linkMultiLayers=false;
             uvResumeMulti=false; // By Claude (0.50.121): a pause for the UV editor never carries into another project
             ForgetUvGroup(); // By Claude (0.50.122)

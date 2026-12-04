@@ -12,12 +12,13 @@ namespace ClothingFitPreview
         private readonly byte[] pixels;
         private readonly int width, height, sourceWidth;
         private readonly AxisTap[] columns, rows;
-        private readonly bool identity;
+        private readonly bool identity, sampleAlpha;
         internal long SnapshotBytes { get { return pixels.LongLength; } }
 
         internal ClothingMaskReference(byte[] pixels, int sourceWidth, int sourceHeight, int width, int height,
-            float scaleX, float scaleY, float offsetX, float offsetY, bool repeat, bool bilinear)
+            float scaleX, float scaleY, float offsetX, float offsetY, bool repeat, bool bilinear, bool sampleAlpha = false)
         {
+            this.sampleAlpha = sampleAlpha;
             if (sourceWidth < 1 || sourceWidth > 4096 || sourceHeight < 1 || sourceHeight > 4096 ||
                 width < 1 || width > 4096 || height < 1 || height > 4096 ||
                 pixels == null || pixels.Length != sourceWidth * sourceHeight * 4)
@@ -69,13 +70,13 @@ namespace ClothingFitPreview
                         AxisTap u = columns[x];
                         int a = (bottom + u.First) * 4, b = (bottom + u.Second) * 4;
                         int c = (top + u.First) * 4, d = (top + u.Second) * 4;
-                        for (int k = 0; k < 3; k++)
+                        for (int k = 0; k < (sampleAlpha ? 4 : 3); k++)
                         {
                             float low = pixels[a+k] + (pixels[b+k] - pixels[a+k]) * u.Mix;
                             float high = pixels[c+k] + (pixels[d+k] - pixels[c+k]) * u.Mix;
                             result[dest+k] = (byte)(low + (high - low) * v.Mix + .5f);
                         }
-                        result[dest+3] = 255;
+                        if (!sampleAlpha) result[dest+3] = 255;
                     }
                 }
                 if ((y & 3) == 3) yield return (y + 1) * width;

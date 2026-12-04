@@ -66,6 +66,13 @@ namespace ClothingFitPreview
                 toolsTwoColumns = toolsWidth >= 420;
             }
             DrawToolChoice(theme);
+            if (BakeDecisionPending) GUILayout.Label(FinishBakeFirst, theme.MeshDetail);
+            using (new EditingUi.ToolScope(!BakeDecisionPending))
+                DrawPaintToolOptions(theme, uvChoiceAllowed && !BakeDecisionPending);
+        }
+
+        private void DrawPaintToolOptions(UiTheme theme, bool uvChoiceAllowed)
+        {
             DrawClearAllSelections(theme); // By Claude (0.50.113)
             Color accent = ToolAccent(tool);
             bool brushTool = BrushLikeTool;
@@ -241,7 +248,7 @@ namespace ClothingFitPreview
 
         private void DrawTextureChannelOptions(UiTheme theme)
         {
-            if (mode == 2 || mode == 3) DrawChannelChoice(theme);
+            if (HasPaintChannelChoice(mode)) DrawChannelChoice(theme);
             if (mode == 1) DrawAlphaUnlock();
         }
 

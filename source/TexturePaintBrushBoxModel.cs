@@ -26,6 +26,8 @@ namespace ClothingFitPreview
         private sealed class ModelBrushBox
         {
             internal DragPaintSettings Paint;
+            internal BrushXrayStroke Stroke;
+            internal bool XRay;
             internal Rect Footprint;
             internal TextureProject Project;
             internal Renderer Renderer;
@@ -51,6 +53,7 @@ namespace ClothingFitPreview
             internal long MaskBytes, CheckedDepthBytes;
             internal string Engine = "CPU";
             internal string CpuReason;
+            internal ImageProjectionRun Projection; // By Claude (0.50.167): an image projection instead of a flat box
         }
 
         private void AddBoxTarget(ModelBrushBox b, TexturePaintSurface s, TexturePaintDocument doc, MultiPaintTarget item)
@@ -87,11 +90,11 @@ namespace ClothingFitPreview
             if (DragPaintSettingsCurrent(settings)) StartModelBrushBox(camera, box, false, false, settings);
         }
 
-        private void StartModelBrushBox(Camera camera, Rect box, bool add, bool remove, DragPaintSettings paint)
+        private void StartModelBrushBox(Camera camera, Rect box, bool add, bool remove, DragPaintSettings paint, BrushXrayStroke stroke = null)
         {
             if (!camera || !target || document == null || Busy) return;
             bool grouped = PaintAcrossCheckedMeshes;
-            if (!grouped && (TiledPaintTarget || !target.enabled || !target.gameObject.activeInHierarchy ||
+            if (!grouped && ((stroke == null && TiledPaintTarget) || !target.enabled || !target.gameObject.activeInHierarchy ||
                 (camera.cullingMask & (1 << target.gameObject.layer)) == 0 ||
                 !PaintSurfaceVisibility.DrawsPaintSurface(target.shadowCastingMode, null))) return;
             CaptureSurface();
@@ -100,7 +103,8 @@ namespace ClothingFitPreview
             Rect footprint = Rect.MinMaxRect(box.width == 0 ? box.xMin - .5f : box.xMin, box.height == 0 ? box.yMin - .5f : box.yMin,
                 box.width == 0 ? box.xMax + .5f : box.xMax, box.height == 0 ? box.yMax + .5f : box.yMax);
             var b = new ModelBrushBox { Project = activeProject, Renderer = target, Material = SourceMaterial(), Slot = slot, Viewed = document, Camera = camera,
-                Paint = paint, Footprint = footprint, View = new BrushBoxProjection(camera, footprint), Grouped = grouped, Add = add, Remove = remove, Mirror = showMirror && PaintRoot };
+                Paint = paint, Stroke = stroke, XRay = paint == null && brushSelectionXRay, Footprint = footprint,
+                View = new BrushBoxProjection(camera, footprint), Grouped = grouped, Add = add, Remove = remove, Mirror = showMirror && PaintRoot };
             if (b.Mirror)
             {
                 b.MirrorOrigin = MirrorOrigin; b.MirrorNormal = MirrorNormal;
@@ -110,24 +114,35 @@ namespace ClothingFitPreview
             {
                 CaptureMultiSurfaces();
                 if (paint != null) SyncMultiRestrictions();
-                CollectMultiBlockers(camera);
                 b.Checklist = multiTargets.ToArray();
                 b.Visible = new bool[b.Checklist.Length];
                 for (int i = 0; i < b.Checklist.Length; i++) b.Visible[i] = b.Checklist[i].Visible;
-                foreach (var item in multiViewTargets) AddBoxTarget(b, item.Surface, item.Document, item);
-                b.Blockers = new List<MultiBlocker>(multiBlockers);
+                if (b.XRay)
+                {
+                    foreach (var item in b.Checklist)
+                        if (IsMultiViewTarget(item, camera.cullingMask, false)) AddBoxTarget(b, item.Surface, item.Document, item);
+                }
+                else
+                {
+                    CollectMultiBlockers(camera);
+                    foreach (var item in multiViewTargets) AddBoxTarget(b, item.Surface, item.Document, item);
+                    b.Blockers = new List<MultiBlocker>(multiBlockers);
+                }
             }
             else
             {
-                CollectSingleBlockers(camera, true);
+                if (!b.XRay)
+                {
+                    CollectSingleBlockers(camera, true);
+                    b.Blockers = new List<MultiBlocker>(singleBlockers);
+                }
                 if (paint != null) SyncFaceRestriction();
                 AddBoxTarget(b, surface, document, null);
                 if (paint != null && paint.CompanionSurface != null)
                     AddBoxTarget(b, paint.CompanionSurface, paint.Companion, null);
-                b.Blockers = new List<MultiBlocker>(singleBlockers);
             }
             if (b.Targets.Count == 0) return;
-            if (box.width * box.width + box.height * box.height < 25)
+            if (!b.XRay && stroke == null && box.width * box.width + box.height * box.height < 25)
             {
                 TexturePaintSurface.Hit picked;
                 Vector2 gui = box.center;
@@ -162,12 +177,14 @@ namespace ClothingFitPreview
             b.Depth = new BrushBoxDepth(b.View);
             pendingModelBrushBox = b;
             jobs.Enqueue(FinishBrushBox(b).GetEnumerator());
-            Message(paint == null ? "Selecting visible texture pixels…" : "Painting the dragged area…");
+            Message(paint != null ? "Painting the dragged area…" : b.XRay ? "Selecting through the model…" : "Selecting visible texture pixels…");
         }
 
         private bool BoxScopeCurrent(ModelBrushBox b)
         {
-            if (!active || !enabled || (b.Paint == null ? !SelectingBrushBox : !DragPainting || !DragPaintSettingsCurrent(b.Paint)) || !b.Camera || b.Project != activeProject || b.Renderer != target || slot != b.Slot ||
+            bool correctTool = b.Paint != null ? DragPainting && DragPaintSettingsCurrent(b.Paint)
+                : b.Stroke != null ? UsingFreehandBrushXray : SelectingBrushBox;
+            if (!active || !enabled || !correctTool || !b.Camera || b.Project != activeProject || b.Renderer != target || slot != b.Slot ||
                 document != b.Viewed || b.Grouped != PaintAcrossCheckedMeshes || !b.Renderer) return false;
             if (b.Grouped)
             {
@@ -230,6 +247,7 @@ namespace ClothingFitPreview
 
         private static bool BoxFaceAllowed(ModelBrushBox box, BoxTarget t, int face)
         {
+            if (box.Projection != null) return box.Projection.FaceAllowed(t, face); // By Claude (0.50.167)
             var s = t.Geometry;
             return box.Paint == null || !s.Restrict || s.SelectedFaces.Contains(s.SourceFaces == null ? face : s.SourceFaces[face]);
         }
@@ -238,15 +256,12 @@ namespace ClothingFitPreview
         {
             long bytes = b.Depth.EstimatedBytes;
             if (bytes - b.CheckedDepthBytes < 1024 * 1024) return;
-            EnsureWorkspaceGrowth(b.MaskBytes + b.Ui.LongLength + bytes);
+            EnsureWorkspaceGrowth(b.MaskBytes + (b.Ui == null ? 0L : b.Ui.LongLength) + bytes); // By Claude (0.50.167): projections have no UI mask
             b.CheckedDepthBytes = bytes;
         }
 
-        private IEnumerable<int> CalculateBrushBox(ModelBrushBox b)
+        private IEnumerable<int> IndexBrushBoxDepth(ModelBrushBox b)
         {
-            // GPU projection, mirrored points and lining all use the same screen
-            // pixel centres, so resolve intervening UI once for the whole box.
-            foreach (int step in BuildBoxUiSnapshot(b)) yield return step;
             // Contact allowances for unchecked geometry still apply below. On checked
             // paint targets the front shell must hide even a sub-millimetre lining.
             float checkedContact = b.Paint == null ? BrushSurface.MeshContactDistance : 0f;
@@ -262,6 +277,16 @@ namespace ClothingFitPreview
                     blocker.Tree.UncheckedBodyContact ? BrushSurface.BodyContactDistance : BrushSurface.MeshContactDistance)) yield return step;
                 yield return 1;
             }
+        }
+
+        private IEnumerable<int> CalculateBrushBox(ModelBrushBox b)
+        {
+            foreach (int step in BuildBoxUiSnapshot(b)) yield return step;
+            if (b.Stroke != null) ConstrainBrushXrayFootprint(b);
+            // Both projection engines use this index. Empty bins let X-ray reach
+            // the back while retaining receiver cutouts and the exact screen footprint.
+            if (!b.XRay)
+                foreach (int step in IndexBrushBoxDepth(b)) yield return step;
             IntPtr device;
             string reason = "";
             if (b.Closed.Count == 0 && TryBrushBoxDevice(out device, out reason))
@@ -457,6 +482,7 @@ namespace ClothingFitPreview
 
         private static bool BoxOverUi(ModelBrushBox b, Vector2 gui)
         {
+            if (b.Ui == null) return false; // By Claude (0.50.167): the projector is not the screen
             int x = Mathf.FloorToInt(gui.x) - b.UiLeft, y = Mathf.FloorToInt(gui.y) - b.UiTop;
             if (x < 0 || y < 0 || x >= b.UiWidth || y >= b.UiHeight) return true;
             return b.Ui[y * b.UiWidth + x] == 2;
@@ -584,7 +610,9 @@ namespace ClothingFitPreview
                         Vector2 delta = new Vector2(narrow ? (x0 + x1) * .5f : col + .5f, py) - ua;
                         float v = BoxCross(delta, uc) / det, w = BoxCross(ub, delta) / det;
                         var cutout = geom.Surface.Cutout;
-                        if (cutout != null && !cutout.IsVisible(ia, ib, ic, v, w)) continue;
+                        // By Claude (0.50.169): a projection also fills the garment's own see-through texels, so the
+                        // texture blended at the edge of a cutout shows the image instead of a fringe of the old color.
+                        if (cutout != null && box.Projection == null && !cutout.IsVisible(ia, ib, ic, v, w)) continue;
                         Vector4 sp = sa + v * sab + w * sac;
                         Vector2 gui = new Vector2(sp.x / sp.w, sp.y / sp.w);
                         Vector3 point = a + v * ab + w * ac;
@@ -647,6 +675,13 @@ namespace ClothingFitPreview
                                 if (bounds.IntersectRay(ray, out entry) && entry < distance) { blocked = true; break; }
                             }
                             if (blocked) continue;
+                        }
+                        // By Claude (0.50.167): a projection samples its image at the visible point instead.
+                        if (box.Projection != null)
+                        {
+                            box.Projection.Mark(t, face, BoxTexel(col, t.Width, geom.Repeat), BoxTexel(row, t.Height, geom.Repeat),
+                                point, visibleTree, visibleFace, reflected, va, vb, vc, ua, ub, uc);
+                            continue;
                         }
                         byte weight = box.Paint == null ? (byte)255 : DragPaintWeight(box.Footprint, gui, box.Paint.Softness);
                         MarkBoxPixel(box, t, BoxTexel(col, t.Width, geom.Repeat), BoxTexel(row, t.Height, geom.Repeat), weight);

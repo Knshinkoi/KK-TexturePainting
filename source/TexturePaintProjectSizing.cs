@@ -69,7 +69,7 @@ namespace ClothingFitPreview
                         if(current.Entries[i]!=reviewed.Entries[i])throw new InvalidOperationException("An edited texture changed. Review its size again.");
                     var installs=TexturePaintDocument.PrepareStandardResizes(changed,EnsureWorkspaceGrowth,WorkspacePixelBudget-WorkspaceBytes(true));
                     multiHistory.ApplyPreparedResizes(changed,installs,HistoryDocument);
-                    RefreshResizedPreviews();
+                    RefreshResizedPreviews(changed.Contains(document));
                     Message("Standardized textures on equipped items. "+reviewed.Shrink+" reduced · "+reviewed.Grow+" enlarged. Undo restores the previous sizes and pixels.");
                 },null,null);
         }
@@ -86,19 +86,21 @@ namespace ClothingFitPreview
             RefreshExportCount();
             var plan=projectSizes;
             bool before=GUI.enabled;
+            bool mayResize=before && !BakeDecisionPending;
             bool mainLarge=Oversized(document), linkedLarge=Oversized(document.Companion);
             GUILayout.BeginHorizontal();
-            GUI.enabled=before && document.CanResize(true);
+            GUI.enabled=mayResize && document.CanResize(true);
             if(GUILayout.Button(new GUIContent("×2 resolution — "+(document.Width*2)+" × "+(document.Height*2),"Double this texture's width and height along with its layers and linked overtex1. Maximum 4096 pixels per side. Undo restores the old sizes and pixels.")))Attempt(delegate{ResizePaintingTexture(true);});
-            GUI.enabled=before && document.CanResize(false);
+            GUI.enabled=mayResize && document.CanResize(false);
             if(GUILayout.Button(new GUIContent("½ resolution — "+Math.Max(1,document.Width/2)+" × "+Math.Max(1,document.Height/2),"Halve this texture and its linked layers. This uses fewer pixels. Fine details can be lost. Undo restores the old sizes and pixels."),plan.Targets<=1 && (mainLarge||linkedLarge)?theme.PendingWrappedButton:theme.WrappedButton))
                 Attempt(delegate{ResizePaintingTexture(false);});
-            GUI.enabled=before;
+            GUI.enabled=mayResize;
             if(plan.Offer && GUILayout.Button(new GUIContent("Standardize edited textures on equipped items",
                 plan.Summary+" Aim for the pixel count of 2048 × 2048, up to 4096 on either side. Includes equipped items hidden on the character. Shared images count once. Review before applying."),
                 plan.Shrink>0?theme.PendingWrappedButton:theme.WrappedButton))
                 RunProjectCommand(RequestProjectResize);
             GUILayout.EndHorizontal();
+            GUI.enabled=before;
             if(plan.Large.Count>0)
                 GUILayout.Label(new GUIContent("Oversized texture"+(plan.Large.Count==1?"":"s")+" on equipped items: "+string.Join(", ",plan.Large.ToArray()),
                     "These textures use more pixels than a 2048 × 2048 image. Painting may take longer and use more memory."),InspectionWarning(theme));

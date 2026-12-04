@@ -147,7 +147,7 @@ namespace ClothingFitPreview
                 foreach(var record in namedTextures.Values)
                     if(!record.CleanupHidden && record.Edit.Renderer==viewedMesh && record.Edit.Slot==viewedSlot &&
                         (fallback==null || record.LastViewed>fallback.LastViewed))fallback=record;
-                int next=fallback==null?-1:Array.IndexOf(Properties,fallback.Info.Property);
+                int next=fallback==null?-1:Properties.IndexOf(fallback.Info.Property);
                 if(fallback!=null && IsOverlayProperty(fallback.Info.Property)){overlayType=OverlayTypeOf(fallback.Info.Property);next=OverlayMode;}
                 if(next<0 && fallback!=null && String.Equals(fallback.Info.Property,"_AlphaMask",StringComparison.OrdinalIgnoreCase))next=1;
                 if(next<0)ClearBrowsedWorkSlot();

@@ -20,7 +20,6 @@ namespace ClothingFitPreview
         private int pathDragIndex;
         private Vector2 pathDragStart;
         private bool pathDragMoved;
-        private readonly List<Vector3> pathWorld = new List<Vector3>();
         // By Claude (0.43.64): the path's display colors are chosen by the user (kept between sessions).
         private const string PathLineColorId = "texture-paint-path-line", PathPointColorId = "texture-paint-path-points", PathHandleColorId = "texture-paint-path-diamonds";
         private static readonly Color DefaultPathLineColor = new Color(1f, .62f, .18f, 1f), DefaultPathPointColor = Color.white, DefaultPathHandleColor = new Color(.25f, .9f, 1f, 1f);
@@ -70,27 +69,75 @@ namespace ClothingFitPreview
             return new Vector2(s.x, Screen.height - s.y);
         }
 
-        // Nearest point (kind 1) or bend handle (kind 2) within reach of the pointer.
+        private const float PathPickRadiusSquared = 10f * 10f;
+
+        private bool TryVisiblePathHandle(Camera camera, PaintPathPoint marker, out Vector2 position, Vector2? pointer = null)
+        {
+            position = Vector2.zero;
+            if (marker == null || !marker.Valid || marker.Surface.Surface == null) return false;
+            Vector3 world = marker.World;
+            Vector3 screen = camera.WorldToScreenPoint(world);
+            position = new Vector2(screen.x, Screen.height - screen.y);
+            if (screen.z < camera.nearClipPlane || screen.z > camera.farClipPlane ||
+                !camera.pixelRect.Contains(new Vector2(screen.x, screen.y)) ||
+                (pointer.HasValue && (position - pointer.Value).sqrMagnitude >= PathPickRadiusSquared)) return false;
+            var cutout = marker.Surface.Surface.Cutout;
+            if (cutout != null && !cutout.IsVisible(marker.A, marker.B, marker.C, marker.Bary.y, marker.Bary.z)) return false;
+
+            // End just before the point's own face. Starting at the near plane also
+            // gives each handle its correct ray with an orthographic camera.
+            Ray ray = camera.ScreenPointToRay(screen);
+            float distance = Vector3.Dot(world - ray.origin, ray.direction);
+            float limit = distance - Mathf.Max(.000015f, distance * .000001f);
+            BrushSurface.Hit obstruction;
+            if (PaintAcrossCheckedMeshes)
+            {
+                CollectMultiBlockers(camera);
+                bool ownerVisible = false;
+                foreach (var member in multiViewTargets)
+                {
+                    if (!member.Visible || member.Surface.Surface == null) continue;
+                    if (member.Surface == marker.Surface) ownerVisible = true;
+                    if (member.Surface.Surface.Raycast(ray, limit, out obstruction)) return false;
+                }
+                return ownerVisible && FindUnselectedBlocker(ray, limit, true) == null;
+            }
+            if (marker.Surface != surface || !target || !target.enabled ||
+                !target.gameObject.activeInHierarchy || (camera.cullingMask & (1 << target.gameObject.layer)) == 0 ||
+                !PaintSurfaceVisibility.DrawsPaintSurface(target.shadowCastingMode, null) ||
+                surface.Surface.Raycast(ray, limit, out obstruction)) return false;
+            CollectSingleBlockers(camera, true);
+            return !BehindOtherMesh(ray, limit, true);
+        }
+
+        // Nearest visible point (kind 1) or bend handle (kind 2) within reach of the pointer.
         private int PathHandleAt(Camera camera, Vector2 mouse, out int index)
         {
-            index = -1; int kind = 0; float best = 10f * 10f;
+            index = -1; int kind = 0; float best = PathPickRadiusSquared;
             for (int i = 0; i < paintPath.Points.Count; i++)
             {
-                bool front; Vector2 p = GuiPoint(camera, paintPath.Points[i].World, out front);
+                Vector2 p;
+                if (!TryVisiblePathHandle(camera, paintPath.Points[i], out p, mouse)) continue;
                 float d = (p - mouse).sqrMagnitude;
-                if (front && d < best) { best = d; index = i; kind = 1; }
+                if (d < best) { best = d; index = i; kind = 1; }
             }
             if (kind == 1) return kind;
+            PreviewSurfacePath();
             for (int i = 0; i < paintPath.SegmentCount; i++)
             {
-                bool front; Vector2 p = GuiPoint(camera, DiamondPosition(i), out front);
+                PaintPathPoint diamond; Vector2 p;
+                if (!TryPathDiamondPoint(i, out diamond) || !TryVisiblePathHandle(camera, diamond, out p, mouse)) continue;
                 float d = (p - mouse).sqrMagnitude;
-                if (front && d < best) { best = d; index = i; kind = 2; }
+                if (d < best) { best = d; index = i; kind = 2; }
             }
             return kind;
         }
 
-        private bool PathCanClose { get { return !paintPath.Closed && paintPath.Points.Count >= 3; } }
+        private bool PathCanClose
+        {
+            get { return !paintPath.Closed && paintPath.Points.Count >= 3 &&
+                CanExtendPathTo(paintPath.Points[0].Surface, AnchorDab(paintPath.Points[0]).Hit); }
+        }
 
         // From HandleInput while the Path tool is active over the model.
         private void HandlePathInput(Event e, Camera camera, int control)
@@ -110,6 +157,7 @@ namespace ClothingFitPreview
                 }
                 if (kind != 0)
                 {
+                    pathDragRecorded = false;
                     pathDragKind = kind; pathDragIndex = index; pathDragStart = e.mousePosition; pathDragMoved = false;
                     paintHotControl = control; GUIUtility.hotControl = control;
                     e.Use(); return;
@@ -118,38 +166,52 @@ namespace ClothingFitPreview
                 // The model's current pose, as when a paint stroke starts.
                 if (!PaintAcrossCheckedMeshes) { bool captured = false; Attempt(delegate { CaptureSurface(); captured = true; }); if (!captured) { e.Use(); return; } }
                 TexturePaintSurface.Hit hit;
-                if (!PaintRaycast(camera, e.mousePosition, out hit)) { e.Use(); return; }
-                var point = PaintPathPoint.FromHit(PaintAcrossCheckedMeshes ? multiHitSurface : surface, hit);
+                if (!PickVisibleSelectionPoint(camera, e.mousePosition, out hit)) { e.Use(); return; }
+                var owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
+                if (!CanExtendPathTo(owner, hit))
+                {
+                    Message("Place the next point on the same local surface. Add intermediate points to follow it around a corner.");
+                    e.Use(); return;
+                }
+                var point = PaintPathPoint.FromHit(owner, hit);
                 if (point != null) { RecordPathEdit(); paintPath.Add(point); }
                 e.Use(); return;
             }
             if (e.type == EventType.MouseDrag && e.button == 0 && pathDragKind != 0)
             {
-                if (!pathDragMoved && (e.mousePosition - pathDragStart).sqrMagnitude > 9f) { pathDragMoved = true; RecordPathEdit(); } // one Undo step per drag
+                if (!pathDragMoved && (e.mousePosition - pathDragStart).sqrMagnitude > 9f) pathDragMoved = true;
                 if (pathDragMoved) DragPath(camera, e.mousePosition);
                 e.Use();
             }
         }
 
+        private bool pathDragRecorded;
+
         private void DragPath(Camera camera, Vector2 mouse)
         {
-            if (pathDragKind == 1 && pathDragIndex < paintPath.Points.Count)
+            bool anchor = pathDragKind == 1;
+            PaintPathPoint old;
+            if (anchor) old = paintPath.Points[pathDragIndex];
+            else
             {
-                // A point moves along the model; off the model it stays where it was.
-                TexturePaintSurface.Hit hit;
-                if (!PaintRaycast(camera, mouse, out hit)) return;
-                TexturePaintSurface owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
-                var moved = PaintPathPoint.FromHit(owner, hit);
-                if (moved != null) paintPath.Points[pathDragIndex] = moved;
+                PreviewSurfacePath();
+                if (!TryPathDiamondPoint(pathDragIndex, out old)) return;
             }
-            else if (pathDragKind == 2 && pathDragIndex < paintPath.SegmentCount)
+            TexturePaintSurface.Hit hit;
+            if (!PickVisibleSelectionPoint(camera, mouse, out hit)) return;
+            var owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
+            if (owner == old.Surface)
             {
-                // By Claude (0.43.65): a diamond moves along the model like a point; off the
-                // model it stays where it was.
-                TexturePaintSurface.Hit hit;
-                if (!PaintRaycast(camera, mouse, out hit)) return;
-                var moved = PaintPathPoint.FromHit(PaintAcrossCheckedMeshes ? multiHitSurface : surface, hit);
-                if (moved == null) return;
+                if (!PathFaceReachable(old, hit)) return;
+            }
+            else if (!PaintAcrossCheckedMeshes || !PrepareMultiWrapGeometry().PathFacesMeet(
+                old.Surface, AnchorDab(old).Hit, owner, hit, pathInputPatch)) return;
+            var moved = PaintPathPoint.FromHit(owner, hit);
+            if (moved == null || (moved.World - old.World).sqrMagnitude < 1e-14f) return;
+            if (!pathDragRecorded) { RecordPathEdit(); pathDragRecorded = true; }
+            if (anchor) paintPath.Points[pathDragIndex] = moved;
+            else
+            {
                 var bends = paintPath.Segments[pathDragIndex].Bends;
                 if (bends.Count == 0) bends.Add(moved); else bends[0] = moved;
             }
@@ -230,22 +292,24 @@ namespace ClothingFitPreview
             int hoverIndex = pathDragIndex, hoverKind = pathDragKind;
             if (hoverKind == 0) hoverKind = overModel ? PathHandleAt(camera, mouse, out hoverIndex) : 0;
             // Where the next click would add a point.
-            if (!paintPath.Closed && pathDragKind == 0 && hoverKind == 0 && hasHover && paintPath.Points.Count > 0)
+            if (!paintPath.Closed && pathDragKind == 0 && hoverKind == 0 && overModel && hasHover &&
+                CanExtendPathTo(PaintAcrossCheckedMeshes ? multiHitSurface : surface, hover))
             {
-                bool front; Vector2 last = GuiPoint(camera, paintPath.Points[paintPath.Points.Count - 1].World, out front);
-                if (front) Line(last, mouse, pathLineColor, 1);
+                Vector2 last;
+                if (TryVisiblePathHandle(camera, paintPath.Points[paintPath.Points.Count - 1], out last))
+                    Line(last, mouse, pathLineColor, 1);
             }
             for (int i = 0; i < paintPath.SegmentCount; i++)
             {
-                bool front; Vector2 p = GuiPoint(camera, DiamondPosition(i), out front);
-                if (!front) continue;
+                PaintPathPoint diamond; Vector2 p;
+                if (!TryPathDiamondPoint(i, out diamond) || !TryVisiblePathHandle(camera, diamond, out p)) continue;
                 bool hot = hoverKind == 2 && hoverIndex == i;
                 DrawPathDot(p, hot ? 11f : 8f, pathHandleColor, true);
             }
             for (int i = 0; i < paintPath.Points.Count; i++)
             {
-                bool front; Vector2 p = GuiPoint(camera, paintPath.Points[i].World, out front);
-                if (!front) continue;
+                Vector2 p;
+                if (!TryVisiblePathHandle(camera, paintPath.Points[i], out p)) continue;
                 bool hot = hoverKind == 1 && hoverIndex == i;
                 Color color = i == 0 && PathCanClose && hot ? PathCloseColor : pathPointColor;
                 DrawPathDot(p, hot ? 12f : i == 0 ? 11f : 9f, color, false); // the first point is drawn a little larger

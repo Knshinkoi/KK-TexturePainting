@@ -139,7 +139,7 @@ namespace ClothingFitPreview
             int result=StringComparer.OrdinalIgnoreCase.Compare(a.Garment,b.Garment);
             if(result==0)result=StringComparer.OrdinalIgnoreCase.Compare(a.Mesh,b.Mesh);
             if(result==0)result=a.Slot.CompareTo(b.Slot);
-            if(result==0)result=Array.IndexOf(Properties,a.Property).CompareTo(Array.IndexOf(Properties,b.Property));
+            if(result==0)result=Properties.IndexOf(a.Property).CompareTo(Properties.IndexOf(b.Property));
             return result!=0?result:StringComparer.Ordinal.Compare(a.Key,b.Key);
         }
 

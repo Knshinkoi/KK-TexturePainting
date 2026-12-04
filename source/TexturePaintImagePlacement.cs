@@ -31,6 +31,7 @@ namespace ClothingFitPreview
         internal int SourceX, SourceY;
         internal int Width, Height;
         internal bool NormalImage;
+        internal ImageProjector Projector; // By Claude (0.50.167): set when the image is projected onto the model
         internal Vector2 HalfSize { get { return new Vector2(Width * ScaleX * .5f, Height * ScaleY * .5f); } }
         internal Vector2 ToTexture(Vector2 local)
         {
@@ -97,6 +98,7 @@ namespace ClothingFitPreview
             if (Image) UnityEngine.Object.Destroy(Image);
             if (Gray) UnityEngine.Object.Destroy(Gray);
             Image = Gray = null; Pixels = null;
+            if (Projector != null) { Projector.Dispose(); Projector = null; } // By Claude (0.50.167)
         }
     }
 
@@ -150,7 +152,8 @@ namespace ClothingFitPreview
                 if (UvEditing) return "Finish UV editing to import an image.";
                 if (document != null && document.Layers.Count >= TexturePaintDocument.MaxLayers) return "This texture already has 16 layers. Delete or combine layers to import an image.";
                 if (IsNormalTarget) return "Choose a normal-map or grayscale height PNG, check its detected format and green direction, then place it on a new layer." + PlacementScopeNote(false);
-                return "Choose a PNG or JPG up to 8192 × 8192 pixels. Large images need enough free painting memory to open. Move, scale, rotate or tile the preview, then press Place to add it as a layer." + PlacementScopeNote(false);
+                return (CanProjectImage ? "Choose Flat on the shown texture, or Project to put the image on the model so each checked garment takes its part inside its own UVs. " : "") + // By Claude (0.50.167)
+                    "Choose a PNG or JPG up to 8192 × 8192 pixels. Large images need enough free painting memory to open. Move, scale, rotate or tile the preview, then press Place to add it as a layer." + PlacementScopeNote(false);
             }
         }
 
@@ -167,10 +170,11 @@ namespace ClothingFitPreview
                 normalImportSlot = slot;
                 string normalPath = TexturePaintFileDialog.Choose(false, folder, "", "PNG images\0*.png\0\0", "png");
                 if (!string.IsNullOrEmpty(normalPath)) { lastImageFolder = Path.GetDirectoryName(normalPath); BeginNormalImageImport(normalPath, document); }
+                else projectionRequested = false; // By Claude (0.50.167)
                 return;
             }
             string path = TexturePaintFileDialog.Choose(false, folder, "", "Images (PNG, JPG)\0*.png;*.jpg;*.jpeg\0\0", "png");
-            if (string.IsNullOrEmpty(path)) return;
+            if (string.IsNullOrEmpty(path)) { projectionRequested = false; return; } // By Claude (0.50.167)
             lastImageFolder = Path.GetDirectoryName(path);
             bool singleChannel = SingleChannelBits(ChannelBits);
             int width, height;
@@ -199,9 +203,12 @@ namespace ClothingFitPreview
             placement = next; placementPreview = true; placementStatus = ""; placementDrag = 0; scrollToPlacement = true;
             placementKey = ""; placementOverlayDirty = true; showInspect = true;
             placementInSelection = false; placementMask = null; placementMaskKey = null; nextReferenceRefresh = 0;
+            AttachRequestedProjector(next); // By Claude (0.50.167)
             RenderPlacement();
             if (previewEnabled) ApplyPreview();
-            Message("Placing " + next.Name + " (" + next.Width + " × " + next.Height + "). Adjust it in 2D view, then press Place or Cancel.");
+            Message(next.Projector != null
+                ? "Projecting " + next.Name + " (" + next.Width + " × " + next.Height + ") onto the model. Drag it on the model to move it, then press Place or Cancel."
+                : "Placing " + next.Name + " (" + next.Width + " × " + next.Height + "). Adjust it in 2D view, then press Place or Cancel.");
         }
 
         private byte[] ReadPlacementImage(string path, bool singleChannel, out int width, out int height)
@@ -229,6 +236,7 @@ namespace ClothingFitPreview
         private void EndImagePlacement()
         {
             if (placement == null) return;
+            EndImageProjection(); // By Claude (0.50.167)
             var ended = placement; placement = null; placementDrag = 0;
             if (ended.TransformLayer != null && ended.Document != null) ended.Document.ShowAfterTransform(); // By Claude (0.43.15)
             if (placementControl != 0 && GUIUtility.hotControl == placementControl) GUIUtility.hotControl = 0;
@@ -266,6 +274,7 @@ namespace ClothingFitPreview
         {
             CancelNormalBrushImport();
             ResetNormalPlacement();
+            DisposeProjectionOverlay(); // By Claude (0.50.167)
             if (placement != null) { placement.Dispose(); placement = null; }
             ReleasePlacementTextures();
             if (placementBlend) UnityEngine.Object.Destroy(placementBlend);
@@ -298,6 +307,7 @@ namespace ClothingFitPreview
             if (!TransformStillValid())
             { CancelImagePlacement("The transform was cancelled because the layers changed. The layer was not changed."); return; }
             if (request == RequestPlace) { Attempt(PlaceImage); return; }
+            if (TickProjectionCommit()) return; // By Claude (0.50.168)
             if (placement.Tile && TooManyTiles(placement, document.Width, document.Height))
             { placement.Tile = false; placementStatus = "Tiling was turned off because the image became too small to tile."; }
             RenderPlacement();
@@ -315,6 +325,7 @@ namespace ClothingFitPreview
         private void RenderPlacement()
         {
             if (!Placing) return;
+            if (placement.Projector != null) { RenderProjectionPlacement(); return; } // By Claude (0.50.167)
             if (placement.NormalImage) { RenderNormalPlacement(); return; }
             Texture source = PlacementBase();
             if (!source) return;
@@ -487,6 +498,7 @@ namespace ClothingFitPreview
         private void PlaceImage()
         {
             if (!Placing) return;
+            if (placement.Projector != null) { StartProjectionApply(); return; } // By Claude (0.50.167)
             if (TransformingLayer) { ApplyLayerTransform(); return; } // By Claude (0.43.15)
             if (Busy || gesture || finishStroke || document.InStroke) throw new InvalidOperationException("Let the current paint operation finish before placing the image.");
             var p = placement;
@@ -625,7 +637,7 @@ namespace ClothingFitPreview
 
         private void HandlePlacementInput(Rect viewport, Rect image, Event e, int control)
         {
-            if (!Placing) return;
+            if (!Placing || placement.Projector != null) return; // By Claude (0.50.167): a projection moves on the model
             if (placementDrag != 0 && GUIUtility.hotControl == placementControl)
             {
                 if (e.rawType == EventType.MouseUp && e.button == 0) { placementDrag = 0; GUIUtility.hotControl = 0; placementControl = 0; e.Use(); return; }
@@ -681,7 +693,7 @@ namespace ClothingFitPreview
 
         private void DrawPlacementOverlay(Rect viewport, Rect image, Event e)
         {
-            if (!Placing || e.type != EventType.Repaint) return;
+            if (!Placing || placement.Projector != null || e.type != EventType.Repaint) return; // By Claude (0.50.167)
             Vector2 pointer = e.mousePosition;
             GUI.BeginGroup(viewport);
             try
@@ -762,6 +774,7 @@ namespace ClothingFitPreview
             if (!Placing) return;
             HandlePlacementKeys(Event.current);
             var p = placement;
+            if (p.Projector != null) { DrawProjectionPlacement(theme, p); return; } // By Claude (0.50.167)
             theme.PrepareCardStyles();
             theme.PrepareBakeStyles();
             GUILayout.BeginVertical(theme.MeshPanel);
@@ -1190,6 +1203,7 @@ namespace ClothingFitPreview
         // the placement preview too; this puts their own image back.
         private Texture PlacementReferenceSource(TexturePaintDocument doc, Texture image)
         {
+            if (Projecting && placement.Document != doc) return ProjectionReferenceSource(doc, image); // By Claude (0.50.169)
             return PlacementOnModel && placement.Document == doc ? placementRt : image;
         }
 

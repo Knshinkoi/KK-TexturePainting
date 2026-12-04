@@ -81,7 +81,7 @@ namespace ClothingFitPreview
         private void DrawBakeColorOptions(UiTheme theme, int effect)
         {
             bool gradient = effect == BakeOmbre && ombreTwoPoints;
-            if (gradient || !bakeAsSelection)
+            if (bakePreview != null || gradient || !bakeAsSelection)
             {
                 bakeBlend[effect] = GUILayout.Toolbar(Mathf.Clamp(bakeBlend[effect], 0, 4), BakeBlendContent, theme.BakeSetting);
                 if (!gradient && bakeBlend[effect] != 0 && bakeFromTexture[effect])

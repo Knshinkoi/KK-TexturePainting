@@ -281,6 +281,16 @@ namespace ClothingFitPreview
             return new PreparedPatch(this, patch, components[combinedHit.Face], combinedHit.Point);
         }
 
+        internal bool PathFacesMeet(TexturePaintSurface first, TexturePaintSurface.Hit start, TexturePaintSurface last,
+            TexturePaintSurface.Hit end, TexturePaintPathPatch patch)
+        {
+            TexturePaintSurface.Hit a, b;
+            if (!TryGetCombinedHit(first, start, out a) || !TryGetCombinedHit(last, end, out b) || components[a.Face] != components[b.Face])
+                return false;
+            patch.Collect(Geometry, a.Face, a.Point, b.Point, b.Face, topology);
+            return patch.Contains(b.Face);
+        }
+
         internal bool TryGetCombinedHit(TexturePaintSurface source, TexturePaintSurface.Hit hit,
             out TexturePaintSurface.Hit combinedHit)
         {

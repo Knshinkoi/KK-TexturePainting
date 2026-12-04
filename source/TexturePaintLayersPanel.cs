@@ -42,6 +42,10 @@ namespace ClothingFitPreview
                 GUI.enabled = enabledBefore;
             }
             DrawLayerStackHeader(theme); // By Claude (0.50.114): arrows step through the checked meshes' layer stacks
+            bool panelEnabled = GUI.enabled;
+            bool decisionPending = BakeDecisionPending;
+            if (decisionPending) GUILayout.Label("Bake preview · " + FinishBakeFirst, theme.MeshDetail);
+            GUI.enabled = panelEnabled && !decisionPending;
             bool scroll = document.Layers.Count > 6;
             if (scroll) layerScroll = GUILayout.BeginScrollView(layerScroll, GUILayout.Height(236));
             for (int i = document.Layers.Count - 1; i >= 0; i--) if (!document.Layers[i].IsMask) DrawLayerRow(i, theme); // By Claude (0.50.109): masks show in their layer's row
@@ -53,17 +57,17 @@ namespace ClothingFitPreview
             // sliders and the 2D view above are on screen together.
             DrawActiveLayerCard(theme, canCombine);
             GUI.enabled = canCombine;
-            DrawLayerGroups(theme, canCombine);
+            DrawLayerGroups(theme, panelEnabled);
             GUI.enabled = canCombine;
             DrawNormalBrushImport(theme, true);
             GUI.enabled = canCombine;
             DrawLayerTint(theme, true);
-            GUI.enabled = canCombine;
+            GUI.enabled = panelEnabled;
             DrawLayerBakeEffects(theme, true);
             GUI.enabled = canCombine;
             DrawLayerTransfer(theme, true);
-            GUI.enabled = canCombine;
-            if (Event.current.rawType == EventType.MouseUp) document.CommitOpacity();
+            GUI.enabled = panelEnabled;
+            if (!decisionPending && Event.current.rawType == EventType.MouseUp) document.CommitOpacity();
         }
 
         private static readonly GUIContent ImportedLayerBadge = new GUIContent("imported", "Artwork from an imported image or saved layer file.");
@@ -311,7 +315,7 @@ namespace ClothingFitPreview
             bool transfer = which == 3;
             if (transfer != layerTransferOpen)
             {
-                layerTransferOpen = transfer; layerTransferPicked.Clear(); layerTransferChoice = -1;
+                layerTransferOpen = transfer; layerTransferPicked.Clear(); layerTransferChoice = -1; customTransferMode = -1;
                 if (transfer && document != null && !document.Active.IsOriginal) layerTransferPicked.Add(document.Active);
             }
         }
@@ -327,8 +331,8 @@ namespace ClothingFitPreview
                     int g = row * 2 + c;
                     if (layersTwoColumns) GUILayout.BeginVertical(theme.LayerGroupCards[g], GUILayout.MinWidth(column), GUILayout.ExpandWidth(true));
                     else GUILayout.BeginVertical(theme.LayerGroupCards[g]);
-                    GUI.enabled = canCombine;
-                    DrawLayerGroup(g, theme, canCombine);
+                    GUI.enabled = canCombine && (g == 2 || !BakeDecisionPending);
+                    DrawLayerGroup(g, theme, GUI.enabled);
                     GUI.enabled = canCombine;
                     GUILayout.EndVertical();
                     if (layersTwoColumns && c == 0) GUILayout.Space(8);
@@ -358,7 +362,8 @@ namespace ClothingFitPreview
                 GUI.enabled = canCombine && CanImportImage && document.Layers.Count < TexturePaintDocument.MaxLayers;
                 if (GUILayout.Button(new GUIContent(placement != null ? " Placing an image…" : " Image file…", theme.IconImport,
                         placement != null ? "Finish placing the current image first: Place or Cancel above the 2D view." : ImportImageHint), theme.LayerGroupButton))
-                    placementRequest = RequestImport;
+                    RequestImageFile(); // By Claude (0.50.167): asks flat or projected when the model can take it
+                DrawImageFileChoice(theme);
                 bool selectedArea=HasViewedEffectSelection();
                 GUI.enabled = canCombine && selectedArea && !document.InStroke && placement == null && document.Layers.Count < TexturePaintDocument.MaxLayers;
                 if (GUILayout.Button(new GUIContent(" Selection on layer", theme.IconCopy,

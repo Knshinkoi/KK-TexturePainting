@@ -18,6 +18,8 @@ namespace ClothingFitPreview
             internal static readonly Type Kind=Controller==null?null:Controller.GetNestedType("ObjectType");
             internal static readonly MethodInfo Set=Kind==null?null:Controller.GetMethod("SetMaterialTexture",new[]{typeof(int),Kind,typeof(Material),typeof(string),typeof(byte[]),typeof(GameObject)});
             internal static readonly MethodInfo Get=Kind==null?null:Controller.GetMethod("GetMaterialTexture",new[]{typeof(int),Kind,typeof(Material),typeof(string),typeof(GameObject)});
+            internal static readonly MethodInfo Rename=Kind==null?null:Controller.GetMethod("SetMaterialNameProperty",
+                new[]{typeof(int),Kind,typeof(Renderer),typeof(Material),typeof(string),typeof(GameObject),typeof(bool)});
         }
 
         private sealed class SendMember
@@ -34,6 +36,9 @@ namespace ClothingFitPreview
         {
             internal readonly List<SendMember> Members=new List<SendMember>();
             internal string Key,Property,Name;
+            internal string OriginalName;
+            internal Renderer RenameRenderer;
+            internal int RenameSlot;
             internal int Slot;
             internal object Kind;
             internal GameObject Root;
@@ -91,9 +96,12 @@ namespace ClothingFitPreview
             if(plan.Slots.Count==0)throw new InvalidOperationException(scope==1?"No texture changed since it was last sent.":
                 scope==3?"This garment has no painted textures to send.":
                 scope==0?"The selected meshes have no painted textures to send.":"No painted textures on equipped items can be sent."+skipped);
+            bool separateNames=false;
+            foreach(var group in plan.Slots.Values)if(group.RenameRenderer){separateNames=true;break;}
             AskProject("Send textures to Material Editor?",
                 "Send "+plan.Slots.Count+" material properties on equipped items. "+plan.Replaced+" already have a texture."+skipped+
-                "\nEditing will turn off. Materials with the same name on the same item share the result. Save your card, outfit or Studio scene to keep it.",
+                (separateNames?"\nMaterial Editor will save distinct names for the affected character meshes so their textures can be sent separately.":"")+
+                "\nEditing will turn off. Save your card, outfit or Studio scene to keep the result.",
                 "Send textures",delegate{pendingMaterialEditorSend=plan;},null,null);
         }
 
@@ -121,6 +129,7 @@ namespace ClothingFitPreview
             if(!ProjectOpen || !PaintRoot || (character && projectUniform!=character.fileStatus.coordinateType) || !SendController())
                 throw new InvalidOperationException("Material Editor or the painting target is unavailable.");
             var plan=new SendPlan{Project=activeProject,Coordinate=projectUniform};
+            Dictionary<string,List<CharacterSendMaterial>> characterMaterials=null;
             foreach(var image in ProjectExportRows())
             foreach(var source in image.Sources)
             {
@@ -159,12 +168,23 @@ namespace ClothingFitPreview
                 if(!root || !piece.transform.IsChildOf(root.transform)){plan.Missing++;continue;}
                 // Material Editor uses its formatted name (not a renderer or a submesh index).
                 string name=FormattedSendMaterial(material.name);
+                string originalName=null;
+                if(kind=="Character")
+                {
+                    if(characterMaterials==null)characterMaterials=CharacterSendMaterials(root);
+                    if(NeedsCharacterSendName(characterMaterials,name,material))
+                    {
+                        originalName=name;
+                        name=CharacterSendName(root,piece,record.Edit.Slot,name);
+                    }
+                }
                 string key=SendSlotKey(kind,itemSlot,property,name);
                 SendSlot destination;
                 if(!plan.Slots.TryGetValue(key,out destination))
                 {
                     destination=new SendSlot{Key=key,Property=property,Name=name,Slot=itemSlot,Kind=studioItem != null ? null : Enum.Parse(MaterialEditorApi.Kind,kind),
-                        Root=root,Material=material,Existing=existing};
+                        Root=root,Material=material,Existing=existing,OriginalName=originalName,
+                        RenameRenderer=originalName==null?null:piece,RenameSlot=record.Edit.Slot};
                     plan.Slots.Add(key,destination);
                     if(existing)plan.Replaced++;
                 }
@@ -181,6 +201,7 @@ namespace ClothingFitPreview
 
         private void CheckSendScopes(SendPlan plan)
         {
+            Dictionary<string,List<CharacterSendMaterial>> characterMaterials=null;
             foreach(var group in plan.Slots.Values)
             {
                 // A Character record is applied to the whole character hierarchy, including
@@ -195,6 +216,12 @@ namespace ClothingFitPreview
                     continue;
                 }
                 if(group.Root!=character.gameObject)continue;
+                if(group.RenameRenderer)
+                {
+                    if(characterMaterials==null)characterMaterials=CharacterSendMaterials(group.Root);
+                    CheckCharacterSendName(group,characterMaterials);
+                    continue;
+                }
                 foreach(var renderer in group.Root.GetComponentsInChildren<Renderer>(true))
                 {
                     foreach(var material in renderer.sharedMaterials)
@@ -332,6 +359,7 @@ namespace ClothingFitPreview
                     var material=MultiOriginalMaterial(edit.Renderer,edit.Slot);
                     if(!material || !material.HasProperty(group.Property) || material.name.Contains("[CF temporary paint preview]"))
                         throw new IOException("The destination material is no longer available.");
+                    material=ApplyCharacterSendName(controller,group,material);
                     var arguments=new object[]{group.Slot,group.Kind,material,prop,group.Root};
                     byte[] readback=MaterialEditorImageTransfer.AssignAndVerify(scratch,delegate {
                         if (studioItem != null)

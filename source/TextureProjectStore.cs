@@ -57,6 +57,8 @@ namespace ClothingFitPreview
         internal Guid Revision, SelectionPayload;
         internal int LastLinkGroupNumber;
         internal bool SkipLinkedDeleteConfirmation, SavedSkipLinkedDeleteConfirmation;
+        internal bool AutosaveEnabled;
+        internal int AutosaveMinutes = 5;
         internal int NextLinkGroupNumber()
         {
             if (LastLinkGroupNumber == int.MaxValue) throw new InvalidOperationException("This project has used all linked layer numbers.");
@@ -396,6 +398,7 @@ namespace ClothingFitPreview
                 TryDeleteFile(Path.Combine(folder,TextureProjectLibrary.IdentityFile));
                 TryDeleteFile(Path.Combine(folder,UntouchedFile));
                 TryDeleteFile(Path.Combine(folder, LinkedDeletePreferenceFile));
+                TryDeleteFile(Path.Combine(folder, AutosavePreferenceFile));
                 if (Current.SelectionPayload != Guid.Empty) TryDeleteFile(SelectionPath(folder, Current.SelectionPayload));
                 TextureProjectUvStore.Delete(folder);
             }
@@ -480,6 +483,66 @@ namespace ClothingFitPreview
         }
 
         private const string LinkedDeletePreferenceFile = "skip-linked-layer-delete.cfpref";
+        private const string AutosavePreferenceFile = "autosave.cfpref";
+
+        private static bool IsAutosaveInterval(int minutes)
+        {
+            return minutes == 2 || minutes == 5 || minutes == 10;
+        }
+
+        private static void ReadAutosavePreferences(TextureProject project)
+        {
+            string path = Path.Combine(project.Folder, AutosavePreferenceFile);
+            if (!File.Exists(path)) return;
+            try
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                {
+                    if (stream.Length != 2) return;
+                    int enabled = stream.ReadByte(), minutes = stream.ReadByte();
+                    if ((enabled != 0 && enabled != 1) || !IsAutosaveInterval(minutes)) return;
+                    project.AutosaveEnabled = enabled == 1;
+                    project.AutosaveMinutes = minutes;
+                }
+            }
+            // An unreadable preference should never prevent access to the artwork.
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static void WriteAutosavePreferences(string folder, bool enabled, int minutes)
+        {
+            string path = Path.Combine(folder, AutosavePreferenceFile);
+            string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(staging, new byte[] { (byte)(enabled ? 1 : 0), (byte)minutes });
+                if (File.Exists(path)) File.Replace(staging, path, null);
+                else File.Move(staging, path);
+            }
+            finally { TryDeleteFile(staging); }
+        }
+
+        internal static void SetAutosavePreferences(TextureProject project, bool enabled, int minutes)
+        {
+            if (!IsAutosaveInterval(minutes)) throw new ArgumentOutOfRangeException("minutes");
+            if (project.AutosaveEnabled == enabled && project.AutosaveMinutes == minutes) return;
+            if (project.IsSaved)
+            {
+                string lockFile = Path.Combine(project.Folder, ".saving");
+                using (new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var disk = ReadIndex(project.Folder);
+                    if (disk.Revision != project.Revision || disk.AutosaveEnabled != project.AutosaveEnabled ||
+                        disk.AutosaveMinutes != project.AutosaveMinutes)
+                        throw new IOException("This project changed on disk. Reopen it before changing autosave.");
+                    WriteAutosavePreferences(project.Folder, enabled, minutes);
+                }
+                TryDeleteFile(lockFile);
+            }
+            project.AutosaveEnabled = enabled;
+            project.AutosaveMinutes = minutes;
+        }
 
         // This is a project UI preference. Remember it even if the user later discards
         // the painting session. A new project first needs a successfully saved identity.
@@ -557,7 +620,7 @@ namespace ClothingFitPreview
             string swap = Path.Combine(project.Folder, ".index-" + revision.ToString("N") + ".tmp");
             Guid oldSelections = project.SelectionPayload;
             Guid selections = replaceSelections ? Guid.Empty : oldSelections;
-            bool committed = false;
+            bool committed = false, wroteInitialAutosavePreferences = false;
             try
             {
                 if (changes.Count > 0) Directory.CreateDirectory(Path.Combine(project.Folder, PayloadDirectory));
@@ -598,6 +661,12 @@ namespace ClothingFitPreview
                         writeSelections(stream);
                 }
                 WriteIndex(swap, revision, merged, checklist, selections, project.LastLinkGroupNumber);
+                // A new project has no stable folder until the first save reserves one.
+                if (!project.IsSaved && (project.AutosaveEnabled || project.AutosaveMinutes != 5))
+                {
+                    WriteAutosavePreferences(project.Folder, project.AutosaveEnabled, project.AutosaveMinutes);
+                    wroteInitialAutosavePreferences = true;
+                }
                 if (project.IsSaved) File.Replace(swap, index, null); else File.Move(swap, index);
                 committed = true;
                 project.Entries = merged;
@@ -608,6 +677,8 @@ namespace ClothingFitPreview
             finally
             {
                 TryDeleteFile(swap);
+                if (!committed && wroteInitialAutosavePreferences)
+                    TryDeleteFile(Path.Combine(project.Folder, AutosavePreferenceFile));
                 if (!committed && selections != oldSelections && selections != Guid.Empty)
                     TryDeleteFile(SelectionPath(project.Folder, selections));
                 if (!committed)
@@ -844,6 +915,7 @@ namespace ClothingFitPreview
                 if (version >= 6) ValidateLayerLinks(result.Entries, result.LastLinkGroupNumber);
                 if (r.BaseStream.Position != r.BaseStream.Length) throw new IOException("Unexpected data after project inventory.");
                 result.SkipLinkedDeleteConfirmation = result.SavedSkipLinkedDeleteConfirmation = File.Exists(Path.Combine(folder, LinkedDeletePreferenceFile));
+                ReadAutosavePreferences(result);
                 return result;
             }
         }

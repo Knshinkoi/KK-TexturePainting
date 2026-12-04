@@ -72,6 +72,8 @@ namespace ClothingFitPreview
             LoadOtherUvColors();
             uvOverlayDirty = true; GUIUtility.keyboardControl = 0;
             StartUvCopyTracking(); // By Claude (0.43.21)
+            Camera.onPreRender += PrepareUvCheckerCamera;
+            Camera.onPostRender += RenderUvModelIslands;
         }
 
         private void FinishUvDrag()
@@ -83,6 +85,8 @@ namespace ClothingFitPreview
 
         internal void EndUvEditing()
         {
+            ClearUvOverlapCheck();
+            ClearUvModelPick();
             uvRoomReview = null; uvRoomReviewRequested = uvRoomApplyRequested = false; uvRoomNotice = null;
             if (uvCopyReopen)
             {
@@ -102,6 +106,7 @@ namespace ClothingFitPreview
             uvSelected.Clear(); uvOverlaps.Clear(); uvStacked.Clear(); activeStackedVertex=-1; uvUndo.Clear(); uvRedo.Clear();
             ClearUvCopyTracking(); // By Claude (0.43.21)
             ReleaseUvEditorOverlay();
+            CloseUvModelHighlight();
         }
 
         private bool UvTargetCurrent()
@@ -111,6 +116,7 @@ namespace ClothingFitPreview
         }
 
         private Renderer uvCheckTarget; private float uvCheckDue; private CharacterUvPart uvCheckPart; private bool uvCheckAvailable; private string uvCheckReason;
+        private bool uvCheckAccessory; // By Claude (0.50.162)
         private void DrawUvEditorButton(UiTheme theme)
         {
             if (uvEditActive && (MultiMeshPainting || !UvTargetCurrent() || !CanEditTarget)) EndUvEditing();
@@ -122,18 +128,23 @@ namespace ClothingFitPreview
             {
                 uvCheckTarget = target; uvCheckDue = now + .5f;
                 uvCheckPart = ClothingUvController.PartOf(character,target);
+                uvCheckAccessory = uvCheckPart == CharacterUvPart.None && ClothingUvController.IsAccessoryPiece(character,target);
                 uvCheckAvailable = ClothingUvController.CanEdit(character,target,out uvCheckReason);
             }
             var uvPart = uvCheckPart;
             bool bodyTarget = uvPart != CharacterUvPart.None;
             string hint = uvPart == CharacterUvPart.Face
                 ? "Move face UVs in this 2D view to reposition textures, makeup and overlays."
+                : uvPart == CharacterUvPart.Hair
+                ? "Move hair UVs in this 2D view to reposition textures on the hair. Hair UV edits belong to the character, like the body and face."
                 : bodyTarget
                 ? "Move body UVs in this 2D view to reposition textures and skin overlays."
+                : uvCheckAccessory
+                ? "Move accessory UVs in this 2D view to reposition textures on the accessory. Accessory UV edits belong to the outfit, like clothing."
                 : "Move clothing UVs in this 2D view to reposition textures on the garment.";
             // By Claude (0.50.121): also in multi-mesh painting, which pauses while the editor is open.
             bool available = CanEditTarget && !Busy && !gesture && !makerFraming;
-            if (!CanEditTarget) hint = "Choose a visible clothing, body or face mesh to edit its UV layout.";
+            if (!CanEditTarget) hint = "Choose a visible clothing, accessory, hair, body or face mesh to edit its UV layout.";
             else if (available && !uvEditActive)
             {
                 available = uvCheckAvailable;
@@ -141,7 +152,8 @@ namespace ClothingFitPreview
             }
             if (available && MultiMeshPainting) hint += " Paint across multiple meshes pauses while you edit this mesh's UVs and turns back on when you close the editor.";
             bool previous = GUI.enabled;
-            GUI.enabled = previous && (available || uvEditActive);
+            if (BakeDecisionPending) hint = FinishBakeFirst;
+            GUI.enabled = previous && ((available && !BakeDecisionPending) || uvEditActive);
             bool clicked = GUILayout.Button(new GUIContent(uvEditActive ? "Close UV editor" : "Open UV editor",
                 uvEditActive ? "Return to painting with this UV layout. Save the project to reopen it later, or send the UV changes to keep them on the character." : hint),
                 theme.UvEditorButton, GUILayout.Height(30));
@@ -170,10 +182,11 @@ namespace ClothingFitPreview
                 "Choose how clicks pick UVs: single vertices or whole islands.");
             int pick = GUILayout.Toolbar(uvPickIsland ? 1 : 0,new[] {
                 new GUIContent("Vertices",theme.CardVertexIcon,"Click a vertex or drag a box from empty space to select points. Ctrl-drag adds and Shift-drag removes points. Backspace cancels a box. Drag a selected point to move it. Switch from Islands to pick only within that island."),
-                new GUIContent("Islands",theme.CardIslandIcon,"Click a vertex to select its whole connected island. Other islands stay visible. Use Next overlapping island for islands at exactly the same spot.")},theme.CardToggle); // By Claude (0.50.142): pink when chosen
+                new GUIContent("Islands",theme.CardIslandIcon,"Hover over the model to see the island in both views. Click the model or a vertex in the texture to select it. Use Next overlapping island to cycle through islands sharing that vertex.")},theme.CardToggle); // By Claude (0.50.142): pink when chosen
             if ((pick == 1) != uvPickIsland)
             {
                 CancelUvSpread(); FinishUvDrag(); uvSelected.Clear(); uvPickIsland=pick==1;
+                uvModelHoverIsland = -1;
                 uvFocus=!uvPickIsland && uvIsland>=0;
                 if (uvPickIsland && uvIsland>=0) SelectUvIsland(uvIsland);
                 uvOverlayDirty=true;
@@ -188,7 +201,8 @@ namespace ClothingFitPreview
             GUIContent next = uvPickIsland ? NextOverlappingIsland : NextStackedVertex;
             if (GUILayout.Button(new GUIContent(next.text, theme.CardStackIcon, next.tooltip), theme.CardButton)) CycleUvPick();
             GUI.enabled=previous;
-            GUILayout.Label(uvFocus ? "Click or drag a selection box within the chosen island." : uvPickIsland ? "Click a vertex to select its island." : "Click a vertex or drag a box from empty space. Ctrl adds; Shift removes.",theme.CardNote);
+            GUILayout.Label(uvFocus ? "Click or drag a selection box within the chosen island." : uvPickIsland ? "Click the model or a vertex on the texture to select its island." : "Click a vertex or drag a box from empty space. Ctrl adds; Shift removes.",theme.CardNote);
+            if (uvPickIsland && uvShowOverlaps) GUILayout.Label(UvOverlapStatus(), theme.CardNote);
             GUILayout.EndVertical();
 
             BeginUvCard(theme.UvCard, theme.CardHeading, "2 · Edit",

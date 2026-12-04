@@ -317,7 +317,7 @@ namespace ClothingFitPreview
         {
             if(IsOverlayProperty(property))return OverlayMode;
             if(String.Equals(property,"_AlphaMask",StringComparison.OrdinalIgnoreCase))return 1;
-            return Array.IndexOf(Properties,property);
+            return Properties.IndexOf(property);
         }
 
         private void MoveCleanupView(NamedTexture fallback)

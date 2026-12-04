@@ -64,16 +64,36 @@ namespace ClothingFitPreview
         // The checked slots follow the texture type displayed in 2D. Skin overlays own a separate canvas.
         private int multiMode;
         private string MultiProperty { get { return Properties[multiMode]; } }
-        private static bool MultiModeSupported(int m) { return (m >= 0 && m <= ClothingMaskMode) || m == 6 || m == 7 || m == HairGlossMode; }
+        private static bool MultiModeSupported(int m)
+        {
+            return m >= 0 && m < Properties.Count && m != OverlayMode;
+        }
+
+        private static string CustomMultiSlotProblem(Material material, string property)
+        {
+            if (!material || !material.HasProperty(property)) return "This material has no " + property + " slot.";
+            var image = AssignedPaintTexture(material, property);
+            if (!image) return "No image assigned to " + property + ".";
+            var rendered = image as RenderTexture;
+            if (!(image is Texture2D) && (!rendered || rendered.dimension != UnityEngine.Rendering.TextureDimension.Tex2D))
+                return property + " is not a 2D texture.";
+            if (rendered && (!rendered.IsCreated() || rendered.format == RenderTextureFormat.Depth || rendered.format == RenderTextureFormat.Shadowmap))
+                return property + " has no readable color image.";
+            if (image.width < 1 || image.height < 1) return property + " has no image pixels.";
+            if (image.width > 4096 || image.height > 4096) return property + " exceeds the 4096-pixel painting limit.";
+            return null;
+        }
         private bool MultiPaintsMainColor { get { return multiMode == 0 && !mainTransparency; } }
         private TexturePaintDocument HistoryDocument { get { return MultiMeshPainting && Empty2DViewMessage!=null ? (multiTargets.Count>0?multiTargets[0].Document:null) : document; } }
-        private bool CanMultiUndo { get { return multiHistory.CanUndo(HistoryDocument); } }
-        private bool CanMultiRedo { get { return multiHistory.CanRedo(HistoryDocument); } }
+        private bool CanMultiUndo { get { return !BakeDecisionPending && multiHistory.CanUndo(HistoryDocument); } }
+        private bool CanMultiRedo { get { return !BakeDecisionPending && multiHistory.CanRedo(HistoryDocument); } }
         private void MultiUndo() { MoveTextureHistory(false); }
         private void MultiRedo() { MoveTextureHistory(true); }
         private void MoveTextureHistory(bool forward)
         {
             int before=TexturePaintDocument.ResolutionRevision;
+            var viewedBase = document == null ? null : document.Original;
+            var linkedBase = document == null || document.Companion == null ? null : document.Companion.Original;
             FlushSelectionRecord(); // By Claude (0.43.34)
             var history = HistoryDocument;
             var selectionBefore = new Dictionary<TexturePaintDocument, int>();
@@ -88,7 +108,12 @@ namespace ClothingFitPreview
                     if (MultiMeshPainting) SyncMultiRestrictions();
                     break;
                 }
-            if(TexturePaintDocument.ResolutionRevision!=before)RefreshResizedPreviews();
+            if (TexturePaintDocument.ResolutionRevision != before)
+            {
+                bool viewedChanged = document != null && (document.Original != viewedBase ||
+                    (document.Companion == null ? null : document.Companion.Original) != linkedBase);
+                RefreshResizedPreviews(viewedChanged);
+            }
             nextUpload=0;
         }
 
@@ -127,6 +152,7 @@ namespace ClothingFitPreview
             if (material && !PaintSurfaceVisibility.DrawsPaintSurface(piece, material))
                 return "This surface only casts shadows. Choose a visible material to paint.";
             string property=MultiProperty;
+            if (multiMode >= FirstCustomTextureMode) return CustomMultiSlotProblem(material, property);
             if (multiMode == ClothingMaskMode)
                 return MultiMaskProblem(MultiMaskBinding(piece, index, material));
             if (!material || !material.HasProperty(property)) return "This material has no "+Modes[multiMode]+" slot.";
@@ -274,7 +300,7 @@ namespace ClothingFitPreview
             Material material=MultiOriginalMaterial(piece,index);
             string property=MultiProperty;
             var mask = multiMode == ClothingMaskMode ? MultiMaskBinding(piece, index, material) : null;
-            Texture tex = mask != null ? mask.Mask : AssignedPaintTexture(material,property);
+            Texture tex = mask != null ? mask.Mask : CustomAlphaMaskFromSiblings(piece,index,material,property,AssignedPaintTexture(material,property)); // By Claude (0.50.174)
             var geometry=new TexturePaintSurface();
             CaptureFocusedPaintSurface(geometry, piece, index, material, property);
             if(geometry.MissingHairGlossUvs)throw new InvalidOperationException(MissingHairGlossUvsMessage);
@@ -325,16 +351,7 @@ namespace ClothingFitPreview
             {
                 int width=tex?tex.width:1024,height=tex?tex.height:1024;
                 EnsureDocumentBudget(width,height);
-                byte[] pixels;
-                if(tex)pixels=ReadPaintPixels(tex);
-                else
-                {
-                    // Same blank start as single-mesh painting: white Alpha mask, black Line/Detail mask.
-                    pixels=new byte[width*height*4];
-                    if(multiMode<2)for(int i=0;i<pixels.Length;i++)pixels[i]=255;
-                    // By Claude (0.50.13): a missing normal map starts flat (no relief), as in single-mesh painting.
-                    if(multiMode==6 || multiMode==7)NormalPaintMath.FillFlat(pixels,QualitySettings.activeColorSpace==ColorSpace.Linear);
-                }
+                byte[] pixels=tex?ReadPaintPixels(tex):CreateUnassignedTextureBase(property,width,height);
                 var working=new TexturePaintDocument(width,height,pixels,MaterialIdentity(piece,index,material),property,true);
                 RegisterDocumentBudget(working);
                 entry=new DocumentEntry{Document=working,Renderer=piece,Slot=index,MainSource=multiMode==0?tex:null};
@@ -441,7 +458,8 @@ namespace ClothingFitPreview
             if (item.Mask != null)
                 return item.Mask.Current(character, item.Renderer, item.Slot, item.Original) && item.Mask.Mask == item.Source &&
                     CurrentCheckedMaskOwner(item);
-            return AssignedPaintTexture(item.Original,item.Property)==item.Source;
+            var shown = AssignedPaintTexture(item.Original,item.Property);
+            return shown==item.Source || PlaceholderImage(shown,item.Property); // By Claude (0.50.174, 0.50.175): game undress masks and our own temporary images
         }
 
         private void CaptureMultiSurfaces()

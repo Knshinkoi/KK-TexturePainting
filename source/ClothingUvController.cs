@@ -15,14 +15,14 @@ namespace ClothingFitPreview
     // Body and face UV edits use KKAPI's body and face sections instead: they
     // belong to the character, not an outfit, and follow Maker's Body and Face
     // load toggles.
-    internal enum CharacterUvPart { None, Body, Face }
+    internal enum CharacterUvPart { None, Body, Face, Hair } // By Claude (0.50.162): Hair
 
     public sealed partial class ClothingUvController : CharaCustomFunctionController
     {
         internal const string DataId = "codex.clothingfit.outfituv";
         private const int Format = 1;
         private const string BodyPartPrefix = "body|", FacePartPrefix = "face|";
-        private static readonly CharacterUvPart[] CharacterParts = { CharacterUvPart.Body, CharacterUvPart.Face };
+        private static readonly CharacterUvPart[] CharacterParts = { CharacterUvPart.Body, CharacterUvPart.Face, CharacterUvPart.Hair };
         private sealed class Binding
         {
             internal Renderer Renderer;
@@ -38,7 +38,7 @@ namespace ClothingFitPreview
         private readonly Dictionary<Renderer, Binding> active = new Dictionary<Renderer, Binding>();
         private readonly List<Binding> detached = new List<Binding>();
         private float nextScan;
-        private PluginData lastData, lastBodyData, lastFaceData;
+        private PluginData lastData, lastBodyData, lastFaceData, lastHairData;
         private int lastOutfit = -1;
         private readonly Dictionary<Renderer, Mesh> checkedMesh = new Dictionary<Renderer, Mesh>();
         private readonly Dictionary<Renderer, string> checkedKey = new Dictionary<Renderer, string>();
@@ -113,8 +113,12 @@ namespace ClothingFitPreview
 
         internal static CharacterUvPart PartOf(ChaControl character, Renderer renderer)
         {
+            // By Claude (0.50.162): an accessory is never the body or face, even when another
+            // plugin parents it below them (its normals already worked this way). Hair is its own part.
+            if (IsAccessoryPiece(character, renderer)) return CharacterUvPart.None;
             if (IsFacePiece(character, renderer)) return CharacterUvPart.Face;
             if (IsBodyPiece(character, renderer)) return CharacterUvPart.Body;
+            if (IsHairPiece(character, renderer)) return CharacterUvPart.Hair;
             return CharacterUvPart.None;
         }
 
@@ -127,6 +131,7 @@ namespace ClothingFitPreview
         // topology hash added by callers rejects any mesh whose triangles differ.
         private static string PartRendererKey(ChaControl character, Renderer renderer, CharacterUvPart part)
         {
+            if (part==CharacterUvPart.Hair) return HairRendererKey(character, renderer); // By Claude (0.50.162)
             GameObject root=PartRoot(character, part);
             string name=root.name;
             string prefix=(part==CharacterUvPart.Face?FacePartPrefix:BodyPartPrefix)+
@@ -136,12 +141,12 @@ namespace ClothingFitPreview
 
         private PluginData GetPartData(CharacterUvPart part)
         {
-            return part==CharacterUvPart.Face ? GetFaceExtData() : GetBodyExtData();
+            return part==CharacterUvPart.Face ? GetFaceExtData() : part==CharacterUvPart.Hair ? GetHairExtData() : GetBodyExtData();
         }
 
         private void SetPartData(CharacterUvPart part, PluginData data)
         {
-            if (part==CharacterUvPart.Face) SetFaceExtData(data); else SetBodyExtData(data);
+            if (part==CharacterUvPart.Face) SetFaceExtData(data); else if (part==CharacterUvPart.Hair) SetHairExtData(data); else SetBodyExtData(data);
         }
 
         private static bool TemporaryFit(Mesh mesh)
@@ -153,11 +158,13 @@ namespace ClothingFitPreview
         {
             reason=null;
             CharacterUvPart part=PartOf(character, renderer);
-            if (part==CharacterUvPart.None && Slot(character, renderer)<0) reason="UV edits are saved with clothing, the body or the face. Choose one of their meshes.";
+            // By Claude (0.50.162): accessories and hair too.
+            bool accessory=part==CharacterUvPart.None && IsAccessoryPiece(character, renderer);
+            if (part==CharacterUvPart.None && !accessory && Slot(character, renderer)<0) reason="UV edits are saved with clothing, accessories, hair, the body or the face. Choose one of their meshes.";
             else
             {
                 Mesh mesh=MeshForRenderer(renderer);
-                string piece=part==CharacterUvPart.Face?"face":part==CharacterUvPart.Body?"body":"clothing";
+                string piece=part==CharacterUvPart.Face?"face":part==CharacterUvPart.Body?"body":part==CharacterUvPart.Hair?"hair":accessory?"accessory":"clothing";
                 if (!mesh || !mesh.isReadable) reason="This "+piece+" mesh has no readable UV data.";
                 else if (TemporaryFit(mesh)) reason="Finish or discard the clothing fit preview before editing its UVs.";
                 else if (!character.GetComponent<ClothingUvController>()) reason="The character's UV editor is still loading.";
@@ -247,27 +254,14 @@ namespace ClothingFitPreview
             character.GetComponent<ClothingUvController>().Commit(renderer,channel,edited);
         }
 
+        // Body, face and hair edits have one stored copy each: KKAPI saves those sections
+        // with the character card or Studio scene, independent of the outfit. Clothing and
+        // accessories belong to the outfit. By Claude (0.50.162): one path for every kind.
         private void Commit(Renderer renderer,int channel,Vector2[] edited)
         {
-            CharacterUvPart characterPart=PartOf(ChaControl,renderer);
-            if(characterPart!=CharacterUvPart.None){CommitPart(renderer,characterPart,channel,edited);return;}
-            int slot=Slot(ChaControl,renderer);
-            string part=PartKey(ChaControl,slot);
-            if(part==null)throw new InvalidOperationException("Wait for the clothing to finish loading.");
+            string path=PathFor(renderer,false);
+            if(path==null)throw new InvalidOperationException("Wait for the "+PieceName(ChaControl,renderer)+" to finish loading.");
             Mesh source=SourceForEdit(renderer);
-            string path=RendererKey(ChaControl,ChaControl.objClothes[slot].transform,renderer,part);
-            string key=path+PaintingMeshIdentity.Topology(source)+"|";
-            string channelKey=key+channel;
-            byte[] bytes=EncodeEdit(source,WorkingPatch(channelKey),channel,edited);
-            StageProjectPatch(channelKey,bytes,renderer,path);
-        }
-
-        // Body and face edits have one stored copy each: KKAPI saves those sections
-        // with the character card or Studio scene, independent of the outfit.
-        private void CommitPart(Renderer renderer,CharacterUvPart part,int channel,Vector2[] edited)
-        {
-            Mesh source=SourceForEdit(renderer);
-            string path=PartRendererKey(ChaControl,renderer,part);
             string channelKey=path+PaintingMeshIdentity.Topology(source)+"|"+channel;
             byte[] bytes=EncodeEdit(source,WorkingPatch(channelKey),channel,edited);
             StageProjectPatch(channelKey,bytes,renderer,path);
@@ -416,7 +410,7 @@ namespace ClothingFitPreview
             reason=null;
             Mesh mesh=renderer?MeshForRenderer(renderer):null;
             if (!TryNormalTarget(character, renderer, out part, out path))
-                reason="Choose a loaded body, face, clothing or accessory mesh to edit normals.";
+                reason="Choose a loaded body, face, hair, clothing or accessory mesh to edit normals.";
             else if (!mesh || !mesh.isReadable) reason="This mesh has no readable data.";
             else if (TemporaryFit(mesh)) reason="Finish or discard the fit preview first.";
             else if (mesh.vertexCount==0 || mesh.normals.Length!=mesh.vertexCount) reason="This mesh has no normals.";
@@ -492,7 +486,7 @@ namespace ClothingFitPreview
 
         private void Invalidate()
         {
-            nextScan=0;lastData=lastBodyData=lastFaceData=null;lastOutfit=-1;
+            nextScan=0;lastData=lastBodyData=lastFaceData=lastHairData=null;lastOutfit=-1;
             checkedMesh.Clear();checkedKey.Clear();
         }
 
@@ -508,12 +502,14 @@ namespace ClothingFitPreview
             var data=WorkingSection(CharacterUvPart.None);
             var bodyData=ChaControl.objBody?WorkingSection(CharacterUvPart.Body):null;
             var faceData=ChaControl.objHead?WorkingSection(CharacterUvPart.Face):null;
+            var hairData=ChaControl.objHair!=null?WorkingSection(CharacterUvPart.Hair):null; // By Claude (0.50.162)
             int outfit=ChaControl.fileStatus.coordinateType;
-            if(lastData!=data || lastBodyData!=bodyData || lastFaceData!=faceData || outfit!=lastOutfit)
-            {checkedMesh.Clear();checkedKey.Clear();lastData=data;lastBodyData=bodyData;lastFaceData=faceData;lastOutfit=outfit;}
+            if(lastData!=data || lastBodyData!=bodyData || lastFaceData!=faceData || lastHairData!=hairData || outfit!=lastOutfit)
+            {checkedMesh.Clear();checkedKey.Clear();lastData=data;lastBodyData=bodyData;lastFaceData=faceData;lastHairData=hairData;lastOutfit=outfit;}
             bool bodyEntries=bodyData!=null && bodyData.version==Format && bodyData.data.Count!=0;
             bool faceEntries=faceData!=null && faceData.version==Format && faceData.data.Count!=0;
-            if((data==null || data.version!=Format || data.data.Count==0) && !bodyEntries && !faceEntries && active.Count==0 && detached.Count==0)
+            bool hairEntries=hairData!=null && hairData.version==Format && hairData.data.Count!=0;
+            if((data==null || data.version!=Format || data.data.Count==0) && !bodyEntries && !faceEntries && !hairEntries && active.Count==0 && detached.Count==0)
             { checkedMesh.Clear();checkedKey.Clear();return; }
             ReclaimDetached();
             var seen=new HashSet<Renderer>();
@@ -538,13 +534,13 @@ namespace ClothingFitPreview
             }
             foreach(var part in CharacterParts)
             {
-                var partData=part==CharacterUvPart.Face?faceData:bodyData;
-                if(part==CharacterUvPart.Face?!faceEntries:!bodyEntries)continue;
-                foreach(var renderer in PartRoot(ChaControl,part).GetComponentsInChildren<Renderer>(true))
+                var partData=part==CharacterUvPart.Face?faceData:part==CharacterUvPart.Hair?hairData:bodyData;
+                if(part==CharacterUvPart.Face?!faceEntries:part==CharacterUvPart.Hair?!hairEntries:!bodyEntries)continue;
+                foreach(var renderer in PartRenderers(ChaControl,part))
                 {
                     if(PartOf(ChaControl,renderer)!=part)continue;
                     string path=PartRendererKey(ChaControl,renderer,part);
-                    ScanBinding(renderer,path,partData,seen);
+                    if(path!=null)ScanBinding(renderer,path,partData,seen);
                 }
             }
             if(active.Count>0)

@@ -16,6 +16,9 @@ foreach($application in @('CharaStudio','Koikatu')) {
     foreach($reference in @('core/BepInEx.dll','core/0Harmony.dll','plugins/KKAPI.dll','plugins/KK_BepisPlugins/ExtensibleSaveFormat.dll')) {
         $arguments+='/reference:'+(Join-Path $GameRoot ('BepInEx/'+$reference))
     }
+    foreach($asset in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Artwork') -File -Filter '*.png'){
+        $arguments+='/resource:'+$asset.FullName+',TexturePainting.Artwork.'+$asset.Name
+    }
     $arguments+=$sourceFiles.FullName
     $response=Join-Path $output.FullName ($application+'.rsp')
     [IO.File]::WriteAllLines($response,[string[]]($arguments | ForEach-Object {'"'+$_+'"'}))

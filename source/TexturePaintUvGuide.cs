@@ -54,6 +54,12 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool inspectionShowUvs;
+        private bool uvShowChecker;
+        private int uvCheckerSize = 64;
+        private static readonly GUIContent UvCheckerOption = new GUIContent("UV checker on 3D",
+            "Preview a square grid on the model. If the squares look stretched, a painted pattern will stretch there too.");
+        private static readonly GUIContent UvCheckerGridSize = new GUIContent("Grid size",
+            "Choose the width of one square in texture pixels. Use smaller squares to check fine details and larger ones to check the whole garment.");
         private Mesh inspectionUvMesh;
         private Vector2[] inspectionMappedUvs;
         private int inspectionUvSlot=-1,inspectionUvChannel=-1;
@@ -90,10 +96,42 @@ namespace ClothingFitPreview
                 ? "Show the UV edges and vertices while editing. Close the UV editor to return to your previous Show UVs setting."
                 : "Draw this material's mesh edges over 2D view to see where its faces sit in the image. Uses the active texture's UV layout, tiling and offset. On supported hair shaders it also shows the current Hair gloss shift. The guide follows preview zoom and pan. It does not change the mesh, painted layers or exported image."),GUILayout.ExpandWidth(false));
             if(next!=inspectionShowUvs){inspectionShowUvs=next;ClearInspectionUvCaches();}
-            GUILayout.Space(16);
-            DrawOtherUvsOption();
+            if (uvEditActive)
+            {
+                GUILayout.Space(12);
+                bool previous = GUI.enabled;
+                GUI.enabled = previous && uvPickIsland;
+                bool overlaps = GUILayout.Toggle(uvShowOverlaps, uvPickIsland ? UvOverlapOption : UvOverlapNeedsIslands, GUILayout.ExpandWidth(false));
+                GUI.enabled = previous;
+                if (!uvPickIsland)
+                    UiExplanations.HintRect(GUILayout.GetLastRect(), UvOverlapNeedsIslands.tooltip, true);
+                if (uvPickIsland && uvShowOverlaps != overlaps)
+                {
+                    uvShowOverlaps = overlaps;
+                    uvOverlayDirty = true;
+                    if (!overlaps) ClearUvOverlapCheck();
+                }
+                GUILayout.Space(12);
+                uvShowChecker = GUILayout.Toggle(uvShowChecker, UvCheckerOption, GUILayout.ExpandWidth(false));
+            }
+            bool wrapSharedUvs = uvEditActive && workChooserWidth < 620f;
+            if (!wrapSharedUvs)
+            {
+                GUILayout.Space(16);
+                DrawOtherUvsOption();
+            }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+            if (wrapSharedUvs) DrawOtherUvsOption();
+            if (uvEditActive && uvShowChecker)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(UvCheckerGridSize, GUILayout.ExpandWidth(false));
+                int step = Mathf.RoundToInt(Mathf.Log(uvCheckerSize, 2f));
+                uvCheckerSize = 1 << Mathf.RoundToInt(GUILayout.HorizontalSlider(step, 2f, 9f, GUILayout.MinWidth(50)));
+                GUILayout.Label(uvCheckerSize + " px", GUILayout.Width(52));
+                GUILayout.EndHorizontal();
+            }
         }
         private void EnsureInspectionUvLines()
         {

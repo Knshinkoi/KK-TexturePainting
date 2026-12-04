@@ -26,11 +26,7 @@ namespace ClothingFitPreview
             long reserved=0, pixelGrowth=0;
             RoomMesh island=plan.Meshes.Find(m=>m.Piece==plan.IslandOwner);
             var geometry=new RoomGeometryHistory { Character=character, Project=activeProject };
-            var openBefore=new Dictionary<string,DocumentEntry>(documents);
-            var namedBefore=new Dictionary<string,NamedTexture>(namedTextures);
-            var aliasesBefore=new Dictionary<string,MultiPaintAlias>(multiAliases);
-            var closedBefore=new HashSet<string>(closedProjectKeys);
-            var skippedBefore=new HashSet<string>(skippedProjectKeys);
+            var restoreRegistrations = CaptureUvTextureRegistrations();
             bool committed=false;
             foreach(var mesh in plan.Meshes)
                 if(!SameValues(mesh.Before,mesh.After)) geometry.Meshes.Add(new RoomMesh {
@@ -61,17 +57,15 @@ namespace ClothingFitPreview
                     for(int f=0;f<faces.Length;f+=3)moved.Add(f);
                     long extra;
                     int plannedWidth=plan.Layout.WidthFor(map.Width);
-                    var install=working.PrepareIslandAtlasSize(plannedWidth,map.Height,delegate(TexturePaintDocument input,int outputWidth,int outputHeight)
+                    var install=working.PrepareLayeredIslandAtlasSize(plannedWidth, map.Height, delegate(TexturePaintDocument input, int outputWidth, int outputHeight)
                     {
-                        if(faces.Length==0)return null;
-                        input.RecomposeDirty();
-                        int written;
-                        var copied=UvTextureCopy.BuildAtlas(input.Composite,input.Width,input.Height,outputWidth,outputHeight,Vector2.one,Vector2.zero,
-                            map.Repeat,island.Before,island.After,faces,moved,
-                            bytes=>AllowWorkspaceGrowth(reserved+bytes),out written);
-                        if(written==0)throw new InvalidOperationException("The island did not cover any pixels on "+Modes[map.Mode]+".");
-                        return copied;
-                    },out extra,child=>map.Repeat,true);
+                        if (faces.Length == 0) return null;
+                        var remap = UvTextureCopy.BuildMap(input.Width, input.Height, outputWidth, outputHeight,
+                            Vector2.one, Vector2.zero, map.Repeat, island.Before, island.After, faces, moved,
+                            bytes => AllowWorkspaceGrowth(reserved + bytes));
+                        if (remap.Count == 0) throw new InvalidOperationException("The island did not cover any pixels on " + Modes[map.Mode] + ".");
+                        return remap;
+                    }, out extra, child => map.Repeat, true, "Make room for selected island", bytes => EnsureWorkspaceGrowth(reserved + bytes));
                     reserved+=extra;
                     EnsureWorkspaceGrowth(reserved);
                     pixelGrowth+=(long)(plannedWidth-map.Width)*map.Height*8;
@@ -116,17 +110,7 @@ namespace ClothingFitPreview
                 try { if(target!=plan.Focus || slot!=plan.Slot || mode!=plan.Mode || document!=plan.Viewed) RestoreRoomFocus(plan,wasEnabled); }
                 finally
                 {
-                    if(!committed)
-                    {
-                        // Opening a material normally registers it for saving. Discard
-                        // registrations made only to prepare a move that never happened.
-                        documents.Clear();foreach(var entry in openBefore)documents.Add(entry.Key,entry.Value);
-                        namedTextures.Clear();foreach(var entry in namedBefore)namedTextures.Add(entry.Key,entry.Value);
-                        multiAliases.Clear();foreach(var entry in aliasesBefore)multiAliases.Add(entry.Key,entry.Value);
-                        closedProjectKeys.Clear();closedProjectKeys.UnionWith(closedBefore);
-                        skippedProjectKeys.Clear();skippedProjectKeys.UnionWith(skippedBefore);
-                        InvalidateWorkGarments();
-                    }
+                    if (!committed) restoreRegistrations();
                     if(!uvEditActive){uvCopyReopen=true;uvCopyReopenColors=colors;}
                 }
             }
@@ -226,7 +210,7 @@ namespace ClothingFitPreview
                     Array.Copy(coordinates,0,current,part.Offset,part.Count);
                 }
                 uvPositions=current; uvEditMesh=uvParts[0].Mesh; uvOverlayDirty=true; uvOverlaps.Clear(); uvStacked.Clear();
-                activeStackedVertex=-1; uvCopyFrom=MainUvSlice(); uvCopyDone.Clear(); uvCopyCountedFor=null;
+                activeStackedVertex=-1; uvCopyFrom=MainUvSlice(); uvCopyCountedFor=null;
             }
             if(document!=null && target) CaptureSurface();
             if(MultiMeshPainting)RefreshMultiPose();

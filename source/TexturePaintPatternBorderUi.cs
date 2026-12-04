@@ -40,11 +40,11 @@ namespace ClothingFitPreview
             get { return ColorPreferences.Get(PatternPipingColorId, new Color(.94f, .82f, .44f, 1f)); }
             set { ColorPreferences.Set(PatternPipingColorId, value); }
         }
-        private static string PatternFolder { get { return Path.Combine(PluginOutputPaths.Root, "border patterns"); } }
+        private static string PatternFolder { get { return PluginOutputPaths.Get(PluginOutputPaths.Folder.BorderPatterns); } }
 
         private static readonly GUIContent[] PatternFollowContent = {
             new GUIContent("Visible edge", "Follow hems, openings, and thin rims between matching outer fabric and lining, including thin rims with UV seams across their walls and matching folds that share UVs. Also follows the outline of selected faces and where the material or main texture turns see-through. The pattern can still follow that edge when a nearby lining turns away from the band. It smooths small steps along the cut so the design repeats more evenly. Choose UV pieces to follow internal texture seams."),
-            new GUIContent("Selection edge", "Follow the outline of your pixel selection (Select area), for example around a printed panel. The band can go inside or outside it."),
+            new GUIContent("Selection edge", "Follow the outline of selected faces or pixels. Adjacent selected faces share one outline. Choose Inside, Centred or Outside to place the band."),
             new GUIContent("UV pieces", "Follow the seams where the texture is cut into pieces, and the garment's open edges. Centred placement suits real seams."),
             new GUIContent("Path", "Follow a curve drawn with the Path tool (Z). If the 3D mirror is on, the band also follows the mirrored curve where it finds a matching surface.")
         };
@@ -68,11 +68,16 @@ namespace ClothingFitPreview
         private void RefreshPatternFiles()
         {
             patternFilesKnown = true;
+            int starterCount = PatternBorder.StarterNames.Length;
+            int fileIndex = patternChoice - starterCount;
+            string selectedFile = fileIndex >= 0 && fileIndex < patternFiles.Length ? patternFiles[fileIndex] : null;
+            string[] oldKeys = patternFileKeys;
             var list = new List<string>();
+            string folder = PatternFolder;
             try
             {
-                if (Directory.Exists(PatternFolder))
-                    foreach (string file in Directory.GetFiles(PatternFolder))
+                if (Directory.Exists(folder))
+                    foreach (string file in Directory.GetFiles(folder))
                     {
                         string ext = Path.GetExtension(file).ToLowerInvariant();
                         if (ext == ".png" || ext == ".jpg" || ext == ".jpeg") list.Add(file);
@@ -87,8 +92,33 @@ namespace ClothingFitPreview
                 try { patternFileKeys[i] = patternFiles[i] + "|" + File.GetLastWriteTimeUtc(patternFiles[i]).Ticks.ToString(CultureInfo.InvariantCulture); }
                 catch (Exception) { patternFileKeys[i] = patternFiles[i]; }
             }
+            var liveKeys = new HashSet<string>(patternFileKeys, StringComparer.Ordinal);
+            foreach (string key in oldKeys)
+            {
+                if (liveKeys.Contains(key)) continue;
+                patternTiles.Remove(key);
+                patternTiles.Remove(key + "|mirrored");
+                Texture2D thumb;
+                if (patternThumbs.TryGetValue(key, out thumb))
+                {
+                    if (thumb) UnityEngine.Object.Destroy(thumb);
+                    patternThumbs.Remove(key);
+                }
+            }
             patternKeyFrame = -1;
-            if (patternChoice >= PatternBorder.StarterNames.Length + patternFiles.Length) patternChoice = 0;
+            if (fileIndex >= 0)
+            {
+                int index = list.BinarySearch(selectedFile, StringComparer.OrdinalIgnoreCase);
+                patternChoice = index < 0 ? 0 : starterCount + index;
+            }
+        }
+
+        private static string EnsurePatternFolder()
+        {
+            string folder = PatternFolder;
+            if (PluginOutputPaths.UsesDefault(PluginOutputPaths.Folder.BorderPatterns)) Directory.CreateDirectory(folder);
+            else if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("Border patterns folder unavailable: " + folder);
+            return folder;
         }
 
         private string PatternKey(int choice)
@@ -102,21 +132,7 @@ namespace ClothingFitPreview
             string key = PatternKey(choice); PatternTile tile;
             if (patternTiles.TryGetValue(key, out tile)) return tile;
             if (choice < PatternBorder.StarterNames.Length) tile = PatternBorder.Starter(choice);
-            else
-            {
-                string file = patternFiles[choice - PatternBorder.StarterNames.Length];
-                var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
-                try
-                {
-                    texture.hideFlags = HideFlags.HideAndDontSave;
-                    if (!texture.LoadImage(File.ReadAllBytes(file), false)) throw new InvalidOperationException("This file could not be read as a PNG or JPG image.");
-                    if (texture.width > 2048 || texture.height > 1024) throw new InvalidOperationException("This pattern is too large (at most 2048 x 1024 pixels). Make one repeat of the border and save it smaller.");
-                    Color32[] pixels = texture.GetPixels32(); var rgba = new byte[pixels.Length * 4];
-                    for (int i = 0; i < pixels.Length; i++) { rgba[i * 4] = pixels[i].r; rgba[i * 4 + 1] = pixels[i].g; rgba[i * 4 + 2] = pixels[i].b; rgba[i * 4 + 3] = pixels[i].a; }
-                    tile = new PatternTile(texture.width, texture.height, rgba);
-                }
-                finally { UnityEngine.Object.Destroy(texture); }
-            }
+            else tile = PatternTile.Decode(File.ReadAllBytes(patternFiles[choice - PatternBorder.StarterNames.Length]));
             if (patternTiles.Count > 48) patternTiles.Clear(); // By Claude (0.50.22): 21 starters now
             patternTiles[key] = tile;
             return tile;
@@ -188,9 +204,9 @@ namespace ClothingFitPreview
             var texture = new Texture2D(cw, ch, TextureFormat.RGBA32, false, true);
             try { texture.hideFlags = HideFlags.HideAndDontSave; texture.LoadRawTextureData(rgba); texture.Apply(false, false); png = texture.EncodeToPNG(); }
             finally { UnityEngine.Object.Destroy(texture); }
-            Directory.CreateDirectory(PatternFolder);
+            string folder = EnsurePatternFolder();
             string path;
-            for (int n = 1; ; n++) { path = Path.Combine(PatternFolder, "Captured pattern " + n + ".png"); if (!File.Exists(path)) break; }
+            for (int n = 1; ; n++) { path = Path.Combine(folder, "Captured pattern " + n + ".png"); if (!File.Exists(path)) break; }
             File.WriteAllBytes(path, png);
             RefreshPatternFiles();
             int index = Array.IndexOf(patternFiles, path);
@@ -337,7 +353,7 @@ namespace ClothingFitPreview
                     else if (i == starters + patternFiles.Length)
                     {
                         if (GUILayout.Button(new GUIContent("Add files", theme.SlotPlus, "Open the border patterns folder. Put PNG or JPG pictures there (one repeat each: left to right along the line, the bottom on the line; PNG transparency lets the cloth show through), then press Refresh."), theme.SlotTileAdd))
-                            Attempt(delegate { Directory.CreateDirectory(PatternFolder); System.Diagnostics.Process.Start(PatternFolder); });
+                            Attempt(delegate { OpenFolderInExplorer(EnsurePatternFolder()); });
                         if (GUILayout.Button(new GUIContent("Refresh", "Look for new pictures in the border patterns folder."), theme.BakeSettingAction, GUILayout.Width(92))) Attempt(RefreshPatternFiles);
                     }
                     else
@@ -664,12 +680,15 @@ namespace ClothingFitPreview
         {
             var lines = new List<BorderLine>();
             var allParts = new List<PatternBorder.MeshPart>();
+            var faceOutlineParts = new List<PatternBorder.MeshPart>();
             var partsByPiece = new Dictionary<BakePiece, PatternBorder.MeshPart>();
             foreach (var texture in job.Textures)
                 foreach (var piece in texture.Pieces)
                 {
                     var part = PatternPart(piece, pattern);
                     if (pattern.Follow == 0) part.Receiver = allParts.Count + 1;
+                    if (pattern.Follow == 1 && texture.Selection == null && piece.HasFaceSelection)
+                        faceOutlineParts.Add(part);
                     allParts.Add(part);
                     partsByPiece.Add(piece, part);
                 }
@@ -706,15 +725,25 @@ namespace ClothingFitPreview
                     lines.AddRange(surfaceLines);
                     if (cancel()) throw new OperationCanceledException();
                 }
-            if (lines.Count == 0) throw new InvalidOperationException(pattern.Follow == 1 ? "the selection has no outline inside the cloth" : pattern.Follow == 3 ? "the path could not be used" : "no edge was found to follow");
-            var prepared = PatternBorder.Prepare(lines, pattern.Settings, pattern.Tile);
+            // Face outlines can cross a UV split or two checked materials. Keep them separate from
+            // pixel outlines, whose existing placement follows the texture's selected pixels.
+            PatternBorder.Prepared faceBorder = null;
+            if (faceOutlineParts.Count > 0)
+            {
+                var faceLines = PatternBorder.FaceSelectionLines(faceOutlineParts, .0003f, cancel);
+                if (faceLines.Count > 0) faceBorder = PatternBorder.Prepare(faceLines, pattern.Settings, pattern.Tile);
+            }
+            if (lines.Count == 0 && faceBorder == null) throw new InvalidOperationException(pattern.Follow == 1 ? "the selected area has no border on the mesh" : pattern.Follow == 3 ? "the path could not be used" : "no edge was found to follow");
+            var prepared = lines.Count == 0 ? null : PatternBorder.Prepare(lines, pattern.Settings, pattern.Tile);
             int done = 0;
             foreach (var texture in job.Textures)
             {
+                var border = pattern.Follow == 1 && texture.Selection == null ? faceBorder : prepared;
+                if (border == null) continue;
                 List<PatternBorder.MeshPart> parts; List<Vector2> scales, offsets; List<bool> repeats;
                 PatternParts(texture, partsByPiece, out parts, out scales, out offsets, out repeats);
                 byte[] rgba;
-                texture.Image = PatternBorder.Bake(prepared, parts, scales, offsets, repeats, texture.Width, texture.Height, 1f, out rgba, cancel);
+                texture.Image = PatternBorder.Bake(border, parts, scales, offsets, repeats, texture.Width, texture.Height, 1f, out rgba, cancel);
                 texture.Rgba = rgba;
                 job.Progress = ++done / (float)job.Textures.Count * .95f;
             }
@@ -803,10 +832,10 @@ namespace ClothingFitPreview
             return current;
         }
 
-        private static PatternBorder.MeshPart PatternPart(BakePiece piece, PatternJob pattern)
+        private static PatternBorder.MeshPart PatternPart(BakePiece piece, PatternJob pattern = null)
         {
             var part = new PatternBorder.MeshPart { Positions = piece.Positions, Triangles = piece.Triangles, Faces = piece.Faces, UV = piece.UV };
-            if (pattern.PathReceivers != null && pattern.PathReceivers.TryGetValue(piece, out part.Receiver) && piece.Cutout != null)
+            if (pattern != null && pattern.PathReceivers != null && pattern.PathReceivers.TryGetValue(piece, out part.Receiver) && piece.Cutout != null)
                 part.MirroredPixelVisible = piece.Cutout.IsVisible;
             return part;
         }

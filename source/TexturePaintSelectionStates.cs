@@ -193,11 +193,11 @@ namespace ClothingFitPreview
 
         // ---- The method row ----
 
-        // Draws a method that holds a selection in green over the row (the open method keeps its
-        // own look and gets a green bar along its bottom).
-        private void DrawHeldSelectionMethods(GUIContent[] methods, bool[] held, int shown, UiTheme theme)
+        // The native toolbar handles input and draws the open method in pink.
+        // A held method is green, or gets a green underline if it is also open.
+        private void DrawCategoryToolbarColors(GUIContent[] methods, int shown, UiTheme theme, bool[] held = null)
         {
-            if (theme == null || held == null || Event.current.type != EventType.Repaint) return;
+            if (theme == null || Event.current.type != EventType.Repaint) return;
             Rect row = GUILayout.GetLastRect();
             int n = methods.Length;
             if (n == 0 || row.width <= 0) return;
@@ -206,18 +206,24 @@ namespace ClothingFitPreview
             float spacing = Mathf.Max(first.margin.right, mid.margin.left);
             float width = (row.width - spacing * (n - 1)) / n;
             Vector2 mouse = Event.current.mousePosition;
-            for (int i = 0; i < n && i < held.Length; i++)
+            for (int i = 0; i < n; i++)
             {
-                if (!held[i]) continue;
                 Rect r = new Rect(row.x + i * (width + spacing), row.y, width, row.height);
+                bool isHeld = held != null && i < held.Length && held[i];
                 if (i == shown)
                 {
+                    if (!isHeld) continue;
                     Color before = GUI.color;
                     GUI.color = UiTheme.SelectHeldGreen;
                     GUI.DrawTexture(new Rect(r.x + 2, r.yMax - 4, r.width - 4, 3), Texture2D.whiteTexture);
                     GUI.color = before;
                 }
-                else theme.SelectionHeldButton.Draw(r, methods[i], r.Contains(mouse), false, false, false);
+                else
+                {
+                    GUIStyle button = isHeld ? theme.SelectionHeldButton : theme.SelectionCategoryButton(i);
+                    bool hover = r.Contains(mouse);
+                    button.Draw(r, methods[i], hover, hover && GUIUtility.hotControl != 0 && Input.GetMouseButton(0), false, false);
+                }
             }
         }
     }

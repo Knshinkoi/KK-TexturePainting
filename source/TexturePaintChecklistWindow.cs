@@ -184,7 +184,7 @@ namespace ClothingFitPreview
                 bool shown=row.Checked && IsViewedIn2D(row.Renderer,info.Slot);
                 bool canView=editable && row.Checked && row.Problem==null && visible && !shown;
                 string nameTip=shown ? "Shown in the 2D view now." : !row.Checked ? "Check this material first to view it in 2D." :
-                    !visible ? "This mesh is hidden. Show it to view this slot in 2D." : row.Problem ?? "Click to show this slot's Main texture in the 2D view.";
+                    !visible ? "This mesh is hidden. Show it to view this slot in 2D." : row.Problem ?? "Click to show this slot's " + Modes[MultiMeshPainting ? multiMode : 0] + " in the 2D view.";
                 var nameContent=new GUIContent(info.Material,nameTip);
                 GUIStyle nameStyle=shown?theme.ChecklistNameShown:theme.ChecklistName;
                 float nameWidth=Mathf.Min(nameStyle.CalcSize(nameContent).x,Mathf.Max(40f,nameRoom-(shown?30f:0f)));

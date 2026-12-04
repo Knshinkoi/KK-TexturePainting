@@ -35,7 +35,8 @@ namespace ClothingFitPreview
                 bool add = brushBoxPress != null ? brushBoxPress.Add : selectionBoxActive ? selectionAdd : e.control;
                 kind = remove ? ToolCursorKind.SelectRemove : add ? ToolCursorKind.SelectAdd : ToolCursorKind.Select;
                 // By Claude (0.43.18): Brush selection shows plus while painting the area, minus while erasing it.
-                if (selectionMethod == 0 && !SelectingBrushBox) kind = BrushSelectionErases(e.shift) ? ToolCursorKind.SelectRemove : ToolCursorKind.SelectAdd;
+                if (selectionMethod == 0 && !SelectingBrushBox)
+                    kind = (brushBoxPress != null ? remove : BrushSelectionErases(e.shift)) ? ToolCursorKind.SelectRemove : ToolCursorKind.SelectAdd;
                 else if (PickingSelectionColor)
                 {
                     // By Claude (0.50.56, audit #16): in multi-mesh painting the click acts on the checked
@@ -48,7 +49,7 @@ namespace ClothingFitPreview
                     kind = ColorSelectionCursor(ownerDoc, uv, havePoint, owner != null && owner.Repeat, add, remove);
                 }
                 // Face and UV island selection can start a rectangle over empty space.
-                blocked |= !SelectingFacesOrIslands && !SelectingBrushBox && !surfaceHit && !gesture;
+                blocked |= !SelectingFacesOrIslands && !SelectingBrushBox && !UsingFreehandBrushXray && !surfaceHit && !gesture;
             }
             else if (tool == NormalsTool) // By Claude (0.46.0)
             {
@@ -81,6 +82,7 @@ namespace ClothingFitPreview
                 }
             }
             if (reason.HasValue) { kind = reason.Value; blocked = false; percentage = -1; }
+            else if (BakeDecisionPending && tool != 3 && tool != PathTool && !PickingReliefColor) blocked = true;
             ToolCursorBadge.Draw(e.mousePosition, kind, blocked, reason.HasValue || blocked ? null : ExtraStretchCursor(surfaceHit), percentage);
         }
 
@@ -128,6 +130,7 @@ namespace ClothingFitPreview
                     else if(!selecting && tool!=3)reason=PaintLayerBlocker(false);
                 }
                 if(reason.HasValue){kind=reason.Value;blocked=false;percentage=-1;}
+                else if(BakeDecisionPending && tool!=3 && !PickingReliefColor)blocked=true;
             }
             Vector2 local=pointer-viewport.position;
             GUI.BeginGroup(viewport);

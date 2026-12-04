@@ -465,6 +465,8 @@ namespace ClothingFitPreview
             if (placing) return "Drag to move the image · corners resize · round handle rotates · Enter applies · Backspace cancels · " + navigation;
             if (makerFraming) return "Drag a box · Backspace to cancel · " + navigation;
             if (!edit) return navigation;
+            if (BakeDecisionPending && tool != 3 && tool != PathTool && !PickingReliefColor)
+                return FinishBakeFirst + " " + navigation;
 
             string action;
             if (PickingSelectionColor) action = "Click to select a color";
@@ -515,7 +517,7 @@ namespace ClothingFitPreview
             DrawInspectionUvOption();
             if(empty==null)
             {
-                DrawInspectionGuideOption();
+                DrawInspectionGuideOption(theme);
                 DrawRawTextureOption();
             }
             float previewHeight=inspectionTall ? 512f : 256f;
@@ -599,7 +601,7 @@ namespace ClothingFitPreview
                 BeginBrushAdjust(e,true);
             if (UvEditing && !MirrorPositioning) HandleUvEditorInput(viewport,imageRect,e);
             else HandleMakerFrame(viewport, imageRect, e, control);
-            if(!placing&&!UvEditing&&!makerFraming&&GUI.enabled&&enabled&&CanEditTarget&&PickingSelectionColor&&GUIUtility.hotControl==0&&e.type==EventType.MouseDown&&e.button==0&&viewport.Contains(e.mousePosition))
+            if(!BakeDecisionPending&&!placing&&!UvEditing&&!makerFraming&&GUI.enabled&&enabled&&CanEditTarget&&PickingSelectionColor&&GUIUtility.hotControl==0&&e.type==EventType.MouseDown&&e.button==0&&viewport.Contains(e.mousePosition))
             {
                 if(imageRect.Contains(e.mousePosition))
                 {
@@ -611,7 +613,7 @@ namespace ClothingFitPreview
             }
             if (!MirrorPositioning && !UvEditing && !makerFraming && !placing) HandleCanvasInput(viewport,imageRect,e,control);
             if (UpdateInspectionZoomFocus(viewport, e, canNavigate && !UvEditing && !makerFraming)) e.Use();
-            bool canvasBrush = !DragPainting && !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
+            bool canvasBrush = !BakeDecisionPending && !DragPainting && !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
                 (tool==0 || tool==1 || tool==4 || tool==5 || tool==CloneTool || (tool==2 && selectionMethod==0 && !SelectingBrushBox));
             if(canNavigate && canvasBrush && e.type==EventType.ScrollWheel && e.shift && !e.alt && !e.control &&
                 GUIUtility.hotControl==0 && viewport.Contains(e.mousePosition) && imageRect.Contains(e.mousePosition))
@@ -677,7 +679,7 @@ namespace ClothingFitPreview
                 GUI.DrawTextureWithTexCoords(local,image,new Rect(0,0,1,1),inspect==5 || guideBelow);
                 if (normalChannel && normalDraftVisible) DrawNormalDraftChannel(local, inspect, guideBelow);
                 // By Claude (0.50.67): See-through: the texture without the moving image, faded in over it (2D view only).
-                if(placing && image==placementRt && placementSeeThrough>0)
+                if(placing && image==placementRt && placementSeeThrough>0 && placement.Projector==null) // By Claude (0.50.170): a projection fades its own preview
                 {
                     Texture under=PlacementBase();
                     if(under)

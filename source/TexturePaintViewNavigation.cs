@@ -51,6 +51,11 @@ namespace ClothingFitPreview
         {
             if (Busy || gesture) return;
             if(MultiMeshPainting && !WorkChecklistChecked(renderer,materialSlot))return;
+            if (MultiMeshPainting && nextMode >= FirstCustomTextureMode)
+            {
+                string problem = CustomMultiSlotProblem(MultiOriginalMaterial(renderer,materialSlot),Properties[nextMode]);
+                if (problem != null) { Message(problem); return; }
+            }
             emptyViewReason=null;
             if(renderer==target && materialSlot==slot && nextMode==mode && document!=null &&
                 (nextMode!=OverlayMode || document.Property==OverlayProperty(overlayType)))
@@ -104,7 +109,7 @@ namespace ClothingFitPreview
             if (!namedTextures.TryGetValue(row.Key,out record) || record.Edit.Document != row.Document ||
                 !EquippedForProjectExport(record.Edit.Renderer,record.Edit.Slot,record.Info.ItemKey,record.Info.Material))
                 throw new InvalidOperationException("Equip the original item to view this texture.");
-            int next = string.Equals(row.Property,"_AlphaMask",StringComparison.OrdinalIgnoreCase) ? 1 : Array.IndexOf(Properties,row.Property);
+            int next = string.Equals(row.Property,"_AlphaMask",StringComparison.OrdinalIgnoreCase) ? 1 : Properties.IndexOf(row.Property);
             if (IsOverlayProperty(row.Property)) { overlayType = OverlayTypeOf(row.Property); next = OverlayMode; }
             if (next < 0) throw new InvalidOperationException("This texture uses an unrecognized painting target.");
             if (next == ClothingMaskMode)

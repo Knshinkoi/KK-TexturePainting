@@ -34,9 +34,7 @@ namespace ClothingFitPreview
                     !ReferenceEquals(origin.Target, document) || revision != document.GpuRevision)
                     throw new IOException("The displayed texture or its layers changed. Export the overlay again.");
                 string[] paths = TextureProjectPngFiles.Write(plan, keepBoth, delegate(int i) { return EncodeLayerOverlay(); });
-                lastExport = paths[0];
-                browserNote = "Exported the visible layers as an overlay to " + lastExport + ".";
-                Message(browserNote);
+                FinishPngExport(paths[0], "Exported the visible layers as an overlay to " + paths[0] + ".");
             };
             if (plan.CollisionCount == 0) { write(false); return; }
             AskProject("Overlay PNG already exists", "Keep both adds a number to the new copy. Replace overwrites the existing overlay.",

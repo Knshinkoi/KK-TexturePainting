@@ -293,7 +293,11 @@ namespace ClothingFitPreview
     internal static class BuiltInShapes
     {
         internal static readonly string[] Names = { "Square", "Rounded square", "Triangle", "Diamond", "Hexagon", "Star", "Sparkle", "Heart",
-            "Crescent", "Ring", "Cross", "Drop", "Flower", "Paw", "Lightning", "Cloud" };
+            "Crescent", "Ring", "Cross", "Drop", "Flower", "Paw", "Lightning", "Cloud",
+            "Sakura branch", "Oriental wave", "Rip opening", "Rip slash", "Lattice medallion" };
+        internal static readonly string[] Artwork = { "black_oriental_sakura", "black_oriental_wave",
+            "black_rip_opening", "black_rip_slash", "06_lattice_medallion" };
+        internal static int ProceduralCount { get { return Names.Length - Artwork.Length; } }
         internal const int Size = 256;
         private static Vector2[] square, triangle, diamond, hexagon, star, sparkle, crossA, crossB, dropTip, bolt, cloudBase;
 

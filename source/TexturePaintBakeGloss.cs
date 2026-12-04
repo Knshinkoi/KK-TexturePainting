@@ -28,17 +28,18 @@ namespace ClothingFitPreview
         private float glossWidth = 10, glossSoften = 1, glossStrength = 100;
 
         private bool GlossPlaced { get { return glossPlacementTarget == document && glossPlacementTarget != null; } }
+        private bool PlacingGloss { get { return glossPickTarget != null && glossPickTarget == document && bakeOpen && bakeEffect == BakeGloss; } }
 
         private void DrawGlossSettings(UiTheme theme)
         {
-            bool armed = glossPickTarget == document;
+            bool armed = PlacingGloss;
             bool before = GUI.enabled;
             GUI.enabled = before && enabled && !Busy && !gesture && !document.IsNormalMap && !UvEditing && placement == null;
-            if (GUILayout.Button(new GUIContent(armed ? "Cancel highlight placement" : "Place highlight",
-                "Click the visible spot where you want the shine. Uses that view to aim the light, so orbiting the camera afterward leaves the mark in place."), armed ? theme.BakeSettingOn : theme.BakeSettingAction)) // By Claude (0.50.64): Bake effects setting style
+            if (GUILayout.Button(new GUIContent(armed ? "Stop placing highlight" : "Place highlight",
+                "Click a visible spot to aim the shine. Each click moves the same highlight. Orbiting the camera afterward leaves it in place."), armed ? theme.BakeSettingOn : theme.BakeSettingAction))
                 glossPickTarget = armed ? null : document;
             GUI.enabled = before;
-            if (armed) GUILayout.Label("Click the model where the highlight should be brightest. Backspace cancels.", theme.MeshDetail);
+            if (armed) GUILayout.Label("Click the model to move the highlight. Backspace stops placing.", theme.MeshDetail);
             else if (!enabled && !GlossPlaced) GUILayout.Label("Turn on editing to place the highlight on the model.", theme.MeshDetail);
             if (GlossPlaced) DrawFormLightGuideToggle(theme);
             glossWidth = Mathf.Round(PaintSlider("Width", glossWidth, 1, 35, "°",
@@ -49,10 +50,10 @@ namespace ClothingFitPreview
                 "Soften the edge of the highlight in the texture. Use 0 for a crisp cartoon edge.", theme, false));
         }
 
-        private bool HandleGlossPick(Event e, bool overUi, bool text)
+        private bool HandleGlossPick(Event e, bool overUi)
         {
             if (glossPickTarget == null) return false;
-            if (!bakeOpen || bakeEffect != BakeGloss || glossPickTarget != document || !enabled || UvEditing)
+            if (!PlacingGloss || !enabled || UvEditing)
             {
                 glossPickTarget = null;
                 return false;
@@ -63,10 +64,28 @@ namespace ClothingFitPreview
                 e.Use();
                 return true;
             }
-            if (overUi || text || e.type != EventType.MouseDown || e.button != 0) return false;
-            if (!Busy && !gesture && !multiHistory.IsOpen && PaintRoot)
-                Attempt(delegate { PickGlossHighlight(e.mousePosition); });
+            if (overUi || e.button != 0 || (e.type != EventType.MouseDown && e.type != EventType.MouseDrag && e.type != EventType.MouseUp)) return false;
+            if (e.type == EventType.MouseDown)
+            {
+                GUIUtility.keyboardControl = 0;
+                if (!Busy && !gesture && !multiHistory.IsOpen && PaintRoot)
+                    Attempt(delegate { PickGlossHighlight(e.mousePosition); });
+            }
             e.Use();
+            return true;
+        }
+
+        private bool DrawGlossPlacementCursor(Rect window, Camera camera, Vector2 pointer)
+        {
+            if (!PlacingGloss) return false;
+            if (AltKey.Held) DrawTextureToolCursor(window, false);
+            else if (!inputSuspended && GUIUtility.hotControl == 0 && !PointerOverPaintUi(pointer))
+            {
+                TexturePaintSurface.Hit hit;
+                Color ink = !Busy && PaintRaycast(camera, pointer, out hit) ? FormLightGuideInk : Color.gray;
+                Circle(pointer, 7f, FormLightGuideOutline, 3f);
+                Circle(pointer, 7f, ink, 1f);
+            }
             return true;
         }
 
@@ -110,8 +129,11 @@ namespace ClothingFitPreview
             glossLightLocal = frame.InverseTransformDirection(BakeGlossHighlight.AimLight(normal, view));
             glossPlacementTarget = document;
             glossPlacementRevision++;
-            glossPickTarget = null;
-            Message("Highlight placed. Preview it in Bake effects.");
+            if (bakeJob != null && bakeJob.Effect == BakeGloss && !bakeJob.AsSelection && !bakeJob.Cancel)
+                bakeJob.GlossMoved = true;
+            else if (bakePreview != null && bakePreview.Effect == BakeGloss && bakeJob == null)
+                StartBakeEffect(BakeGloss);
+            else Message("Highlight placed. Click another spot to move it, or preview it in Bake effects.");
         }
 
         private static float[] RasterizeSurfaceLight(BakePiece piece, BakeFrame frame, int effect, int width, int height, Func<bool> cancel)

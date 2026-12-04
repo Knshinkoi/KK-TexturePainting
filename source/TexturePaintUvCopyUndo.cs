@@ -13,7 +13,8 @@ namespace ClothingFitPreview
         private sealed class UvCopyStep
         {
             internal Vector2[] FromBefore, FromAfter;
-            internal HashSet<TexturePaintDocument> DoneBefore, DoneAfter;
+            internal TexturePaintDocument TokenOwner;
+            internal object Token;
         }
 
         private List<object> uvUndoStash;
@@ -54,7 +55,6 @@ namespace ClothingFitPreview
             if (step != null)
             {
                 step.FromAfter = uvCopyFrom;
-                step.DoneAfter = uvCopyDone == null ? new HashSet<TexturePaintDocument>() : new HashSet<TexturePaintDocument>(uvCopyDone);
                 uvUndo.Add(step);
             }
         }
@@ -66,11 +66,12 @@ namespace ClothingFitPreview
         {
             var history = HistoryDocument;
             if (history == null || Busy || gesture) return false;
-            if (forward ? !multiHistory.CanRedo(history) : !multiHistory.CanUndo(history))
+            if ((forward ? step.TokenOwner.RedoToken : step.TokenOwner.UndoToken) != step.Token ||
+                (forward ? !multiHistory.CanRedo(history) : !multiHistory.CanUndo(history)))
             { Message(forward ? "The texture copy can no longer be redone." : "The texture copy can no longer be undone: a texture it went to changed since."); return false; }
             MoveTextureHistory(forward);
+            if ((forward ? step.TokenOwner.UndoToken : step.TokenOwner.RedoToken) != step.Token) return false;
             uvCopyFrom = forward ? step.FromAfter : step.FromBefore;
-            uvCopyDone = new HashSet<TexturePaintDocument>(forward ? step.DoneAfter : step.DoneBefore);
             uvCopyCountedFor = null;
             RefreshModelPictureAfterUvChange();
             Message(forward ? "Copied the texture to the moved UVs again." : "Removed the copied texture. The island stays where you moved it; Copy texture to moved UVs is available again.");

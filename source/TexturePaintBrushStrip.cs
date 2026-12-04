@@ -236,7 +236,7 @@ namespace ClothingFitPreview
                 }
                 shape = hoverBrush;
             }
-            else if (IsBuiltInShapeChoice(hovered)) { shape = BuiltInShape(hovered - 1); caption = BuiltInShapes.Names[hovered - 1]; } // By Claude (0.50.22)
+            else if (IsBuiltInShapeChoice(hovered)) { shape = BuiltInShape(hovered - 1, true); caption = BuiltInShapes.Names[hovered - 1]; }
             else if (hovered == MotifChoice && sessionMotif != null) { shape = sessionMotif; caption = sessionMotifName; }
             DrawSettingsBrushPreview(area, shape, caption, theme);
         }
@@ -260,7 +260,7 @@ namespace ClothingFitPreview
             if (builtInShapeThumbnails[index]) return builtInShapeThumbnails[index];
             if (loadedOne) return null;
             loadedOne = true;
-            return builtInShapeThumbnails[index] = MakeStripThumbnail(BuiltInShape(index));
+            return builtInShapeThumbnails[index] = MakeStripThumbnail(BuiltInShape(index, true));
         }
 
         private Texture2D SessionMotifThumbnail()

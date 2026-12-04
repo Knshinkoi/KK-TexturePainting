@@ -84,6 +84,13 @@ namespace ClothingFitPreview
 
         private string FormGeometryKey(CultureInfo culture)
         {
+            int sources = (formMeshShape ? 1 : 0) | (formNormalMap ? 2 : 0) | (formDetailNormalMap ? 4 : 0);
+            return "form/" + sources.ToString(culture) + "/" + formLightAround.ToString(culture) + "/" + formLightHeight.ToString(culture) +
+                "/" + formWidthMm.ToString(culture) + "/" + formTaperMm.ToString(culture) + "/" + BakeSelectionKey(false).ToString(culture);
+        }
+
+        private ulong BakeSelectionKey(bool useStoredPixels)
+        {
             unchecked
             {
                 ulong selection = 0;
@@ -94,17 +101,15 @@ namespace ClothingFitPreview
                         {
                             selection = (selection * 397) ^ (uint)item.Renderer.GetInstanceID();
                             selection = (selection * 397) ^ (uint)item.Slot;
-                            selection = (selection * 397) ^ FormSelectionKey(item.Surface, item.Document);
+                            selection = (selection * 397) ^ FormSelectionKey(item.Surface, item.Document, useStoredPixels);
                         }
                 }
-                else if (document != null) selection = FormSelectionKey(surface, document);
-                int sources = (formMeshShape ? 1 : 0) | (formNormalMap ? 2 : 0) | (formDetailNormalMap ? 4 : 0);
-                return "form/" + sources.ToString(culture) + "/" + formLightAround.ToString(culture) + "/" + formLightHeight.ToString(culture) +
-                    "/" + formWidthMm.ToString(culture) + "/" + formTaperMm.ToString(culture) + "/" + selection.ToString(culture);
+                else if (document != null) selection = FormSelectionKey(surface, document, useStoredPixels);
+                return selection;
             }
         }
 
-        private static ulong FormSelectionKey(TexturePaintSurface mesh, TexturePaintDocument doc)
+        private static ulong FormSelectionKey(TexturePaintSurface mesh, TexturePaintDocument doc, bool useStoredPixels = false)
         {
             unchecked
             {
@@ -117,7 +122,8 @@ namespace ClothingFitPreview
                         bits = (bits ^ (bits >> 30)) * 0xbf58476d1ce4e5b9UL;
                         faces += bits ^ (bits >> 27);
                     }
-                return (faces * 397) ^ (doc.HasColorRestriction ? ((ulong)(uint)doc.SelectionRevision << 1) | 1UL : 0);
+                bool hasPixels = useStoredPixels ? doc.ColorSelectionCount > 0 : doc.HasColorRestriction;
+                return (faces * 397) ^ (hasPixels ? ((ulong)(uint)doc.SelectionRevision << 1) | 1UL : 0);
             }
         }
 

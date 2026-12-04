@@ -16,7 +16,10 @@ namespace ClothingFitPreview
         private bool faceXray; // By Claude (0.47.2): select and see faces through the mesh
         private Vector2 selectionStart, selectionEnd;
         private TexturePaintSurface selectionSurface;
-        private Color unselectedEdgeColor = new Color(.22f,.28f,.36f), selectedEdgeColor = new Color(1,.65f,.05f);
+        private const string SelectedEdgeColorId = "texture-paint-selected-edges";
+        private const string UnselectedEdgeColorId = "texture-paint-unselected-edges";
+        private Color unselectedEdgeColor = new Color(.22f,.28f,.36f);
+        private Color selectedEdgeColor = ColorPreferences.Get(SelectedEdgeColorId, new Color(1,.65f,.05f));
         private readonly List<Vector2> clippedFace = new List<Vector2>(8);
         private readonly List<Vector2> clipScratch = new List<Vector2>(8);
         private void ClearTextureGeometryCaches()
@@ -60,15 +63,19 @@ namespace ClothingFitPreview
             if (selectionMethod == 2)
             {
                 DrawColorSelectionControls(theme);
-                selectedEdgeColor = picker.Draw("texture-paint-selected-edges", "Selection outline color", selectedEdgeColor, theme, "Display color");
                 return;
             }
             alwaysShowEdges = GUILayout.Toggle(alwaysShowEdges,new GUIContent("Always show edges","Show the visible edges of this painting target even when they are not selected. Selected faces keep their own edge color. Turning this off leaves only selected edges visible."));
             DrawFaceXrayOption(); // By Claude (0.47.2)
             if(alwaysShowEdges)
-                unselectedEdgeColor=picker.Draw("texture-paint-unselected-edges","Unselected edges",unselectedEdgeColor,theme,"Display color");
-            else if(picker.OpenId=="texture-paint-unselected-edges")picker.Close();
-            selectedEdgeColor=picker.Draw("texture-paint-selected-edges","Selected edges",selectedEdgeColor,theme,"Display color");
+                unselectedEdgeColor=picker.Draw(UnselectedEdgeColorId,"Unselected edges",unselectedEdgeColor,theme,"Display color");
+            else if(picker.OpenId==UnselectedEdgeColorId)picker.Close();
+            DrawSelectedFaceEdgeColor(theme);
+        }
+
+        private void DrawSelectedFaceEdgeColor(UiTheme theme)
+        {
+            selectedEdgeColor = picker.Draw(SelectedEdgeColorId, "Selected edges", selectedEdgeColor, theme, "Display color");
         }
 
         private void BeginFaceSelection(Vector2 mouse,bool add,bool remove)
@@ -116,8 +123,12 @@ namespace ClothingFitPreview
             int current = Array.IndexOf(SelectionMethodOrder, selectionMethod);
             int shown = current < 0 || current >= methods.Length ? 0 : current;
             int chosen = GUILayout.Toolbar(shown, methods);
-            DrawHeldSelectionMethods(methods, held, shown, theme); // By Claude (0.50.113)
+            DrawCategoryToolbarColors(methods, shown, theme, held);
             if (!gesture && chosen >= 0 && chosen < methods.Length) selectionMethod = SelectionMethodOrder[chosen];
+            if (picker.IsOpen && (SelectingFacesOrIslands
+                ? picker.OpenId == SelectionOutlineColorId || picker.OpenId == SelectionGridColorPreference
+                : picker.OpenId == SelectedEdgeColorId || picker.OpenId == UnselectedEdgeColorId))
+                picker.Close();
         }
 
         private GUIContent SelectionMethodButton(string label, string shortLabel, string hint, bool selected = false)

@@ -191,7 +191,7 @@ namespace ClothingFitPreview
 
         private IEnumerable<int> BuildBoxUiSnapshot(ModelBrushBox box)
         {
-            var editor = new[] { inputWindow, checklistBounds, toolbarBounds, toolbarPopupBounds,
+            var editor = new[] { inputWindow, checklistBounds, customSlotBounds, toolbarBounds, toolbarPopupBounds,
                 floatingToolsBounds, floatingLayersBounds, ReferenceOverlay.InteractiveBounds };
             var spans = new List<BoxUiSpan>();
             foreach (var rect in editor) AddBoxUiSpan(box,rect,spans);

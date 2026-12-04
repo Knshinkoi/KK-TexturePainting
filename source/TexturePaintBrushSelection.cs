@@ -11,12 +11,13 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool brushSelectionEraseMode, brushSelecting, brushSelectionErasing;
-        private bool brushSelectionDragMode;
+        private bool brushSelectionDragMode, brushSelectionXRay;
+        private bool UsingFreehandBrushXray { get { return tool == 2 && selectionMethod == 0 && brushSelectionXRay && !brushSelectionDragMode; } }
         private bool SelectingBrushBox { get { return tool == 2 && selectionMethod == 0 && brushSelectionDragMode; } }
         private static readonly GUIContent[] BrushSelectionModes = {
             new GUIContent("Paint selection", "Drag the brush to add pixels. Hold Shift when you start to erase instead."),
             new GUIContent("Erase selection", "Drag the brush to remove pixels. Hold Shift when you start to add instead."),
-            new GUIContent("Drag selection", "Drag a box to select visible pixels on the model or pixels in the 2D texture. Ctrl adds to the selection. Shift removes from it.")
+            new GUIContent("Drag selection", "Drag a box to select pixels on the model or in the 2D texture. Ctrl adds to the selection. Shift removes from it.")
         };
         private TexturePaintDocument brushSelectionDocument;
         private Vector2 brushSelectionLast;
@@ -232,8 +233,11 @@ namespace ClothingFitPreview
                 brushSelectionEraseMode = next == 1;
                 brushSelectionDragMode = next == 2;
             }
+            bool xray = GUILayout.Toggle(brushSelectionXRay, new GUIContent("X-ray: select through the mesh",
+                "In 3D, the brush and drag box reach every checked surface under the pointer, including the far side. In 2D, selection works directly on the texture."));
+            if (!brushSelecting && !gesture && !canvasStroke && !Busy) brushSelectionXRay = xray;
             string hint = brushSelectionDragMode
-                ? (multi ? "Drag a box over visible parts of the checked meshes, or over the texture shown in 2D." : "Drag a box over the visible mesh, or over the texture in 2D.") + " A new box replaces the pixel selection. Ctrl adds. Shift removes."
+                ? (multi ? "Drag a box over the checked meshes, or over the texture shown in 2D." : "Drag a box over the mesh, or over the texture in 2D.") + " A new box replaces the pixel selection. Ctrl adds. Shift removes."
                 : multi ? "The brush marks every checked mesh under it, each in its own texture. Hold Shift to switch between painting and erasing."
                 : "Paint an area with hard edges. Painting and Fill stay inside it. Hold Shift to switch between painting and erasing.";
             GUILayout.Label(hint, theme.MeshDetail);
@@ -248,7 +252,6 @@ namespace ClothingFitPreview
                 GUILayout.Label("This area is shared with Select by color, so erasing here also removes color-selected pixels.", theme.MeshDetail);
             DrawSelectionActionRow(theme, false); // By Claude (0.50.115): the same row in every selection method
             DrawSelectionDisplayOptions(theme);
-            selectedEdgeColor = picker.Draw("texture-paint-selected-edges", "Selection outline color", selectedEdgeColor, theme, "Display color");
         }
     }
 }

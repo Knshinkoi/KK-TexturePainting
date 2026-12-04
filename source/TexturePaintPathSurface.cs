@@ -14,6 +14,7 @@ namespace ClothingFitPreview
         {
             internal TexturePaintSurface Surface;
             internal TexturePaintSurface.Hit Hit;
+            internal bool BreakBefore;
         }
 
         private bool pathBrushFollows = true;
@@ -21,7 +22,6 @@ namespace ClothingFitPreview
         private readonly List<Vector3> pathSurfaceKey = new List<Vector3>();
         private readonly List<Vector3> pathSurfaceKeyNow = new List<Vector3>();
         private readonly List<int> pathScratch = new List<int>();
-        private readonly List<Vector3> pathDense = new List<Vector3>();
         private const int PathMaximumSamples = 20000;
 
         // Everything that shapes the path; the cached surface path is reused while it is unchanged.
@@ -29,8 +29,16 @@ namespace ClothingFitPreview
         {
             key.Clear();
             key.Add(new Vector3(pathSmooth ? 1 : 0, paintPath.Closed ? 1 : 0, paintPath.Points.Count));
-            foreach (var point in paintPath.Points) { key.Add(point.World); key.Add(point.Outward); }
-            foreach (var segment in paintPath.Segments) { key.Add(new Vector3(segment.Bends.Count, 0, 0)); foreach (var bend in segment.Bends) { key.Add(bend.World); key.Add(bend.Outward); } }
+            foreach (var point in paintPath.Points) AddPathPointKey(key, point);
+            foreach (var segment in paintPath.Segments) { key.Add(new Vector3(segment.Bends.Count, 0, 0)); foreach (var bend in segment.Bends) AddPathPointKey(key, bend); }
+        }
+
+        private static void AddPathPointKey(List<Vector3> key, PaintPathPoint point)
+        {
+            int id = point.Surface.GetHashCode();
+            key.Add(new Vector3(id & 65535, (int)((uint)id >> 16), point.Face));
+            key.Add(new Vector3(point.Surface.Surface.Revision, 0, 0));
+            key.Add(point.World); key.Add(point.Outward);
         }
 
         // Length of the path's straight lines and handles: the scale for its sample spacing.
@@ -48,93 +56,149 @@ namespace ClothingFitPreview
 
         private float PathPreviewStep { get { return Mathf.Max(PathRoughLength() / 300f, 1e-5f); } }
 
-        // The path's curve placed on the mesh, one point about every 'step' (world units).
-        private bool BuildSurfacePath(float step, List<PathDab> output)
+        private readonly List<PaintPathPoint> pathDiamonds = new List<PaintPathPoint>();
+        private readonly TexturePaintPathPatch pathInputPatch = new TexturePaintPathPatch();
+        private PaintPathPoint pathInputAnchor;
+        private int pathInputFace, pathInputRevision;
+        private Vector3 pathInputStart, pathInputEnd;
+        private bool pathInputReachable;
+
+        private static PathDab AnchorDab(PaintPathPoint p)
         {
-            output.Clear();
-            if (!ValidatePath() || paintPath.Points.Count == 0) return false;
-            float rough = PathRoughLength();
-            step = Mathf.Max(step, rough / PathMaximumSamples, 1e-6f);
-            var anchors = new List<Vector3>(); var outwards = new List<Vector3>(); var surfaces = new List<TexturePaintSurface>();
-            foreach (var point in paintPath.Points)
-            {
-                anchors.Add(point.World); outwards.Add(point.Outward);
-                if (!surfaces.Contains(point.Surface)) surfaces.Add(point.Surface);
-            }
-            float bend = 0;
-            for (int i = 0; i < paintPath.SegmentCount; i++)
-                foreach (var handle in paintPath.Segments[i].Bends)
-                {
-                    bend = Mathf.Max(bend, (handle.World - paintPath.Midpoint(i)).magnitude);
-                    // A diamond on another checked mesh also counts (multi-mesh).
-                    if (!surfaces.Contains(handle.Surface)) surfaces.Add(handle.Surface);
-                    anchors.Add(handle.World); outwards.Add(handle.Outward);
-                }
-            float spacing = step;
-            Func<Vector3, Vector3, int> steps = delegate(Vector3 a, Vector3 b) { return Mathf.Clamp(Mathf.CeilToInt((b - a).magnitude / spacing), 1, 4096); };
-            paintPath.Flatten(pathSmooth, steps, pathWorld);
-            PaintPathCurve.Densify(pathWorld, step, pathDense); // By Claude (0.43.64): straight lines too
-            Vector3 previous = anchors[0];
-            foreach (Vector3 world in pathDense)
-            {
-                // Outside direction here: the clicked points' outside directions, nearer ones counting more.
-                Vector3 outward = Vector3.zero; float nearest = float.MaxValue;
-                for (int i = 0; i < anchors.Count; i++)
-                {
-                    float d2 = (anchors[i] - world).sqrMagnitude;
-                    nearest = Mathf.Min(nearest, d2);
-                    outward += outwards[i] / (d2 + step * step);
-                }
-                if (outward.sqrMagnitude < 1e-20f) outward = outwards[0];
-                TexturePaintSurface owner; TexturePaintSurface.Hit hit;
-                if (TexturePaintSurface.PlacePathPoint(surfaces, world, outward, Mathf.Sqrt(nearest), bend + step * 4f, previous, pathScratch, out owner, out hit))
-                { output.Add(new PathDab { Surface = owner, Hit = hit }); previous = hit.Point; }
-            }
-            return output.Count > 0;
+            var uv = p.Surface.UV;
+            return new PathDab { Surface = p.Surface, Hit = new TexturePaintSurface.Hit { Point = p.World,
+                Normal = p.Outward, Face = p.Face, UV = uv[p.A] * p.Bary.x + uv[p.B] * p.Bary.y + uv[p.C] * p.Bary.z } };
         }
 
-        // The cached path for drawing and Make selection.
+        // A click on a second checked material can deliberately start a cross-material span.
+        // On the same material, nearby islands of geometry must actually meet locally.
+        private bool CanExtendPathTo(TexturePaintSurface owner, TexturePaintSurface.Hit hit)
+        {
+            if (owner == null) return false;
+            if (paintPath.Points.Count == 0) return true;
+            PaintPathPoint last = paintPath.Points[paintPath.Points.Count - 1];
+            return last.Surface != owner || PathFaceReachable(last, hit);
+        }
+
+        private bool PathFaceReachable(PaintPathPoint anchor, TexturePaintSurface.Hit hit)
+        {
+            if (anchor.Face == hit.Face) return true;
+            Vector3 start = anchor.World;
+            int revision = anchor.Surface.Surface.Revision;
+            if (pathInputAnchor != anchor || pathInputFace != hit.Face || pathInputRevision != revision ||
+                (pathInputStart - start).sqrMagnitude > 1e-14f || (pathInputEnd - hit.Point).sqrMagnitude > 1e-14f)
+            {
+                pathInputPatch.Collect(anchor.Surface, anchor.Face, start, hit.Point, hit.Face);
+                pathInputReachable = pathInputPatch.Contains(hit.Face);
+                pathInputAnchor = anchor; pathInputFace = hit.Face; pathInputRevision = revision;
+                pathInputStart = start; pathInputEnd = hit.Point;
+            }
+            return pathInputReachable;
+        }
+
+        private bool BuildSurfacePath(float step, List<PathDab> output)
+        {
+            return BuildAttachedPath(step, output, null);
+        }
+
+        private bool BuildAttachedPath(float step, List<PathDab> output, List<PaintPathPoint> diamonds)
+        {
+            output.Clear();
+            if (diamonds != null) diamonds.Clear();
+            if (!ValidatePath() || paintPath.Points.Count == 0) return false;
+            step = Mathf.Max(step, PathRoughLength() / PathMaximumSamples, 1e-6f);
+            var firstPatch = new TexturePaintPathPatch();
+            var lastPatch = new TexturePaintPathPatch();
+            var travel = new TexturePaintPathPatch();
+            var knots = new List<PaintPathPoint>();
+            var segments = new List<int>();
+            for (int i = 0; i < paintPath.Points.Count; i++)
+            {
+                knots.Add(paintPath.Points[i]); segments.Add(i);
+                if (i < paintPath.SegmentCount)
+                    foreach (var bend in paintPath.Segments[i].Bends) { knots.Add(bend); segments.Add(i); }
+            }
+            output.Add(AnchorDab(knots[0]));
+            int count = knots.Count;
+            int spanCount = paintPath.Closed ? count : count - 1;
+            for (int span = 0; span < spanCount; span++)
+            {
+                int segment = segments[span];
+                PaintPathPoint a = knots[span], b = knots[(span + 1) % count];
+                Vector3 start = a.World, end = b.World;
+                var bends = paintPath.Segments[segment].Bends;
+                bool first = a == paintPath.Points[segment];
+                if (first && diamonds != null) diamonds.Add(bends.Count > 0 ? bends[0] : null);
+                firstPatch.Collect(a.Surface, a.Face, start, end);
+                bool cross = a.Surface != b.Surface;
+                if (cross) lastPatch.Collect(b.Surface, b.Face, end, start);
+                bool attached = cross || firstPatch.Contains(b.Face);
+
+                Vector3 before = (span > 0 || paintPath.Closed) ? knots[(span - 1 + count) % count].World : 2 * start - end;
+                Vector3 after = (span + 2 < count || paintPath.Closed) ? knots[(span + 2) % count].World : 2 * end - start;
+                if (!pathSmooth && bends.Count > 1)
+                {
+                    if (first) before = 2 * start - end;
+                    if (b == paintPath.Points[(segment + 1) % paintPath.Points.Count]) after = 2 * end - start;
+                }
+                // Sample the old line/Bezier/spline over each pinned span. An even sample count
+                // gives the movable diamond an actual triangle halfway along an unbent segment.
+                float length = Vector3.Distance(start, end);
+                int samples = 2 * Mathf.Clamp(Mathf.CeilToInt(length / (2 * step)), 1, 10000);
+                Vector3 outwardA = a.Outward, outwardB = b.Outward;
+                for (int j = 1; attached && j < samples; j++)
+                {
+                    float t = j / (float)samples;
+                    Vector3 world;
+                    if (pathSmooth || bends.Count > 1) world = PaintPathCurve.CatmullRom(before, start, end, after, t);
+                    else if (bends.Count == 1) world = PaintPathCurve.ThroughHandle(paintPath.Points[segment].World,
+                        bends[0].World, paintPath.Points[(segment + 1) % paintPath.Points.Count].World, (first ? t : t + 1f) * .5f);
+                    else world = Vector3.Lerp(start, end, t);
+                    Vector3 outward = Vector3.Lerp(outwardA, outwardB, t).normalized;
+                    if (outward.sqrMagnitude < .5f) outward = output[output.Count - 1].Hit.Normal;
+                    PathDab previous = output[output.Count - 1];
+                    float reach = Vector3.Distance(world, previous.Hit.Point) + Mathf.Max(step * 2f, .00001f);
+                    float best = float.MaxValue; bool under = false;
+                    TexturePaintSurface owner = null;
+                    var hit = new TexturePaintSurface.Hit();
+                    a.Surface.FindPathSample(firstPatch, world, outward, previous.Surface, previous.Hit, travel, reach, pathScratch, ref best, ref under, ref owner, ref hit);
+                    if (cross) b.Surface.FindPathSample(lastPatch, world, outward, previous.Surface, previous.Hit, travel, reach, pathScratch, ref best, ref under, ref owner, ref hit);
+                    if (owner == null) { attached = false; break; }
+                    output.Add(new PathDab { Surface = owner, Hit = hit });
+                    if (diamonds != null && bends.Count == 0 && j == samples / 2)
+                        diamonds[segment] = PaintPathPoint.FromHit(owner, hit);
+                }
+                PathDab last = output[output.Count - 1], pinned = AnchorDab(b);
+                if (attached && last.Surface == b.Surface) attached = travel.CanReach(b.Surface, last.Hit, pinned.Hit);
+                if (!attached)
+                {
+                    if (diamonds == null) { output.Clear(); return false; }
+                    pinned.BreakBefore = true;
+                }
+                output.Add(pinned);
+            }
+            return true;
+        }
+
         private List<PathDab> PreviewSurfacePath()
         {
-            if (!ValidatePath() || paintPath.Points.Count == 0) { pathSurface.Clear(); pathSurfaceKey.Clear(); return pathSurface; }
+            if (!ValidatePath() || paintPath.Points.Count == 0)
+            { pathSurface.Clear(); pathSurfaceKey.Clear(); pathDiamonds.Clear(); return pathSurface; }
             PathShapeKey(pathSurfaceKeyNow);
             bool same = pathSurfaceKeyNow.Count == pathSurfaceKey.Count;
             for (int i = 0; same && i < pathSurfaceKey.Count; i++) if (pathSurfaceKey[i] != pathSurfaceKeyNow[i]) same = false;
             if (!same)
             {
-                BuildSurfacePath(PathPreviewStep, pathSurface);
-                BuildDiamondPositions();
+                BuildAttachedPath(PathPreviewStep, pathSurface, pathDiamonds);
                 pathSurfaceKey.Clear(); pathSurfaceKey.AddRange(pathSurfaceKeyNow);
             }
             return pathSurface;
         }
 
-        // By Claude (0.43.65): where each segment's diamond is drawn. A bent segment's
-        // diamond is its handle (on the fabric). An unbent one sits on the fabric under the
-        // middle of its line, not on the straight line through the mesh.
-        private readonly List<Vector3> pathDiamonds = new List<Vector3>();
-        private void BuildDiamondPositions()
+        private bool TryPathDiamondPoint(int segment, out PaintPathPoint point)
         {
-            pathDiamonds.Clear();
-            var surfaces = new List<TexturePaintSurface>();
-            foreach (var point in paintPath.Points) if (!surfaces.Contains(point.Surface)) surfaces.Add(point.Surface);
-            for (int i = 0; i < paintPath.SegmentCount; i++)
-            {
-                if (paintPath.Segments[i].Bends.Count > 0) { pathDiamonds.Add(paintPath.Segments[i].Bends[0].World); continue; }
-                PaintPathPoint a = paintPath.Points[i], b = paintPath.Points[(i + 1) % paintPath.Points.Count];
-                Vector3 middle = paintPath.Midpoint(i);
-                float half = (b.World - a.World).magnitude * .5f;
-                TexturePaintSurface owner; TexturePaintSurface.Hit hit;
-                if (TexturePaintSurface.PlacePathPoint(surfaces, middle, a.Outward + b.Outward, half, Mathf.Max(half * .1f, 1e-5f), middle, pathScratch, out owner, out hit))
-                    pathDiamonds.Add(hit.Point);
-                else pathDiamonds.Add(middle);
-            }
-        }
-
-        private Vector3 DiamondPosition(int segment)
-        {
-            PreviewSurfacePath();
-            return segment < pathDiamonds.Count ? pathDiamonds[segment] : paintPath.Handle(segment);
+            point = segment >= 0 && segment < pathDiamonds.Count ? pathDiamonds[segment] : null;
+            return point != null && point.Valid;
         }
 
         // The path on the mesh as screen points; false when part of it is behind the camera.
@@ -144,7 +208,7 @@ namespace ClothingFitPreview
             foreach (var dab in PreviewSurfacePath())
             {
                 bool front; Vector2 p = GuiPoint(camera, dab.Hit.Point, out front);
-                if (!front) { output.Clear(); return false; }
+                if (!front || dab.BreakBefore) { output.Clear(); return false; }
                 output.Add(p);
             }
             return output.Count > 0;
@@ -161,7 +225,7 @@ namespace ClothingFitPreview
                 for (int i = 1; i < dabs.Count; i++)
                 {
                     Vector3 a = dabs[i - 1].Hit.Point, b = dabs[i].Hit.Point;
-                    if ((b - a).magnitude > jump) continue;
+                    if (dabs[i].BreakBefore || (b - a).magnitude > jump) continue;
                     bool fa, fb; Vector2 sa = GuiPoint(camera, a, out fa), sb = GuiPoint(camera, b, out fb);
                     if (!fa || !fb) continue;
                     bool facing = Vector3.Dot(dabs[i].Hit.Normal, eye - b) > 0;
