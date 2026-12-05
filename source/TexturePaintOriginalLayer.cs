@@ -142,7 +142,12 @@ namespace ClothingFitPreview
             for (var node = undo.Last; node != null; node = node.Previous)
             {
                 var change = node.Value;
-                if (change.OldResolution != null) break;
+                if (change.OldResolution != null)
+                {
+                    if (change.NewResolution.SeparatedSkinBase.HasValue)
+                        ReseedOriginalSnapshot(change.NewLayers, fresh);
+                    break;
+                }
                 if (change.Selection != null) continue;
                 if (change.OldLayers != null)
                 {
@@ -157,7 +162,12 @@ namespace ClothingFitPreview
             for (var node = redo.Last; node != null; node = node.Previous)
             {
                 var change = node.Value;
-                if (change.OldResolution != null) break;
+                if (change.OldResolution != null)
+                {
+                    if (change.OldResolution.SeparatedSkinBase.HasValue)
+                        ReseedOriginalSnapshot(change.OldLayers, fresh);
+                    break;
+                }
                 if (change.Selection != null) continue;
                 if (change.OldLayers != null)
                 {

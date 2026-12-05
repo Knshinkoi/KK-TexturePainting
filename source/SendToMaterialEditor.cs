@@ -98,11 +98,41 @@ namespace ClothingFitPreview
                 scope==0?"The selected meshes have no painted textures to send.":"No painted textures on equipped items can be sent."+skipped);
             bool separateNames=false;
             foreach(var group in plan.Slots.Values)if(group.RenameRenderer){separateNames=true;break;}
-            AskProject("Send textures to Material Editor?",
-                "Send "+plan.Slots.Count+" material properties on equipped items. "+plan.Replaced+" already have a texture."+skipped+
+            bool mainOnly;
+            bool skinArtwork=SendUsesSkinLayers(plan,out mainOnly);
+            string warning=skinArtwork
+                ? "if this texture edit was done with the purpose of producing an Overlay or underlay texture, it is highly recommended that you Export these layers as a PNG instead, otherwise these changes will become bounded to the main texture\n\n"+
+                    "Choose Export PNG → Layers only with just the layers you want visible.\n\n"+
+                    (mainOnly?"":"For other material slots, the artwork becomes part of the destination texture for that slot.\n\n")
+                : "";
+            AskProject(skinArtwork?"Overlay and Underlay layers detected":"Send textures to Material Editor?",
+                warning+"Send "+plan.Slots.Count+" material properties on equipped items. "+plan.Replaced+" already have a texture."+skipped+
                 (separateNames?"\nMaterial Editor will save distinct names for the affected character meshes so their textures can be sent separately.":"")+
                 "\nEditing will turn off. Save your card, outfit or Studio scene to keep the result.",
-                "Send textures",delegate{pendingMaterialEditorSend=plan;},null,null);
+                skinArtwork?"Continue anyway":"Send textures",delegate{pendingMaterialEditorSend=plan;},null,null);
+        }
+
+        private static bool SendUsesSkinLayers(SendPlan plan, out bool mainOnly)
+        {
+            mainOnly = true;
+            bool found = false;
+            var documents = new Dictionary<TexturePaintDocument, bool>();
+            foreach (var slot in plan.Slots.Values)
+            foreach (var member in slot.Members)
+            {
+                var doc = member.Document;
+                bool usesSkin;
+                if (!documents.TryGetValue(doc, out usesSkin))
+                {
+                    usesSkin = doc.HasVisibleSkinArtwork();
+                    documents.Add(doc, usesSkin);
+                }
+                if (!usesSkin) continue;
+                found = true;
+                if (slot.Property != "_MainTex") { mainOnly = false; return true; }
+                break;
+            }
+            return found;
         }
 
         private static string SendSkipped(SendPlan plan)

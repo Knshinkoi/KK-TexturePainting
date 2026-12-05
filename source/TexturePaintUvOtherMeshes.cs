@@ -131,7 +131,8 @@ namespace ClothingFitPreview
             for (int i = 0; i < others.Count; i++)
             {
                 var mesh = meshes[i]; int otherSlot = others[i].Slot;
-                if (!mesh || otherSlot < 0 || otherSlot >= mesh.subMeshCount || mesh.GetTopology(otherSlot) != MeshTopology.Triangles) continue;
+                int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, otherSlot);
+                if (submesh < 0 || mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
                 int channel = gloss ? channels[i] : defaultChannel;
                 Vector2[] uv = gloss && mapped[i] != null ? mapped[i] : (channel == 1 ? mesh.uv2 : mesh.uv);
                 if (uv == null || uv.Length != mesh.vertexCount) continue;
@@ -143,7 +144,7 @@ namespace ClothingFitPreview
                     Vector2 scale, offset; Texture texture;
                     PaintTextureMapping(material, document.Property, out scale, out offset, out texture);
                     bool repeat = !texture || texture.wrapMode == TextureWrapMode.Repeat;
-                    int[] triangles = mesh.GetTriangles(otherSlot);
+                    int[] triangles = mesh.GetTriangles(submesh);
                     EnsureWorkspaceGrowth((long)uv.Length * 8 + (long)triangles.Length * 16);
                     lines.AddRange(TexturePaintUvGuideMath.BuildUvLines(uv, triangles, scale, offset, repeat));
                 }
@@ -160,7 +161,14 @@ namespace ClothingFitPreview
         private sealed class UvEditPart
         {
             internal Renderer Renderer; internal Mesh Mesh; internal int Offset, Count;
+            // One material binding per triangle set. An extra render pass shares the same editable UVs.
             internal readonly List<int> Slots = new List<int>();
+            internal bool IncludesSubmesh(int submesh)
+            {
+                foreach (int index in Slots)
+                    if (PaintingMeshIdentity.SubmeshForMaterial(Mesh, index) == submesh) return true;
+                return false;
+            }
         }
         private readonly List<UvEditPart> uvParts = new List<UvEditPart>();
         private int uvMainCount;
@@ -190,7 +198,8 @@ namespace ClothingFitPreview
                         string reason;
                         if (!ClothingUvController.CanEdit(character, other.Renderer, out reason)) { why = reason; continue; }
                         var mesh = ClothingUvController.MeshForRenderer(other.Renderer);
-                        if (!mesh || other.Slot < 0 || other.Slot >= mesh.subMeshCount || mesh.GetTopology(other.Slot) != MeshTopology.Triangles)
+                        int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, other.Slot);
+                        if (submesh < 0 || mesh.GetTopology(submesh) != MeshTopology.Triangles)
                         { why = "its material slot has no triangle faces"; continue; }
                         Material material = MultiOriginalMaterial(other.Renderer, other.Slot);
                         if (!material) { why = "its material is unavailable"; continue; }
@@ -206,10 +215,10 @@ namespace ClothingFitPreview
                         if (part != null)
                         {
                             // Another material slot of a mesh that is already included.
-                            if (part.Slots.Contains(other.Slot)) continue;
+                            if (part.IncludesSubmesh(submesh)) continue;
                             part.Slots.Add(other.Slot);
                             int at = uvParts.IndexOf(part);
-                            var joined = new List<int>(faces[at]); joined.AddRange(mesh.GetTriangles(other.Slot));
+                            var joined = new List<int>(faces[at]); joined.AddRange(mesh.GetTriangles(submesh));
                             faces[at] = joined.ToArray();
                             continue;
                         }
@@ -217,7 +226,7 @@ namespace ClothingFitPreview
                         if (values == null || values.Length != mesh.vertexCount) { why = "it has no coordinates in this UV set"; continue; }
                         part = new UvEditPart { Renderer = other.Renderer, Mesh = mesh, Count = values.Length };
                         part.Slots.Add(other.Slot);
-                        uvParts.Add(part); faces.Add(mesh.GetTriangles(other.Slot)); uvs.Add(values);
+                        uvParts.Add(part); faces.Add(mesh.GetTriangles(submesh)); uvs.Add(values);
                     }
                     finally { if (why != null) skipped.Add(other.Renderer.name + " (" + why + ")"); }
                 }

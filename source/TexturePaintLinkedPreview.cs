@@ -103,7 +103,21 @@ namespace ClothingFitPreview
             bool refreshLinked=mode==0&&overlay&&(document.Companion!=null||(paintOvertex1&&!mainTransparency));
             if(refreshLinked)refreshedOverlay=TexturePaintMaterialMapping.CreateOverlaySurface(target,slot,mapping,
                 document.Companion!=null?document.Companion.Width:overlay.width,document.Companion!=null?document.Companion.Height:overlay.height);
-            byte[] pixels=ReplacementBase(document,input);
+            byte[] pixels;
+            if (document.HasSeparatedSkinBase)
+            {
+                int part = SkinPart(target, slot);
+                if (part == 0 || SkinMainIsReplaced(part))
+                {
+                    Message("Kept the separated skin base. The current material has its own Main texture.");
+                    return;
+                }
+                byte[] underOnly, full, overOnly;
+                CaptureSkinLayerStages(part, document.AtlasBaseWidth, document.AtlasBaseHeight, false, false,
+                    out pixels, out underOnly, out full, out overOnly);
+                if (document.AtlasExpanded) pixels = document.AtlasReplacementBase(pixels);
+            }
+            else pixels = ReplacementBase(document, input);
             byte[] overlayPixels=!refreshLinked?null:document.Companion!=null?ReplacementBase(document.Companion,overlay):ReadPaintPixels(overlay);
             if(mode==0&&overlayPixels!=null&&document.Companion==null)
             {

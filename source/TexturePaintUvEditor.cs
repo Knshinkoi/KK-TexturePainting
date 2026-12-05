@@ -48,11 +48,12 @@ namespace ClothingFitPreview
             string reason;
             if (!ClothingUvController.CanEdit(character,target,out reason)) throw new InvalidOperationException(reason);
             var mesh = CurrentUvMesh();
-            if (!mesh || slot < 0 || slot >= mesh.subMeshCount || mesh.GetTopology(slot) != MeshTopology.Triangles)
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, slot);
+            if (submesh < 0 || mesh.GetTopology(submesh) != MeshTopology.Triangles)
                 throw new InvalidOperationException("Choose a material slot with triangle faces.");
             var uvs = uvActiveChannel == 1 ? mesh.uv2 : mesh.uv;
             if (uvs.Length != mesh.vertexCount) throw new InvalidOperationException("This mesh has no coordinates in the chosen UV set.");
-            var faces = mesh.GetTriangles(slot);
+            var faces = mesh.GetTriangles(submesh);
             EnsureWorkspaceGrowth(48L*uvs.Length + 48L*faces.Length);
             Texture texture;
             PaintTextureMapping(SourceMaterial(),document.Property,out uvScale,out uvOffset,out texture);

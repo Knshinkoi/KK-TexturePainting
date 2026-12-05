@@ -6,8 +6,10 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## Install
 
+**Download 0.50.207 in English** · [Koikatu (KK) ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.207/KK_TexturePainting_0.50.207_EN.zip) · [Koikatsu Sunshine (KKS) ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.207/KKS_TexturePainting_0.50.207_EN.zip)
+
 1. Close the game and CharaStudio. Use BepInEx, the API for your game (KKAPI or KKSAPI), and the corresponding ExtensibleSaveFormat from BepisPlugins. Install Material Editor for your game to keep finished textures on a character card, outfit or Studio item.
-2. Extract the plugin ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). The [KK English release](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.200) contains the KK build. If you have the all-editions bundle, open the inner ZIP for your game and language first.
+2. Extract the ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). When updating, replace both DLLs together.
 3. Check that your game’s plugin (`KK_TexturePainting.dll` or `KKS_TexturePainting.dll`) and `TexturePaintingGpu.dll` sit together in `BepInEx/plugins/TexturePainting/`. If you previously used the full Clothing Fit plugin, back up and disable its DLL before starting the standalone painter. The two plugins register the same character data controller.
 
 ## Paint your first garment
@@ -20,6 +22,7 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## What you can do
 
+- **Edit skin artwork as layers.** Choose **Layers → New layer from → Overlay & Underlay** to bring in the character’s skin artwork. On the body or face Main texture, the underlay sits beneath the overlay, with existing paint above both. Each imported layer starts locked. To save a separate overlay image, leave just the desired layers visible and choose **Export PNG → Layers only**.
 - **Paint a custom shader texture.** Use the silver arrow beside the texture tabs and enter the slot name from Material Editor, such as `HeightTex`. Paint or bake Noise into RGB or an individual channel. With several materials checked, painting uses the same slot name on each eligible material. **Select by color → Match colors from** can read this map while you paint another texture. Open custom maps before moving a UV island so its artwork moves with the compatible maps.
 - **Paint and retouch.** Use a brush for individual strokes or **Drag paint** to fill a rectangle with sharp or soft edges. **Clone** copies a detail from another spot. Its **Heal** option blends the copied fabric detail into the surrounding color. **Also paint the lining** lets a 3D stroke reach the inside of a garment when you paint color or transparency.
 - **Work with layers and selections.** Import an image as a decal, transform or tile a pattern inside a selection, or repeat it along a path on the model. **Image file → Project across checked garments** puts one image on the model like a slide projector: each checked garment takes its part inside its own UVs, as a new layer, and one Undo removes them all. Layer masks let you hide and restore artwork. **Clip to layer below** is useful for keeping shading inside a logo.

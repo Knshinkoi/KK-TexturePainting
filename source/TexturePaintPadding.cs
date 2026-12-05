@@ -143,7 +143,7 @@ namespace ClothingFitPreview
                         Mesh mesh=skin?skin.sharedMesh:filter?filter.sharedMesh:null;
                         if(!mesh||mesh.subMeshCount<1||mesh.vertexCount<1)throw new InvalidOperationException("A shared material user has no readable mesh.");
                         // Unity can repeat the last submesh for extra materials.
-                        int submesh=Math.Min(index,mesh.subMeshCount-1);
+                        int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,index);
                         if(mesh.GetTopology(submesh)!=MeshTopology.Triangles)throw new InvalidOperationException("A shared material uses non-triangle geometry.");
                         int[] triangles=mesh.GetTriangles(submesh);
                         if(triangles.Length%3!=0)throw new InvalidOperationException("A shared material has incomplete triangles.");

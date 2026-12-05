@@ -325,8 +325,8 @@ namespace ClothingFitPreview
             bool[] sourceExclusion, ref long work)
         {
             Mesh mesh = MeshOf(renderer);
-            if (!mesh || mesh.subMeshCount == 0) throw new InvalidOperationException("a texture user has no readable mesh");
-            int sub = Math.Min(slot, mesh.subMeshCount - 1);
+            int sub = PaintingMeshIdentity.SubmeshForMaterial(mesh, slot);
+            if (sub < 0) throw new InvalidOperationException("a texture user has no readable mesh");
             if (mesh.GetTopology(sub) != MeshTopology.Triangles) throw new InvalidOperationException("non-triangle texture user");
             int[] indices = mesh.GetTriangles(sub);
             Vector2[][] sets = { mesh.uv, mesh.uv2, mesh.uv3, mesh.uv4 };

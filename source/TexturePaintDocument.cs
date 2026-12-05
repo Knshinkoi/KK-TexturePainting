@@ -9,6 +9,8 @@ using System.Text;
 
 namespace ClothingFitPreview
 {
+    internal enum SkinLayerSource : byte { None, Overlay, Underlay }
+
     // Sparse RGBA paint + independent per-channel coverage. Coverage is not
     // texture alpha: erasing RGB must never cut holes in the garment.
     internal sealed class TexturePaintLayer
@@ -17,6 +19,12 @@ namespace ClothingFitPreview
         internal bool Visible = true, Locked;
         // Set at the operation that created the layer; restoring a project is not an import.
         internal bool Imported;
+        internal SkinLayerSource SkinSource;
+        // A real component of this document's separated skin. Independent copies
+        // keep the badge but cannot stand in for a deleted native component.
+        internal bool IsNativeSkinLayer;
+        internal bool LinearSkinBlend;
+        internal bool UsesLinearSkinBlend { get { return LinearSkinBlend && Blend == 0; } }
         internal float Opacity = 1, Saturation = 1;
         // By Claude (0.43.71): Brightness -1..1 (0 unchanged), Contrast 0..2 (1 unchanged).
         internal float Brightness = 0, Contrast = 1;
@@ -54,13 +62,16 @@ namespace ClothingFitPreview
                 Visible = Visible, Locked = Locked, Opacity = Opacity, Saturation = Saturation, Hue = Hue,
                 LockTransparency = LockTransparency, Brightness = Brightness, Contrast = Contrast,
                 IsMask = IsMask, MaskInverted = MaskInverted, ClipToBelow = ClipToBelow,
-                Blend = Blend, IsOriginal = IsOriginal, Imported = Imported, Baked = Baked, ContentPixels = 0
+                Blend = Blend, IsOriginal = IsOriginal, Imported = Imported, Baked = Baked, SkinSource = SkinSource, ContentPixels = 0
             };
         }
         internal TexturePaintLayer Copy()
         {
             var copy = new TexturePaintLayer(Name) { Visible = Visible, Locked = Locked, Imported = Imported, Opacity = Opacity, Saturation = Saturation, Hue = Hue, LockTransparency = LockTransparency, Baked = Baked, Blend = Blend, Brightness = Brightness, Contrast = Contrast, ContentPixels = ContentPixels, IsOriginal = IsOriginal, IsMask = IsMask, MaskInverted = MaskInverted, ClipToBelow = ClipToBelow, ShowTint = ShowTint };
             if (Differs != null) copy.Differs = new HashSet<int>(Differs);
+            copy.SkinSource = SkinSource;
+            copy.IsNativeSkinLayer = IsNativeSkinLayer;
+            copy.LinearSkinBlend = LinearSkinBlend;
             copy.PathRepeatOwner = PathRepeatOwner;
             copy.CloneIdentity = CloneIdentity;
             copy.LinkGroupId = LinkGroupId;
@@ -78,6 +89,9 @@ namespace ClothingFitPreview
         internal int Width { get; private set; }
         internal int Height { get; private set; }
         internal byte[] Original { get; private set; }
+        // A body/face Main texture whose stored skin artwork has been separated into paint layers.
+        // The live material contains the dressed skin and cannot be used to refresh this base.
+        internal bool HasSeparatedSkinBase { get; private set; }
         // Tool choices last for this open texture. New custom slots start with RGB.
         internal int CustomPaintChannel;
         internal int CustomNoiseChannel = -1;
@@ -230,6 +244,8 @@ namespace ClothingFitPreview
         }
         internal GpuSnapshot CreateGpuSnapshot()
         {
+            if (!TexturePaintGpuNative.SupportsLinearSkinBlend && Layers.Exists(layer => layer.Visible && layer.UsesLinearSkinBlend))
+                throw new NotSupportedException("The installed GPU helper predates linear skin blending. This texture uses CPU painting.");
             if (HasMasksOrClips && !TexturePaintGpuNative.SupportsLayerMasks) // By Claude (0.50.109)
                 throw new InvalidOperationException("Layer masks and Clip to layer below need the TexturePaintingGpu.dll that came with this version. Install both files together, or switch the painting engine to CPU.");
             int tileCount = columns * ((Height + TileSize - 1) / TileSize);
@@ -1059,7 +1075,7 @@ namespace ClothingFitPreview
                 {
                     var layer = Layers[li];
                     byte[] tile; if (!layer.Visible || layer == TransformHidden || layer.Opacity <= 0 || !layer.Tiles.TryGetValue(key, out tile)) continue;
-                    composeTiles[count] = tile; composeBlend[count] = layer.Blend; composeSaturation[count] = layer.Saturation; composeHue[count] = layer.Hue; composeBrightness[count] = layer.Brightness; composeContrast[count] = layer.Contrast;
+                    composeTiles[count] = tile; composeBlend[count] = layer.UsesLinearSkinBlend ? -1 : layer.Blend; composeSaturation[count] = layer.Saturation; composeHue[count] = layer.Hue; composeBrightness[count] = layer.Brightness; composeContrast[count] = layer.Contrast;
                     composeKind[count] = layer.Saturation != 1 || layer.Hue != 0 ? 2 : layer.Brightness == 0 && layer.Contrast == 1 ? 0 : 1; // By Claude (0.50.12)
                     composeTable[count] = composeKind[count] == 1 && li < MaxLayers ? LayerTable(li, layer.Brightness, layer.Contrast) : null;
                     if (composeKind[count] == 1 && composeTable[count] == null) composeKind[count] = 2;
@@ -1081,10 +1097,15 @@ namespace ClothingFitPreview
                         else if(kind==1){float[] table=composeTable[layer];sr=table[tile[local]];sg=table[tile[local+1]];sb=table[tile[local+2]];}
                         else Adjust(tile,local,composeHue[layer],composeSaturation[layer],composeBrightness[layer],composeContrast[layer],out sr,out sg,out sb);
                         int mode=composeBlend[layer]; // By Claude (0.43.95): blend with what is under the layer
-                        if(mode!=0){sr=BlendChannel(mode,r,sr);sg=BlendChannel(mode,g,sg);sb=BlendChannel(mode,b,sb);}
-                        r += (sr - r) * tile[local + 4] * opacity;
-                        g += (sg - g) * tile[local + 5] * opacity;
-                        b += (sb - b) * tile[local + 6] * opacity;
+                        if (mode == -1)
+                            BlendSkinRgb(ref r, ref g, ref b, sr, sg, sb, tile[local+4]*opacity, tile[local+5]*opacity, tile[local+6]*opacity);
+                        else
+                        {
+                            if(mode!=0){sr=BlendChannel(mode,r,sr);sg=BlendChannel(mode,g,sg);sb=BlendChannel(mode,b,sb);}
+                            r += (sr - r) * tile[local + 4] * opacity;
+                            g += (sg - g) * tile[local + 5] * opacity;
+                            b += (sb - b) * tile[local + 6] * opacity;
+                        }
                         a += (tile[local + 3] - a) * tile[local + 7] * opacity;
                     }
                     byte red=RoundByte(r), green=RoundByte(g), blue=RoundByte(b), alpha=RoundByte(a);
@@ -1166,6 +1187,7 @@ namespace ClothingFitPreview
                 bool exactAtlas = AtlasColumns==0 || AtlasRows==0 || (Companion!=null && (Companion.AtlasColumns==0 || Companion.AtlasRows==0));
                 int version = exactAtlas ? 10 : AtlasExpanded || (Companion != null && Companion.AtlasExpanded) ? 9 : masked ? 8 : shifted ? 7 : blended ? 6 : adjusted ? 5 : 4;
                 if (UvBaseCoverage != null || (Companion != null && Companion.UvBaseCoverage != null)) version = 11;
+                if (HasSeparatedSkinBase) version = 12;
                 writer.Write("ClothingFitPaint"); writer.Write(version); WriteDocument(writer, version);
                 writer.Write(Companion != null); if (Companion != null) Companion.WriteDocument(writer, version);
                 if (HasLayerOrigins || (Companion != null && Companion.HasLayerOrigins))
@@ -1180,13 +1202,14 @@ namespace ClothingFitPreview
         // Previous readers finish after the companion document. Keep the origin metadata
         // after both stacks so they can still open the artwork, including the overtex1 paint.
         private static readonly byte[] LayerOriginTag = { (byte)'C', (byte)'F', (byte)'O', (byte)'1' };
-        private bool HasLayerOrigins { get { return Layers.Exists(layer => layer.Imported || layer.Baked); } }
+        private bool HasLayerOrigins { get { return Layers.Exists(layer => layer.Imported || layer.Baked || layer.SkinSource != SkinLayerSource.None || layer.LinearSkinBlend); } }
 
         private void WriteLayerOrigins(BinaryWriter writer)
         {
             writer.Write((byte)Layers.Count);
             foreach (var layer in Layers)
-                writer.Write((byte)((layer.Imported ? 1 : 0) | (layer.Baked ? 2 : 0)));
+                writer.Write((byte)((layer.Imported ? 1 : 0) | (layer.Baked ? 2 : 0) | ((int)layer.SkinSource << 2) |
+                    (layer.IsNativeSkinLayer ? 16 : 0) | (layer.LinearSkinBlend ? 32 : 0)));
         }
 
         private void ReadLayerOrigins(BinaryReader reader)
@@ -1197,6 +1220,9 @@ namespace ClothingFitPreview
                 byte flags = reader.ReadByte();
                 layer.Imported = (flags & 1) != 0;
                 layer.Baked = (flags & 2) != 0;
+                layer.SkinSource = (SkinLayerSource)((flags >> 2) & 3);
+                layer.IsNativeSkinLayer = HasSeparatedSkinBase && (flags & 16) != 0 && layer.SkinSource != SkinLayerSource.None;
+                layer.LinearSkinBlend = (flags & 32) != 0;
             }
         }
 
@@ -1209,6 +1235,7 @@ namespace ClothingFitPreview
             }
             else if (version == 9) { writer.Write(AtlasColumns); writer.Write(AtlasRows); writer.Write(atlasRepeats); }
             writer.Write(Identity ?? ""); writer.Write(Property ?? ""); writer.Write(Original.Length); writer.Write(Original);
+            if (version >= 12) writer.Write(HasSeparatedSkinBase);
             if (version >= 11)
             {
                 writer.Write(UvBaseCoverage != null);
@@ -1246,7 +1273,7 @@ namespace ClothingFitPreview
             using (var reader = new BinaryReader(compressed))
             {
                 if (ReadBoundedString(reader,64) != "ClothingFitPaint") throw new IOException("This is not a supported Clothing Fit texture-edits file.");
-                int version = reader.ReadInt32(); if (version < 1 || version > 11) throw new IOException("This texture-edits file uses a newer format.");
+                int version = reader.ReadInt32(); if (version < 1 || version > 12) throw new IOException("This texture-edits file uses a newer format.");
                 long reservedPaint = 0;
                 TexturePaintDocument doc = ReadDocument(reader, expectedIdentity, expectedProperty, reservePixels, reservePaint, ref reservedPaint, version);
                 if (version >= 2 && reader.ReadBoolean())
@@ -1295,6 +1322,11 @@ namespace ClothingFitPreview
                 if(reservePixels!=null)reservePixels(width,height);
                 byte[] bytes = ReadExact(reader, length);
                 var doc = new TexturePaintDocument(width, height, bytes, identity, property, true) { LoadedFromFile = true, atlasX=axisX,atlasY=axisY, atlasRepeats = repeats };
+                if (version >= 12 && reader.ReadBoolean())
+                {
+                    if (property != "_MainTex") throw new IOException("A separated skin base requires a Main texture.");
+                    doc.HasSeparatedSkinBase = true;
+                }
                 if (version >= 11 && reader.ReadBoolean())
                 {
                     int countBytes = (width * height + 7) / 8;

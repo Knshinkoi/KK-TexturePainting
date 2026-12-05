@@ -72,6 +72,18 @@ namespace ClothingFitPreview
 
         private static readonly GUIContent ImportedLayerBadge = new GUIContent("imported", "Artwork from an imported image or saved layer file.");
         private static readonly GUIContent BakedLayerBadge = new GUIContent("baked", "Artwork created with Bake effects.");
+        private static readonly GUIContent OverlayLayerBadge = new GUIContent("Overlay", "Copied from the character’s body overlay.");
+        private static readonly GUIContent UnderlayLayerBadge = new GUIContent("Underlay", "Copied from the character’s body underlay.");
+
+        private static GUIContent SourceImageBadge(TexturePaintLayer layer)
+        {
+            switch (layer.SkinSource)
+            {
+                case SkinLayerSource.Overlay: return OverlayLayerBadge;
+                case SkinLayerSource.Underlay: return UnderlayLayerBadge;
+                default: return layer.Imported ? ImportedLayerBadge : null;
+            }
+        }
 
         private void DrawLayerRow(int i, UiTheme theme)
         {
@@ -79,7 +91,8 @@ namespace ClothingFitPreview
             bool active = i == document.OwnerIndex(document.ActiveLayer), hasPaint = document.LayerHasContent(i); // By Claude (0.50.109): also while painting its mask
             GUIStyle row = (i & 1) == 0 ? theme.LayerRow : theme.LayerRowAlternate;
             row = active ? theme.LayerRowActive : layer.IsOriginal ? theme.LayerRowBase : row;
-            bool separateTags = layersWidth < 430f && (LinkLive(layer) || (layer.Imported && layer.Baked)); // By Claude (0.50.109): LinkLive
+            GUIContent sourceBadge = SourceImageBadge(layer);
+            bool separateTags = layersWidth < 430f && (LinkLive(layer) || (sourceBadge != null && layer.Baked));
             if (separateTags) { GUILayout.BeginVertical(row); GUILayout.BeginHorizontal(); }
             else GUILayout.BeginHorizontal(row);
             bool clippedRow = layer.ClipToBelow && document.CanClipAt(i); // By Claude (0.50.109): clipped layers are indented with a blue mark
@@ -91,7 +104,7 @@ namespace ClothingFitPreview
             { Rect thumb = GUILayoutUtility.GetLastRect(); Color c = GUI.color; GUI.color = Color.white; GUI.DrawTexture(new Rect(thumb.x - 1, thumb.y + 1, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.DrawTexture(new Rect(thumb.x - 1, thumb.yMax + 2, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.color = c; }
             DrawMaskThumb(i, theme);
             string origin = layer.IsOriginal ? "An editable copy of the texture at the bottom of the stack. Unlock it to paint, tint, smear or erase. Erasing restores the untouched texture. Lowering opacity fades your edits back to it. Unlock and delete this layer to return to the untouched texture. " :
-                (layer.Imported ? ImportedLayerBadge.tooltip + " " : "") + (layer.Baked ? BakedLayerBadge.tooltip + " " : "");
+                (sourceBadge != null ? sourceBadge.tooltip + " " : "") + (layer.Baked ? BakedLayerBadge.tooltip + " " : "");
             string state = hasPaint ? "This layer contains paint or changed channel values. Hiding it or setting opacity to zero does not empty it. Click to work on it."
                 : "No painted pixels on this texture or its paired overtex1 layer.";
             GUIStyle nameStyle = active ? theme.LayerNameActive : layer.Visible ? theme.LayerName : theme.LayerNameMuted;
@@ -136,7 +149,14 @@ namespace ClothingFitPreview
 
         private static void DrawLayerOriginBadges(TexturePaintLayer layer, UiTheme theme)
         {
-            if (layer.Imported) GUILayout.Label(ImportedLayerBadge, theme.LayerTagImported, GUILayout.ExpandWidth(false));
+            var sourceBadge = SourceImageBadge(layer);
+            if (sourceBadge != null)
+            {
+                var style = theme.LayerTagImported;
+                if (layer.SkinSource == SkinLayerSource.Overlay) style = theme.LayerTagOverlay;
+                if (layer.SkinSource == SkinLayerSource.Underlay) style = theme.LayerTagUnderlay;
+                GUILayout.Label(sourceBadge, style, GUILayout.ExpandWidth(false));
+            }
             if (layer.Baked) GUILayout.Label(BakedLayerBadge, theme.LayerTagBaked, GUILayout.ExpandWidth(false));
         }
 
@@ -344,7 +364,7 @@ namespace ClothingFitPreview
         private bool scrollToPathSettings;
         private static readonly string[] LayerGroupNames = { "New layer from", "Change this layer", "Effects from the mesh", "Whole stack" };
         private static readonly string[] LayerGroupHints = {
-            "Start a new layer from the base texture, an image file, or selected artwork on the active layer.",
+            "Start a layer from the base texture, an image file, a selection, or the character’s body or face artwork.",
             "Transform or recolor the selected layer, or repeat its artwork along a path.",
             "Bake shading, relief, grain and other effects into a new layer.",
             "Actions on all the layers together." };
@@ -369,6 +389,8 @@ namespace ClothingFitPreview
                 if (GUILayout.Button(new GUIContent(" Selection on layer", theme.IconCopy,
                         selectedArea ? "Copy the selected artwork from the active layer to a new layer above it." : "Select an area of this texture first."), theme.LayerGroupButton))
                     Attempt(delegate { CopySelectedLayerArea(true); rename = document.Active.Name; layerRenaming = false; });
+                GUI.enabled = canCombine && character && !ChangingCheckedTargetsBlocked && !finishStroke;
+                DrawSkinLayerImport(theme);
             }
             else if (g == 1)
             {

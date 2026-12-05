@@ -24,7 +24,7 @@ namespace ClothingFitPreview
 
         private static Type controllerType, texTypeType, additionalType;
         private static PropertyInfo storageProperty, additionalListProperty, additionalTexture, additionalOverlayType, additionalOrder, additionalTag;
-        private static MethodInfo storageGetTexture, setOverlayTex, updateTexture;
+        private static MethodInfo storageGetTexture, setOverlayTex, updateTexture, getOverlays, isShown, applyOverlays;
         private static readonly HashSet<long> hidden = new HashSet<long>();
 
         internal static void Initialize()
@@ -51,7 +51,10 @@ namespace ClothingFitPreview
                 additionalListProperty = controllerType.GetProperty("AdditionalTextures", Any);
                 setOverlayTex = controllerType.GetMethod("SetOverlayTex", Any, null, new[] { typeof(byte[]), texTypeType }, null);
                 updateTexture = controllerType.GetMethod("UpdateTexture", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static, null, new[] { typeof(ChaControl), texTypeType }, null);
-                var getOverlays = controllerType.GetMethod("GetOverlayTextures", Any, null, new[] { texTypeType }, null);
+                getOverlays = controllerType.GetMethod("GetOverlayTextures", Any, null, new[] { texTypeType }, null);
+                isShown = controllerType.GetMethod("IsShown", Any, null, new[] { texTypeType }, null);
+                applyOverlays = controllerType.GetMethod("ApplyOverlays", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic,
+                    null, new[] { typeof(RenderTexture), typeof(IEnumerable<Texture2D>) }, null);
                 storageGetTexture = storageProperty == null ? null : storageProperty.PropertyType.GetMethod("GetTexture", Any, null, new[] { texTypeType }, null);
                 additionalTexture = additionalType.GetProperty("Texture");
                 additionalOverlayType = additionalType.GetProperty("OverlayType");
@@ -116,6 +119,39 @@ namespace ClothingFitPreview
             if (controller == null) return null;
             var storage = storageProperty.GetValue(controller, null);
             return storage == null ? null : storageGetTexture.Invoke(storage, new[] { TypeValue(type) }) as Texture2D;
+        }
+
+        internal static bool StoredShown(ChaControl character, int type)
+        {
+            var controller = Controller(character);
+            if (controller == null || isShown == null)
+                throw new InvalidOperationException("The Skin Overlay Mod cannot report whether the skin artwork is visible.");
+            return (bool)isShown.Invoke(controller, new[] { TypeValue(type) });
+        }
+
+        internal static List<Texture2D> OtherSkinTextures(ChaControl character, int type, Texture2D stored)
+        {
+            var controller = Controller(character);
+            if (controller == null || applyOverlays == null)
+                throw new InvalidOperationException("The Skin Overlay Mod cannot render the skin artwork.");
+            if (hidden.Contains(HiddenKey(controller, type)))
+                throw new SkinCaptureMismatchException("A direct " + (type == BodyOver || type == BodyUnder ? "body" : "face") +
+                    " skin edit is already previewing this artwork.");
+            var ordered = (IEnumerable<Texture2D>)getOverlays.Invoke(controller, new[] { TypeValue(type) });
+            var others = new List<Texture2D>(ordered);
+            // KSOX returns the visible stored texture first, then additional textures in draw order.
+            if (stored && StoredShown(character, type))
+            {
+                if (others.Count == 0 || others[0] != stored)
+                    throw new SkinCaptureMismatchException("Another skin effect changed the order of the character's artwork.");
+                others.RemoveAt(0);
+            }
+            return others;
+        }
+
+        internal static void ApplySkinTextures(RenderTexture destination, List<Texture2D> textures)
+        {
+            if (textures.Count != 0) applyOverlays.Invoke(null, new object[] { destination, textures });
         }
 
         // png null removes the overlay of this type for the current outfit.
@@ -518,7 +554,8 @@ namespace ClothingFitPreview
         {
             if (PaintAcrossCheckedMeshes || !target) return;
             int part = SkinPart(target, slot);
-            if (part == 0) return;
+            // Body artwork is now available from New layer from. Keep the face workflow here.
+            if (part != 2) return;
             SkinOverlayBridge.Initialize();
             bool before = GUI.enabled;
             GUILayout.BeginHorizontal();

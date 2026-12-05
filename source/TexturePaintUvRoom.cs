@@ -202,14 +202,21 @@ namespace ClothingFitPreview
                 var mesh = ClothingUvController.MeshForRenderer(piece);
                 if (!mesh) continue;
                 int materialCount = piece.sharedMaterials.Length;
+                int previousSubmesh=-1;
+                int[] previousFaces=null;
                 for (int index=0; index<materialCount; index++)
                 {
                     var material=MultiOriginalMaterial(piece,index);
                     if (!material) continue;
                     var member=new RoomSlot { Piece=piece, Slot=index, Mesh=mesh, Material=material };
-                    // A renderer can draw its last submesh with additional materials.
-                    int sub=Math.Min(index,mesh.subMeshCount-1);
-                    if (sub>=0 && mesh.isReadable && mesh.GetTopology(sub)==MeshTopology.Triangles) member.Faces=mesh.GetTriangles(sub);
+                    // Additional passes share the UV geometry but each owns its material maps.
+                    int sub=PaintingMeshIdentity.SubmeshForMaterial(mesh,index);
+                    if (sub!=previousSubmesh)
+                    {
+                        previousSubmesh=sub;
+                        previousFaces=sub>=0 && mesh.isReadable && mesh.GetTopology(sub)==MeshTopology.Triangles ? mesh.GetTriangles(sub) : null;
+                    }
+                    member.Faces=previousFaces;
                     DescribeRoomMaps(member);
                     slots.Add(member);
                 }
@@ -235,7 +242,7 @@ namespace ClothingFitPreview
                 if(ownerPart==CharacterUvPart.Body || ownerPart==CharacterUvPart.Face)
                     throw new InvalidOperationException("A body or face shares one of these working textures and needs its own UV mapping.");
                 CheckExtraRoomMaps(owner,constants);
-                if (owner.Faces==null || owner.Slot>=owner.Mesh.subMeshCount) throw new InvalidOperationException("A material sharing this layout uses an unsupported submesh.");
+                if (owner.Faces==null) throw new InvalidOperationException("A material sharing this layout uses an unsupported submesh.");
                 if (owner.Mesh.subMeshCount>owner.Piece.sharedMaterials.Length)
                     throw new InvalidOperationException("A mesh sharing this layout has submeshes without material assignments.");
                 var mesh=plan.Meshes.Find(m=>m.Piece==owner.Piece);
@@ -246,6 +253,7 @@ namespace ClothingFitPreview
                     mesh.After=(Vector2[])mesh.Before.Clone();
                     plan.Meshes.Add(mesh);
                 }
+                bool newFaces=!mesh.Slots.Exists(previous=>previous.Faces==owner.Faces);
                 mesh.Slots.Add(owner);
                 var local=new List<int>();
                 if (owner.Piece==plan.IslandOwner)
@@ -256,7 +264,7 @@ namespace ClothingFitPreview
                         if (count!=0 && count!=3) throw new InvalidOperationException("The island shares vertices with neighbouring faces. Use a separate island.");
                         if(count==3) {local.Add(a);local.Add(b);local.Add(c);}
                     }
-                selectedTriangles.AddRange(local);
+                if(newFaces) selectedTriangles.AddRange(local);
                 foreach (var map in owner.Maps)
                 {
                     var image=plan.Images.Find(i=>RoomMapsShare(i.First,map));
@@ -265,7 +273,8 @@ namespace ClothingFitPreview
                         if(other.Width!=map.Width || other.Height!=map.Height || other.Repeat!=map.Repeat || other.Source!=map.Source ||
                             (map.Known!=null && other.Known!=null && other.Known!=map.Known))
                             throw new InvalidOperationException("Two slots have conflicting edits or sampling settings for the same material texture.");
-                    image.Owners.Add(map); image.SelectedFaces.AddRange(local);
+                    if(!image.Owners.Exists(previous=>previous.Owner.Faces==owner.Faces)) image.SelectedFaces.AddRange(local);
+                    image.Owners.Add(map);
                 }
             }
             // Some garments assign a 2 × 2 solid fallback normal or mask. Its

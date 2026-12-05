@@ -68,8 +68,9 @@ namespace ClothingFitPreview
             if (!preferGpu || !exportPadding) return false;
             if (UsesHairGlossShaderMapping(material, document.Property)) return true;
             Mesh mesh = ClothingUvController.MeshForRenderer(target);
-            if (!mesh || !mesh.isReadable || slot < 0 || slot >= mesh.subMeshCount ||
-                mesh.GetTopology(slot) != MeshTopology.Triangles || surface.UvChannel != uvChannel)
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, slot);
+            if (submesh < 0 || !mesh.isReadable ||
+                mesh.GetTopology(submesh) != MeshTopology.Triangles || surface.UvChannel != uvChannel)
                 return true;
             Vector2 scale, offset;
             Texture texture;
@@ -84,7 +85,7 @@ namespace ClothingFitPreview
                 Vector2 current = canvasSeamUvs[i], captured = surface.UV[i];
                 if (current.x != captured.x || current.y != captured.y) return true;
             }
-            mesh.GetTriangles(canvasSeamIndices, slot);
+            mesh.GetTriangles(canvasSeamIndices, submesh);
             if (canvasSeamIndices.Count != surface.Triangles.Length) return true;
             for (int i = 0; i < canvasSeamIndices.Count; i++)
                 if (canvasSeamIndices[i] != surface.Triangles[i]) return true;

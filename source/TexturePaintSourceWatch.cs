@@ -329,6 +329,9 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException(doc.Property==HairGlossProperty
                     ? "The assigned Hair gloss image was removed. Your layers were kept. Restore the image to resume painting."
                     : "The assigned "+doc.Property+" image was removed. Your layers were kept. Restore the image or save and close these edits to start a blank texture.");
+            // The assigned skin includes the card artwork. Manual Refresh can rebuild
+            // a clean skin from the generator; a material rebind alone cannot.
+            if (doc.HasSeparatedSkinBase) return null;
             if(texture.width!=doc.Width || texture.height!=doc.Height)
             {
                 // Consult the receipt before reading a differently sized image.

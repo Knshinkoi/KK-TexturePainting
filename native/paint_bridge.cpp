@@ -27,6 +27,7 @@
 #include <MainPadSeams.h>
 #include <MainGatherTiles.h>
 #include <MainInspect.h>
+#include <MainInspectModel.h>
 #include <MainSelectionPicture.h> // By Claude (2026-11-18b)
 #include <algorithm>
 #include <cstring>
@@ -87,6 +88,7 @@ struct Record {
  std::vector<int32_t> keys;std::vector<unsigned char> tiles;
  std::unordered_map<int,int> cancellations;
  void* preview=nullptr;void* transparency=nullptr;void* inspection=nullptr;void* selectionPicture=nullptr; // By Claude (2026-11-18b): + selection picture
+ void* modelInspection=nullptr;
  std::vector<uint32_t> selectionWords;int selectionSequence=0; // By Claude (2026-11-18a): newest finished brush-selection copy
 };
 std::mutex queueMutex,renderMutex;std::deque<Command> queue;
@@ -114,7 +116,7 @@ public:
 };
 struct BvhNode {float lo[3];uint32_t escape;float hi[3];uint32_t first,count,pad0,pad1,pad2;};
 static_assert(sizeof(BvhNode)==48,"BVH ABI");
-struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,alignment[3];};
+struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,modelDirtyBit,alignment[2];};
 static_assert(sizeof(Constants)==224,"Constants ABI");
 struct Job {uint32_t triangle,start;};
 struct PreviewResource {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11ShaderResourceView> srv;ComPtr<ID3D11UnorderedAccessView> uav;};
@@ -212,6 +214,9 @@ struct State {
  Buffer normalBefore; Buffer original,before,active,owners,amounts,composite,triangles,jobs,seams,layerInfo,indices,tiles,surface,bvh,shape,shapeMips,smear,dirty,transparencyBase,pixelSelection;
  Buffer visibility[2];float visibilityView[2][3]={};bool visibilityValid[2]={};int nextVisibility=0;
  ComPtr<ID3D11Buffer> cb;PreviewResource preview,transparencyPreview,inspectionPreview;
+ PreviewResource modelInspectionPreview;
+ ComPtr<ID3D11ComputeShader> inspectModel;
+ bool modelInspectionPending=false,modelInspectionUnavailable=false;
  Constants constants={};int width,height,stroke=0,committed=0,cancelled=0,dabs=0;
  uint32_t previousDabFirst=0,previousDabEnd=0;
  bool normalCaptured=false; bool open=false,ready=false,srgb=false,layerPriorityPadding=false;int inspectionMode=-1;size_t triangleCapacity=0,jobCapacity=0;
@@ -222,6 +227,7 @@ struct State {
   size_t count=(size_t)width*height;active=Make(8,count,nullptr,true);before=Make(8,count,nullptr,false);owners=Make(4,count,nullptr,true);amounts=Make(4,count,nullptr,true);composite=Make(4,count,nullptr,true);
   constants.brush.width=width;constants.brush.height=height;constants.columns=(width+31)/32;
   dirty=Make(4,constants.columns*((height+31)/32),nullptr,true);
+  const UINT clean[4]={};context->ClearUnorderedAccessViewUint(dirty.uav.Get(),clean);
   D3D11_BUFFER_DESC desc={};desc.ByteWidth=sizeof(Constants);desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_CONSTANT_BUFFER;Check(device->CreateBuffer(&desc,nullptr,&cb),"Create brush constants");
   preview=Texture();
  }
@@ -245,10 +251,18 @@ struct State {
   D3D11_SHADER_RESOURCE_VIEW_DESC srv={};srv.Format=DXGI_FORMAT_UNKNOWN;srv.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;srv.Buffer.NumElements=(UINT)count;Check(device->CreateShaderResourceView(result.resource.Get(),&srv,&result.srv),"Create paint buffer view");
   if(writable){D3D11_UNORDERED_ACCESS_VIEW_DESC uav={};uav.Format=DXGI_FORMAT_UNKNOWN;uav.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;uav.Buffer.NumElements=(UINT)count;Check(device->CreateUnorderedAccessView(result.resource.Get(),&uav,&result.uav),"Create writable paint buffer");}return result;
  }
- PreviewResource Texture(bool thumbnail=false){
+ PreviewResource Texture(bool thumbnail=false,bool linear=false,bool optional=false){
   PreviewResource result;D3D11_TEXTURE2D_DESC desc={};desc.Width=thumbnail?256:width;desc.Height=thumbnail?256:height;desc.MipLevels=1;desc.ArraySize=1;desc.Format=DXGI_FORMAT_R8G8B8A8_TYPELESS;desc.SampleDesc.Count=1;desc.Usage=D3D11_USAGE_DEFAULT;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS;
-  Check(device->CreateTexture2D(&desc,nullptr,&result.texture),"Create live paint preview");D3D11_SHADER_RESOURCE_VIEW_DESC srv={};srv.Format=srgb&&!thumbnail?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;Check(device->CreateShaderResourceView(result.texture.Get(),&srv,&result.srv),"Create live preview view");
-  D3D11_UNORDERED_ACCESS_VIEW_DESC uav={};uav.Format=DXGI_FORMAT_R8G8B8A8_UNORM;uav.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2D;Check(device->CreateUnorderedAccessView(result.texture.Get(),&uav,&result.uav),"Create live preview output");return result;
+  auto allocated=[&](HRESULT hr,const char* operation){
+   if(optional&&hr==E_OUTOFMEMORY)return false;
+   Check(hr,operation);return true;
+  };
+  if(!allocated(device->CreateTexture2D(&desc,nullptr,&result.texture),"Create live paint preview"))return {};
+  D3D11_SHADER_RESOURCE_VIEW_DESC srv={};srv.Format=srgb&&!thumbnail&&!linear?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_R8G8B8A8_UNORM;srv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srv.Texture2D.MipLevels=1;
+  if(!allocated(device->CreateShaderResourceView(result.texture.Get(),&srv,&result.srv),"Create live preview view"))return {};
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uav={};uav.Format=DXGI_FORMAT_R8G8B8A8_UNORM;uav.ViewDimension=D3D11_UAV_DIMENSION_TEXTURE2D;
+  if(!allocated(device->CreateUnorderedAccessView(result.texture.Get(),&uav,&result.uav),"Create live preview output"))return {};
+  return result;
  }
  void Upload(const Buffer& buffer,const void* data,size_t bytes){D3D11_BOX box={0,0,0,(UINT)bytes,1,1};context->UpdateSubresource(buffer.resource.Get(),0,&box,data,0,0);}
  void BindConstants(const Constants& values){
@@ -263,8 +277,48 @@ struct State {
  void Unbind(){ID3D11ShaderResourceView* srvs[30]={};ID3D11UnorderedAccessView* uavs[8]={};context->CSSetShaderResources(0,30,srvs);context->CSSetUnorderedAccessViews(0,8,uavs,nullptr);}
  void DispatchImage(ID3D11ComputeShader* shader){Bind();context->CSSetShader(shader,nullptr,0);context->Dispatch((width+15)/16,(height+15)/16,1);Unbind();}
  void Pad(bool full){if(!constants.seams)return;constants.fullPadding=(full?1u:0u)|(layerPriorityPadding?2u:0u);Bind();context->CSSetShader(padding.Get(),nullptr,0);context->Dispatch((constants.seams+63)/64,1,1);Unbind();}
- void Inspect(){if(inspectionMode<0||!ready)return;if(!inspectionPreview.texture)inspectionPreview=Texture(true);constants.unused1=(uint32_t)inspectionMode;Bind();ID3D11UnorderedAccessView* view=inspectionPreview.uav.Get();context->CSSetUnorderedAccessViews(6,1,&view,nullptr);context->CSSetShader(inspect.Get(),nullptr,0);context->Dispatch(16,16,1);Unbind();}
- void Compose(){DispatchImage(compose.Get());Pad(true);Inspect();}
+ void FlushModelInspection(bool full=false){
+  if(!constants.modelDirtyBit || (!full && !modelInspectionPending))return;
+  if(!inspectModel){
+   HRESULT hr=device->CreateComputeShader(MainInspectModelBytecode,sizeof(MainInspectModelBytecode),nullptr,&inspectModel);
+   if(hr!=E_OUTOFMEMORY)Check(hr,"Create 3D channel shader");
+  }
+  if(inspectModel&&!modelInspectionPreview.texture)modelInspectionPreview=Texture(false,true,true);
+  if(!modelInspectionPreview.texture){
+   modelInspectionUnavailable=true;modelInspectionPending=false;constants.modelDirtyBit=0;
+   return;
+  }
+  Constants args=constants;
+  args.unused0=full?1u:0u;
+  args.unused1=(uint32_t)(inspectionMode-8);
+  Bind(&args);
+  ID3D11UnorderedAccessView* view=modelInspectionPreview.uav.Get();
+  context->CSSetUnorderedAccessViews(6,1,&view,nullptr);
+  context->CSSetShader(inspectModel.Get(),nullptr,0);
+  context->Dispatch(constants.columns,(height+31)/32,1);
+  Unbind();
+  modelInspectionPending=false;
+ }
+ void Inspect(bool full=false){
+  if(inspectionMode<0||!ready)return;
+  if(inspectionMode>=9){
+   if(modelInspectionUnavailable)return;
+   if(full)FlushModelInspection(true);
+   else modelInspectionPending=true;
+   return;
+  }
+  if(!inspectionPreview.texture)inspectionPreview=Texture(true);
+  Constants args=constants;args.unused1=(uint32_t)inspectionMode;Bind(&args);
+  ID3D11UnorderedAccessView* view=inspectionPreview.uav.Get();context->CSSetUnorderedAccessViews(6,1,&view,nullptr);
+  context->CSSetShader(inspect.Get(),nullptr,0);context->Dispatch(16,16,1);Unbind();
+ }
+ void SetInspectionMode(int mode){
+  inspectionMode=mode;
+  if(mode<9){modelInspectionPending=false;modelInspectionUnavailable=false;modelInspectionPreview=PreviewResource();}
+  constants.modelDirtyBit=mode>=9&&!modelInspectionUnavailable?2u:0u;
+  Inspect(true);
+ }
+ void Compose(){DispatchImage(compose.Get());Pad(true);Inspect(true);}
  void Reset(const Command& c){
   if(open)throw std::runtime_error("Finish the current stroke before changing layers.");
   ClearLookup();
@@ -393,7 +447,7 @@ struct State {
   constants.transparency=data.empty()?0:1;transparencyBase=data.empty()?Buffer():Make(4,(size_t)width*height,data.data(),false);
   if(!data.empty()&&!transparencyPreview.texture)transparencyPreview=Texture();if(ready)Compose();
  }
- void Begin(int id){if(!ready||open)throw std::runtime_error("The GPU target is not ready for another stroke.");ClearLookup();context->CopyResource(before.resource.Get(),active.resource.Get());normalCaptured=false;const UINT zero[4]={};context->ClearUnorderedAccessViewUint(amounts.uav.Get(),zero);context->ClearUnorderedAccessViewUint(dirty.uav.Get(),zero);stroke=id;open=true;committed=cancelled=0;}
+ void Begin(int id){if(!ready||open)throw std::runtime_error("The GPU target is not ready for another stroke.");FlushModelInspection();ClearLookup();context->CopyResource(before.resource.Get(),active.resource.Get());normalCaptured=false;const UINT zero[4]={};context->ClearUnorderedAccessViewUint(amounts.uav.Get(),zero);context->ClearUnorderedAccessViewUint(dirty.uav.Get(),zero);stroke=id;open=true;committed=cancelled=0;}
  Buffer* VisibilityFor(const float* view){
   for(int i=0;i<2;i++)if(visibilityValid[i]&&std::memcmp(visibilityView[i],view,3*sizeof(float))==0)return &visibility[i];
   int index=nextVisibility;nextVisibility=(nextVisibility+1)%2;
@@ -571,14 +625,14 @@ struct State {
   D3D11_BUFFER_DESC desc={};desc.ByteWidth=buffer.bytes;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;ComPtr<ID3D11Buffer> staging;Check(device->CreateBuffer(&desc,nullptr,&staging),"Allocate changed paint readback");context->CopyResource(staging.Get(),buffer.resource.Get());D3D11_MAPPED_SUBRESOURCE mapped={};Check(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped),"Read changed paint tiles");std::vector<unsigned char> result(buffer.bytes);std::memcpy(result.data(),mapped.pData,result.size());context->Unmap(staging.Get(),0);return result;
  }
  void Commit(int id,std::vector<int32_t>& keys,std::vector<unsigned char>& values){
-  if(!open||stroke!=id)throw std::runtime_error("This stroke is no longer current.");keys.clear();values.clear();auto flags=Read(dirty);for(size_t i=0;i<flags.size()/4;i++){uint32_t value;std::memcpy(&value,flags.data()+i*4,4);if(value)keys.push_back((int32_t)i);}
+  if(!open||stroke!=id)throw std::runtime_error("This stroke is no longer current.");keys.clear();values.clear();auto flags=Read(dirty);for(size_t i=0;i<flags.size()/4;i++){uint32_t value;std::memcpy(&value,flags.data()+i*4,4);if(value&1u)keys.push_back((int32_t)i);}
   if(!keys.empty()){
    Buffer keyBuffer=Make(4,keys.size(),keys.data(),false),packed=Make(8,keys.size()*1024,nullptr,true);constants.unused0=(uint32_t)keys.size();Bind();ID3D11ShaderResourceView* k=keyBuffer.srv.Get();context->CSSetShaderResources(14,1,&k);ID3D11UnorderedAccessView* output=packed.uav.Get();context->CSSetUnorderedAccessViews(7,1,&output,nullptr);context->CSSetShader(gather.Get(),nullptr,0);context->Dispatch((uint32_t)keys.size(),1,1);Unbind();values=Read(packed);
   }
   ClearLookup();ClearClone();open=false;committed=id;
  }
  int Cancel(int id){if(id==cancelled)return 1;if((open&&stroke==id)||(!open&&committed==id)){context->CopyResource(active.resource.Get(),before.resource.Get());ClearLookup();ClearClone();open=false;committed=0;cancelled=id;Compose();return 1;}return 2;}
- uint64_t Bytes()const{uint64_t sum=(uint64_t)width*height*4*(1+(transparencyPreview.texture?1:0))+(inspectionPreview.texture?256u*256u*4u:0u);for(auto p:{&original,&normalBefore,&before,&active,&owners,&amounts,&composite,&triangles,&jobs,&seams,&layerInfo,&indices,&tiles,&surface,&bvh,&shape,&shapeMips,&smear,&dirty,&transparencyBase,&pixelSelection,&texelMask,&alphaFaces,&alphaMaps,&alphaBytes,&visibility[0],&visibility[1],&selectionBits,&cloneView,&cloneFaces,&cloneAddresses,&cloneInk,&clonePixelCache,&smearTaps,&smearResults,&lookupFaces,&lookupWords,&lookupChart,&lookupReceiver,&lookupLocations,&lookupGrid,&lookupEntries})sum+=p->bytes;return sum+sizeof(Constants)+(uint64_t)(selectionReads.size()+spareReads.size())*selectionBits.bytes+(selectionPicture.texture?(uint64_t)width*height*4:0);}
+ uint64_t Bytes()const{uint64_t sum=(uint64_t)width*height*4*(1+(transparencyPreview.texture?1:0)+(modelInspectionPreview.texture?1:0))+(inspectionPreview.texture?256u*256u*4u:0u);for(auto p:{&original,&normalBefore,&before,&active,&owners,&amounts,&composite,&triangles,&jobs,&seams,&layerInfo,&indices,&tiles,&surface,&bvh,&shape,&shapeMips,&smear,&dirty,&transparencyBase,&pixelSelection,&texelMask,&alphaFaces,&alphaMaps,&alphaBytes,&visibility[0],&visibility[1],&selectionBits,&cloneView,&cloneFaces,&cloneAddresses,&cloneInk,&clonePixelCache,&smearTaps,&smearResults,&lookupFaces,&lookupWords,&lookupChart,&lookupReceiver,&lookupLocations,&lookupGrid,&lookupEntries})sum+=p->bytes;return sum+sizeof(Constants)+(uint64_t)(selectionReads.size()+spareReads.size())*selectionBits.bytes+(selectionPicture.texture?(uint64_t)width*height*4:0);}
 };
 void ErrorLocked(const std::shared_ptr<Record>& r,const char* text){if(r)r->error=text;}
 std::shared_ptr<Record> FindLocked(int id){auto at=records.find(id);return at==records.end()?nullptr:at->second;}
@@ -695,7 +749,7 @@ void __stdcall RenderEvent(int){
    else if(c.kind==Kind::Create){ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;c.anchor->GetDevice(&device);device->GetImmediateContext(&context);ContextState restore(context.Get());r->gpu.reset(new State(c.anchor.Get(),c.width,c.height,c.srgb!=0));}
    else{
     if(!r->gpu)throw std::runtime_error("The GPU painting context is unavailable.");State& s=*r->gpu;ContextState restore(s.context.Get());
-    switch(c.kind){case Kind::CloneSource:s.SetClone(c);break;case Kind::Reset:s.ClearClone();s.Reset(c);break;case Kind::Geometry:s.Geometry(c);break;case Kind::Refit:s.Refit(c);break;case Kind::Shape:s.Shape(c);break;case Kind::Selection:s.Selection(c);break;case Kind::TexelMask:s.SetTexelMask(c);break;case Kind::Seams:s.Seams(c.pairs,c.active!=0);break;case Kind::Transparency:s.Transparency(c.bytes);break;case Kind::Inspection:s.inspectionMode=c.active;s.Inspect();break;case Kind::Begin:s.Begin(c.stroke);break;case Kind::Dab:if(c.groupedSmear)RunGroupedSmear(*c.groupedSmear);else s.Dab(c);break;
+    switch(c.kind){case Kind::CloneSource:s.SetClone(c);break;case Kind::Reset:s.ClearClone();s.Reset(c);break;case Kind::Geometry:s.Geometry(c);break;case Kind::Refit:s.Refit(c);break;case Kind::Shape:s.Shape(c);break;case Kind::Selection:s.Selection(c);break;case Kind::TexelMask:s.SetTexelMask(c);break;case Kind::Seams:s.Seams(c.pairs,c.active!=0);break;case Kind::Transparency:s.Transparency(c.bytes);break;case Kind::Inspection:s.SetInspectionMode(c.active);break;case Kind::Begin:s.Begin(c.stroke);break;case Kind::Dab:if(c.groupedSmear)RunGroupedSmear(*c.groupedSmear);else s.Dab(c);break;
     case Kind::SelectionTarget:s.SetSelectionTarget(c);break;case Kind::SelectDab:s.SelectDab(c);break;case Kind::SelectionRead:s.RequestSelection(c.sequence);break; // By Claude (2026-11-18a)
     case Kind::SelectionLook:s.SetSelectionLook(c);break; // By Claude (2026-11-18b)
     case Kind::Commit:{std::vector<int32_t> keys;std::vector<unsigned char> values;s.Commit(c.stroke,keys,values);std::lock_guard<std::mutex> lock(queueMutex);r->keys=std::move(keys);r->tiles=std::move(values);r->status.readbackSequence=c.sequence;r->status.changedTiles=(int)r->keys.size();break;}
@@ -727,7 +781,7 @@ void __stdcall RenderEvent(int){
     part.status.ready=state&&state->ready;part.status.strokeOpen=state&&state->open;
     part.status.processedDabs=state?state->dabs:0;part.status.gpuBytes=state?state->Bytes():0;
     part.preview=state?state->preview.srv.Get():nullptr;part.transparency=state?state->transparencyPreview.srv.Get():nullptr;
-    part.inspection=state?state->inspectionPreview.srv.Get():nullptr;part.selectionPicture=state?state->selectionPicture.srv.Get():nullptr;
+    part.modelInspection=state?state->modelInspectionPreview.srv.Get():nullptr;part.inspection=state?state->inspectionPreview.srv.Get():nullptr;part.selectionPicture=state?state->selectionPicture.srv.Get():nullptr;
    });
   }
   if(Milliseconds(start)>=2.0)break;
@@ -739,17 +793,22 @@ void __stdcall RenderEvent(int){
   try{std::vector<uint32_t> words;int done=r->gpu->PollSelection(words);if(done){std::lock_guard<std::mutex> lock(queueMutex);r->selectionWords.swap(words);r->selectionSequence=done;}}
   catch(const std::exception& error){std::lock_guard<std::mutex> lock(queueMutex);r->error=error.what();r->status.failed=1;}
  }
- // By Claude (2026-11-18b): redraw selection pictures that changed (once per event).
+ // Refresh all changed 3D channel tiles once after this event's batch of dabs.
+ // Grouped strokes can mark several documents in a single queued command.
  std::vector<std::shared_ptr<Record>> drawing;
- {std::lock_guard<std::mutex> lock(queueMutex);for(auto& entry:records)if(entry.second->gpu&&entry.second->gpu->pictureDirty)drawing.push_back(entry.second);}
+ {std::lock_guard<std::mutex> lock(queueMutex);for(auto& entry:records){
+   auto* state=entry.second->gpu.get();
+   if(state&&(state->pictureDirty||state->modelInspectionPending))drawing.push_back(entry.second);
+ }}
  for(auto& r:drawing){
-  try{ContextState restore(r->gpu->context.Get());r->gpu->DrawSelectionPicture();}
+  try{ContextState restore(r->gpu->context.Get());r->gpu->DrawSelectionPicture();r->gpu->FlushModelInspection();}
   catch(const std::exception& error){std::lock_guard<std::mutex> lock(queueMutex);r->error=error.what();r->status.failed=1;}
  }
 }
 bool Finite(const void* values,size_t count){const float* p=(const float*)values;for(size_t i=0;i<count;i++)if(!std::isfinite(p[i]))return false;return true;}
 }
 CFMP_API int __cdecl CFMP_GetAbiVersion(){return 0x00220006;}
+CFMP_API int __cdecl CFMP_GetLinearSkinBlendVersion(){return 1;}
 #include "brush_box.inl"
 #include "smear_lookup.inl"
 CFMP_API int __cdecl CFMP_GetGroupedSmearVersion(){return 1;}
@@ -894,7 +953,7 @@ CFMP_API int __cdecl CFMP_SetColorShape(int id,const void* rgba,int width,int he
 CFMP_API int __cdecl CFMP_SetSeamMapWithLayerPriority(int id,const uint32_t* pairs,int count,int layerPriority)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||count<0||count>r->width*r->height||(!pairs&&count))return -1;Command c;c.kind=Kind::Seams;c.id=id;c.active=layerPriority?1:0;if(count)c.pairs.assign(pairs,pairs+(size_t)count*2);return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_SetSeamMap(int id,const uint32_t* pairs,int count){return CFMP_SetSeamMapWithLayerPriority(id,pairs,count,0);}
 CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCount)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||byteCount<0||(byteCount&&(byteCount!=r->width*r->height*4||!rgba)))return -1;Command c;c.kind=Kind::Transparency;c.id=id;if(byteCount)c.bytes.assign((const unsigned char*)rgba,(const unsigned char*)rgba+byteCount);return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
-CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||mode< -1||mode>5)return -1;Command c;c.kind=Kind::Inspection;c.id=id;c.active=mode;return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
+CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||mode< -1||mode>12||(mode>5&&mode<9))return -1;Command c;c.kind=Kind::Inspection;c.id=id;c.active=mode;return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_BeginStroke(int id)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||r->producerOpen)return -1;Command c;c.kind=Kind::Begin;c.id=id;c.stroke=nextSequence;int sequence=EnqueueLocked(std::move(c),r);if(sequence>0){r->producerStroke=sequence;r->producerOpen=true;r->status.readbackSequence=0;r->status.changedTiles=0;r->keys.clear();r->tiles.clear();}return sequence;} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_SetCloneSource(int id,const CfmpCloneView* view,const CfmpCloneFace* faces,int faceCount,const int* donors,int donorCount)try {
  std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);
@@ -990,6 +1049,7 @@ CFMP_API void __cdecl CFMP_GetStatus(int id,CfmpStatus* status){if(!status)retur
 CFMP_API void* __cdecl CFMP_GetPreviewTexture(int id){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);return r?r->preview:nullptr;}
 CFMP_API void* __cdecl CFMP_GetTransparencyTexture(int id){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);return r?r->transparency:nullptr;}
 CFMP_API void* __cdecl CFMP_GetInspectionTexture(int id){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);return r?r->inspection:nullptr;}
+CFMP_API void* __cdecl CFMP_GetModelInspectionTexture(int id){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);return r?r->modelInspection:nullptr;}
 CFMP_API int __cdecl CFMP_CopyChangedTiles(int id,int32_t* keys,int keyCapacity,void* bytes,int byteCapacity){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||!r->status.readbackSequence||keyCapacity<(int)r->keys.size()||byteCapacity<(int)r->tiles.size()||(!keys&&!r->keys.empty())||(!bytes&&!r->tiles.empty()))return -1;if(!r->keys.empty())std::memcpy(keys,r->keys.data(),r->keys.size()*4);if(!r->tiles.empty())std::memcpy(bytes,r->tiles.data(),r->tiles.size());int copied=(int)r->keys.size();std::vector<int32_t>().swap(r->keys);std::vector<unsigned char>().swap(r->tiles);return copied;}
 CFMP_API int __cdecl CFMP_GetError(int id,char* destination,int capacity){std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);std::string error=r?r->error:"GPU context unavailable.";if(destination&&capacity>0){size_t count=std::min(error.size(),(size_t)capacity-1);std::memcpy(destination,error.data(),count);destination[count]=0;}return(int)error.size()+1;}
 #include "overlay_placement.inl"

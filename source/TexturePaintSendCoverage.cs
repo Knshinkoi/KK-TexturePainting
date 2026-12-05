@@ -94,13 +94,14 @@ namespace ClothingFitPreview
             // Read the live mesh, including the character's saved UV edits. Hidden
             // variants use the same data and do not need to be activated or posed.
             var mesh=ClothingUvController.MeshForRenderer(renderer);
-            if(!mesh || !mesh.isReadable || slot<0 || slot>=mesh.subMeshCount || mesh.GetTopology(slot)!=MeshTopology.Triangles)
+            int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,slot);
+            if(submesh<0 || !mesh.isReadable || mesh.GetTopology(submesh)!=MeshTopology.Triangles)
                 throw new IOException("This material slot needs readable triangle faces.");
 
             var texture=AssignedPaintTexture(material,property);
             var scale=material.GetTextureScale(property);
             var offset=material.GetTextureOffset(property);
-            var indices=mesh.GetTriangles(slot);
+            var indices=mesh.GetTriangles(submesh);
             Vector2[] uv;
             if(property=="_overtex1")
             {

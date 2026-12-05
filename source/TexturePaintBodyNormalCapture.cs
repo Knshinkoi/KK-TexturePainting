@@ -15,10 +15,11 @@ namespace ClothingFitPreview
             if (!mesh) return false;
             var materials=body.sharedMaterials;
             var slots=sourceMode==7 ? FormDetailMapSlots : FormMainMapSlots;
-            for (int i=0;i<Math.Min(mesh.subMeshCount,materials.Length);i++)
+            for (int i=0;i<materials.Length;i++)
             {
+                int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,i);
                 var material=MultiOriginalMaterial(body,i);
-                if (!material || mesh.GetTopology(i)!=MeshTopology.Triangles || mesh.GetIndexCount(i)==0) continue;
+                if (!material || submesh<0 || mesh.GetTopology(submesh)!=MeshTopology.Triangles || mesh.GetIndexCount(submesh)==0) continue;
                 foreach(string prop in slots)
                 {
                     if(!material.HasProperty(prop))continue;
@@ -52,11 +53,12 @@ namespace ClothingFitPreview
             var skinMesh=ClothingUvController.MeshForRenderer(body);
             if(!skinMesh) throw new InvalidOperationException("The character's body mesh is unavailable.");
             var garmentMesh=ClothingUvController.MeshForRenderer(target);
-            if(!garmentMesh) throw new InvalidOperationException("The garment mesh is unavailable.");
+            int garmentSubmesh=PaintingMeshIdentity.SubmeshForMaterial(garmentMesh,slot);
+            if(garmentSubmesh<0) throw new InvalidOperationException("The garment mesh is unavailable.");
             var materials=body.sharedMaterials;
             int n=Math.Min(skinMesh.subMeshCount,materials.Length);
             long workBytes=(long)document.Width*document.Height*12 +
-                (long)garmentMesh.vertexCount*80+(long)garmentMesh.GetIndexCount(slot)*4;
+                (long)garmentMesh.vertexCount*80+(long)garmentMesh.GetIndexCount(garmentSubmesh)*4;
             for (int i=0;i<n;i++)
                 if (skinMesh.GetTopology(i)==MeshTopology.Triangles && skinMesh.GetIndexCount(i)!=0)
                     workBytes+=(long)skinMesh.vertexCount*64+(long)skinMesh.GetIndexCount(i)*48;
@@ -72,13 +74,17 @@ namespace ClothingFitPreview
                 for(int i=0;i<n;i++)
                 {
                     if(skinMesh.GetTopology(i)!=MeshTopology.Triangles || skinMesh.GetIndexCount(i)==0) continue;
-                    Material material=MultiOriginalMaterial(body,i);
                     var geom=RuntimeCapture.CaptureMesh(body,i);
                     NormalMapInput input=null;
-                    if(material)
+                    // Cast against each body surface once. Keep its original map when present,
+                    // then check extra material passes on that surface for a missing map.
+                    int slotEnd=i==skinMesh.subMeshCount-1 ? materials.Length : i+1;
+                    for(int sourceSlot=i; sourceSlot<slotEnd && input==null; sourceSlot++)
                     {
+                        Material material=MultiOriginalMaterial(body,sourceSlot);
+                        if(!material) continue;
                         string shader=material.shader?material.shader.name:"";
-                        var proxy=new BakePiece {Renderer=body,Slot=i};
+                        var proxy=new BakePiece {Renderer=body,Slot=sourceSlot};
                         bool standard=shader=="Standard" || shader=="Standard (Specular setup)";
                         input=CaptureFormNormalMap(proxy,geom,material,detail?FormDetailMapSlots:FormMainMapSlots,
                             detail,standard,capture,false);

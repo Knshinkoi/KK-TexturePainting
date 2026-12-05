@@ -64,10 +64,8 @@ namespace ClothingFitPreview
                 {
                     var layer = cloneEntries[i].Layer; tile = cloneEntries[i].Tile; float sr, sg, sb;
                     Adjust(tile, local, layer.Hue, layer.Saturation, layer.Brightness, layer.Contrast, out sr, out sg, out sb);
-                    if (layer.Blend != 0) { sr = BlendChannel(layer.Blend, r, sr); sg = BlendChannel(layer.Blend, g, sg); sb = BlendChannel(layer.Blend, b, sb); }
-                    r += (sr - r) * cloneWeights[i * 4];
-                    g += (sg - g) * cloneWeights[i * 4 + 1];
-                    b += (sb - b) * cloneWeights[i * 4 + 2];
+                    BlendPaintRgb(layer, ref r, ref g, ref b, sr, sg, sb,
+                        cloneWeights[i*4], cloneWeights[i*4+1], cloneWeights[i*4+2]);
                     a += (tile[local + 3] - a) * cloneWeights[i * 4 + 3];
                     cloneEntries[i] = default(ComposeEntry);
                 }
@@ -78,10 +76,8 @@ namespace ClothingFitPreview
                 if (!layer.Visible || layer == TransformHidden || layer.Opacity <= 0 || !CloneTile(layer, key, strokeStart, out tile)) continue;
                 float opacity = layer.Opacity / 255f, sr, sg, sb;
                 Adjust(tile, local, layer.Hue, layer.Saturation, layer.Brightness, layer.Contrast, out sr, out sg, out sb);
-                if (layer.Blend != 0) { sr = BlendChannel(layer.Blend, r, sr); sg = BlendChannel(layer.Blend, g, sg); sb = BlendChannel(layer.Blend, b, sb); }
-                r += (sr - r) * tile[local + 4] * opacity;
-                g += (sg - g) * tile[local + 5] * opacity;
-                b += (sb - b) * tile[local + 6] * opacity;
+                BlendPaintRgb(layer, ref r, ref g, ref b, sr, sg, sb,
+                    tile[local+4]*opacity, tile[local+5]*opacity, tile[local+6]*opacity);
                 a += (tile[local + 3] - a) * tile[local + 7] * opacity;
             }
         }

@@ -40,7 +40,7 @@ namespace ClothingFitPreview
             internal Texture Source;
             internal TextureWrapMode Wrap;
             internal FilterMode Filter;
-            internal bool UsesPadding;
+            internal bool UsesPadding, LayerPriorityPadding;
             internal ReferencePad Pad;
             internal Texture Display { get { return Generated ? (Texture)Generated : Pixels; } }
         }
@@ -541,8 +541,10 @@ namespace ClothingFitPreview
             if(pad==null || pad.Pairs==null || pad.Pairs.Length==0){ ReleaseReferencePadding(image); return doc.Composite; }
             bool allocating=image.Padded==null;
             if(allocating && doc.Composite.LongLength>WorkspaceBudget-WorkspaceBytes(false))return doc.Composite;
-            if(allocating){x0=y0=0;x1=doc.Width;y1=doc.Height;}
+            bool layerPriority = doc.UsesLayerPriorityPadding;
+            if(allocating || image.LayerPriorityPadding != layerPriority){x0=y0=0;x1=doc.Width;y1=doc.Height;}
             image.Padded=doc.PaddedPixelsInto(pad.Pairs,image.Padded,x0,y0,x1,y1);
+            image.LayerPriorityPadding=layerPriority;
             if(allocating)referenceBytes+=image.Padded.LongLength;
             return image.Padded;
         }

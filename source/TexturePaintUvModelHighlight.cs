@@ -198,7 +198,7 @@ namespace ClothingFitPreview
                 {
                     // An island may span slots with different transparency/culling.
                     var group = new List<int>();
-                    int[] triangles = part.Mesh.GetTriangles(slotIndex);
+                    int[] triangles = part.Mesh.GetTriangles(PaintingMeshIdentity.SubmeshForMaterial(part.Mesh, slotIndex));
                     for (int i = 0; i < triangles.Length; i += 3)
                         if (uvIslands.IslandOf[offset + triangles[i]] == island)
                         { group.Add(triangles[i]); group.Add(triangles[i+1]); group.Add(triangles[i+2]); }

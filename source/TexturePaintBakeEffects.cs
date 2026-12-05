@@ -952,7 +952,8 @@ namespace ClothingFitPreview
             Bounds near = new Bounds(); bool any = false;
             foreach (var piece in pieces)
             {
-                skip.Add(((long)piece.Renderer.GetInstanceID() << 8) ^ piece.Slot);
+                Mesh pieceMesh = ClothingUvController.MeshForRenderer(piece.Renderer);
+                skip.Add(GarmentGuideKey(piece.Renderer, PaintingMeshIdentity.SubmeshForMaterial(pieceMesh, piece.Slot)));
                 foreach (var p in piece.Positions) { if (!any) { near = new Bounds(p, Vector3.zero); any = true; } else near.Encapsulate(p); }
             }
             if (!any) return result;
@@ -970,14 +971,15 @@ namespace ClothingFitPreview
                 if (!mesh) continue;
                 Vector3[] points = null;
                 var materials = renderer.sharedMaterials;
-                for (int i = 0; i < Math.Min(materials.Length, mesh.subMeshCount); i++)
+                for (int i = 0; i < materials.Length; i++)
                 {
-                    if (skip.Contains(((long)renderer.GetInstanceID() << 8) ^ i)) continue;
-                    if (!PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(i) != MeshTopology.Triangles) continue;
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, i);
+                    if (submesh < 0 || skip.Contains(GarmentGuideKey(renderer, submesh))) continue;
+                    if (!PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
                     try
                     {
                         if (points == null) points = CaptureBakeVertices(renderer, mesh);
-                        int[] tris = mesh.GetTriangles(i);
+                        int[] tris = mesh.GetTriangles(submesh);
                         if (points.Length == 0 || tris.Length < 3) continue;
                         PaintCutout cut = null;
                         try { cut = ResolvePaintCutout(renderer, i, mesh, materials[i], null, true); } catch (Exception) { cut = null; }

@@ -157,10 +157,11 @@ namespace ClothingFitPreview
         {
             var pose = UvModelPoseFor(renderer, mesh, editable);
             UvModelSlot entry;
-            if (!pose.Slots.TryGetValue(index, out entry))
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, index);
+            if (!pose.Slots.TryGetValue(submesh, out entry))
             {
-                entry = new UvModelSlot { Tree = new BrushSurface(pose.Points, mesh.GetTriangles(index)), Revision = pose.Revision };
-                pose.Slots.Add(index, entry);
+                entry = new UvModelSlot { Tree = new BrushSurface(pose.Points, mesh.GetTriangles(submesh)), Revision = pose.Revision };
+                pose.Slots.Add(submesh, entry);
             }
             else if (entry.Revision != pose.Revision)
             {
@@ -240,11 +241,12 @@ namespace ClothingFitPreview
                 UvEditPart included = null;
                 foreach (var part in uvParts)
                     if (part.Renderer == renderer) { included = part; break; }
-                if (included != null && included.Slots.Count == mesh.subMeshCount) continue;
                 var materials = UvModelMaterials(renderer, mesh);
-                for (int i = 0; i < Math.Min(materials.Length, mesh.subMeshCount); i++)
+                if (included != null && included.Slots.Count == materials.Length) continue;
+                for (int i = 0; i < materials.Length; i++)
                 {
-                    if (included != null && included.Slots.Contains(i) || mesh.GetTopology(i) != MeshTopology.Triangles ||
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, i);
+                    if (included != null && included.Slots.Contains(i) || submesh < 0 || mesh.GetTopology(submesh) != MeshTopology.Triangles ||
                         !PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i])) continue;
                     BrushSurface.Hit hit;
                     try

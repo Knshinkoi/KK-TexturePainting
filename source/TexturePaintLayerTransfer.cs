@@ -20,6 +20,8 @@ namespace ClothingFitPreview
         internal static TexturePaintLayer Convert(TexturePaintLayer source, int sourceWidth, int sourceHeight, int width, int height, bool fromOverlay, bool toOverlay)
         {
             var layer = new TexturePaintLayer(source.Name) { Visible = source.Visible, Locked = source.Locked, Opacity = source.Opacity, Saturation = source.Saturation, Hue = source.Hue, LockTransparency = source.LockTransparency, Blend = source.Blend, Brightness = source.Brightness, Contrast = source.Contrast, Imported = source.Imported, Baked = source.Baked, IsMask = source.IsMask, MaskInverted = source.MaskInverted, ClipToBelow = source.ClipToBelow }; // By Claude (0.50.109): masks travel with their layer
+            layer.SkinSource = source.SkinSource;
+            layer.LinearSkinBlend = source.LinearSkinBlend;
             bool resize = sourceWidth != width || sourceHeight != height;
             bool alpha = fromOverlay != toOverlay;
             if (!resize)

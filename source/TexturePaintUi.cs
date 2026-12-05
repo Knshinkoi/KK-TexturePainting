@@ -258,7 +258,7 @@ namespace ClothingFitPreview
             GUILayout.Label(WorkPaintingCaption(),theme.MeshHeading);
             int nextMode = DrawPaintingTargetModes(theme);
             if (nextMode != mode) Attempt(delegate { ChangeViewedTexture(target, slot, nextMode, fromTextureTab:true); });
-            DrawSkinOverlayTargets(theme);
+            // New skin edits start in Layers. Existing direct-edit documents retain their actions.
             DrawOverlayActions(theme);
             if (mode == 0 && document != null)
             {

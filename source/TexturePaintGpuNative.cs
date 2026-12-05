@@ -19,6 +19,7 @@ namespace ClothingFitPreview
         internal const uint HealFlag = 16777216u;
         internal static bool SupportsClone { get; private set; }
         internal static bool SupportsLayerHue { get; private set; }
+        internal static bool SupportsLinearSkinBlend { get; private set; }
         internal static bool SupportsLayerMasks { get; private set; } // By Claude (0.50.109): stroke quality 20
         internal const uint CloneFlag = 2097152u;
         internal const uint LockTransparencyFlag = 1048576u;
@@ -59,6 +60,11 @@ namespace ClothingFitPreview
             internal ulong GpuBytes;
         }
         private const string Dll="TexturePaintingGpu.dll";
+        // The extra flag asks the helper for a channel at the working texture's dimensions.
+        internal const int ModelInspectionFlag = 8;
+        private static PointerCall modelInspection;
+        internal static bool SupportsModelInspection { get { return modelInspection != null; } }
+        internal static IntPtr ModelInspectionPreview(int id) { return modelInspection(id); }
         private static IntPtr loaded;
         private static Bindings bindings;
         private static int multiMeshVersion;
@@ -172,6 +178,8 @@ namespace ClothingFitPreview
             }
             LoadSmearLookup();
             LoadBrushBox();
+            if (GetProcAddress(loaded, "CFMP_GetModelInspectionTexture") != IntPtr.Zero)
+                modelInspection = Bind<PointerCall>("CFMP_GetModelInspectionTexture");
             SupportsAlphaGeometry=GetProcAddress(loaded,"CFMP_SetAlphaGeometry")!=IntPtr.Zero;
             int strokeQuality=GetProcAddress(loaded,"CFMP_GetStrokeQualityVersion")!=IntPtr.Zero ? Bind<VersionCall>("CFMP_GetStrokeQualityVersion")() : 0;
             SupportsStrokeQuality=strokeQuality>=1;
@@ -180,6 +188,8 @@ namespace ClothingFitPreview
             SupportsCloneLayerAndHealBlend=strokeQuality>=19;
             SupportsLining=strokeQuality>=17;
             SupportsLayerHue=strokeQuality>=14;
+            SupportsLinearSkinBlend = GetProcAddress(loaded, "CFMP_GetLinearSkinBlendVersion") != IntPtr.Zero &&
+                Bind<VersionCall>("CFMP_GetLinearSkinBlendVersion")() >= 1;
             SupportsLayerMasks=strokeQuality>=20;
             SupportsClone=strokeQuality>=16 && GetProcAddress(loaded,"CFMP_SetCloneSource")!=IntPtr.Zero;
             SupportsForeignBlockers=strokeQuality>=2;
@@ -255,8 +265,8 @@ namespace ClothingFitPreview
         internal static int SetSeams(int id,uint[] pairs,bool layerPriority)
         {
             var api=Api;
-            if(layerPriority && api.PrioritySeams==null) throw new InvalidOperationException("Install the GPU helper supplied with Texture Painting to preview moved UV edges.");
             int count=pairs==null?0:pairs.Length/2;
+            if(count>0 && layerPriority && api.PrioritySeams==null) throw new NotSupportedException("Install the GPU helper supplied with Texture Painting to preview layered UV edges.");
             using(var p=new Pin(pairs))
                 return api.PrioritySeams!=null ? api.PrioritySeams(id,p.Pointer,count,layerPriority?1:0) : api.Seams(id,p.Pointer,count);
         }

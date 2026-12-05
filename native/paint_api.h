@@ -92,6 +92,7 @@ struct CfmpStatus {
 #pragma pack(pop)
 // Contexts are independent; all D3D work runs only in the supplied render event.
 CFMP_API int __cdecl CFMP_GetAbiVersion();
+CFMP_API int __cdecl CFMP_GetLinearSkinBlendVersion();
 CFMP_API int __cdecl CFMP_GetMultiMeshVersion();
 CFMP_API int __cdecl CFMP_GetSurfaceWrapVersion();
 // By Claude (2026-11-14b): version 1 accepts flag 32768 (anti-aliased round
@@ -139,6 +140,7 @@ CFMP_API int __cdecl CFMP_SetSeamMapWithLayerPriority(int id,const uint32_t* pai
 // Optional resampled main texture for alpha-mask fallback preview. Empty clears.
 CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCount);
 // -1 hides/disables thumbnail work; 0 RGB, 1 R, 2 G, 3 B, 4 A, 5 checker transparency.
+// Modes 9..12 select R/G/B/A at the full document dimensions for 3D inspection.
 CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode);
 CFMP_API int __cdecl CFMP_BeginStroke(int id);
 CFMP_API int __cdecl CFMP_GetGroupedSmearVersion();
@@ -164,6 +166,7 @@ CFMP_API void __cdecl CFMP_GetStatus(int id,CfmpStatus* status);
 CFMP_API void* __cdecl CFMP_GetPreviewTexture(int id);
 CFMP_API void* __cdecl CFMP_GetTransparencyTexture(int id);
 CFMP_API void* __cdecl CFMP_GetInspectionTexture(int id);
+CFMP_API void* __cdecl CFMP_GetModelInspectionTexture(int id);
 // Once readbackSequence reaches Commit: returns tile count, copies sorted keys
 // and count*8192 raw bytes. Zero-coverage tiles are returned too for erasure.
 // A successful copy consumes and frees its native CPU readback storage.

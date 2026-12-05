@@ -151,6 +151,7 @@ namespace ClothingFitPreview
                     int x0,y0,x1,y1;
                     working.GetTileBounds(image.Tiles[image.NextTile++],out x0,out y0,out x1,out y1);
                     working.RecomposeRegion(x0,y0,x1,y1);
+                    UpdateRawCpuChannelRegion(working, x0, y0, x1, y1);
                     int length=(x1-x0)*(y1-y0);
                     Color32[] band;
                     if(!uploadBuffers.TryGetValue(length,out band))uploadBuffers[length]=band=new Color32[length];

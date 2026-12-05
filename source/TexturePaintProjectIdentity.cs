@@ -224,13 +224,14 @@ namespace ClothingFitPreview
         // and blendshape/bone values deliberately do not identify a UV layout.
         private static string ProjectGeometry(Mesh mesh, int slot)
         {
-            if (!mesh || slot<0 || slot>=mesh.subMeshCount) return "";
+            if (!mesh) return "";
             return HashProjectGeometry(mesh, slot, mesh.uv, mesh.uv2);
         }
 
         private static string HashProjectGeometry(Mesh mesh, int slot, Vector2[] primary, Vector2[] secondary)
         {
-            if (primary==null || primary.Length!=mesh.vertexCount || mesh.GetTopology(slot)!=MeshTopology.Triangles) return "";
+            int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,slot);
+            if (submesh<0 || primary==null || primary.Length!=mesh.vertexCount || mesh.GetTopology(submesh)!=MeshTopology.Triangles) return "";
             using (var stream=new MemoryStream())
             using (var writer=new BinaryWriter(stream))
             {
@@ -238,7 +239,7 @@ namespace ClothingFitPreview
                 for(int i=0;i<primary.Length;i++){writer.Write(primary[i].x);writer.Write(primary[i].y);}
                 writer.Write(secondary==null?0:secondary.Length);
                 if (secondary!=null) for(int i=0;i<secondary.Length;i++){writer.Write(secondary[i].x);writer.Write(secondary[i].y);}
-                var indices=mesh.GetTriangles(slot);
+                var indices=mesh.GetTriangles(submesh);
                 writer.Write(indices.Length);
                 foreach(int index in indices) writer.Write(index);
                 writer.Flush();
@@ -307,7 +308,7 @@ namespace ClothingFitPreview
                 status="Mesh changed";
                 if(ProjectPath(owner.Root,r)!=saved.MeshPath) continue;
                 Mesh mesh=ClothingUvController.MeshForRenderer(r);
-                if (!mesh || mesh.vertexCount!=saved.VertexCount || saved.Slot<0 || saved.Slot>=mesh.subMeshCount)continue;
+                if (!mesh || mesh.vertexCount!=saved.VertexCount)continue;
                 Material mat=MultiOriginalMaterial(r,saved.Slot);
                 if(!mat || CleanMultiMaterialName(mat.name)!=saved.Material)continue;
                 if(!mat.HasProperty(saved.Property))

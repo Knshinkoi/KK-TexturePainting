@@ -107,6 +107,7 @@ namespace ClothingFitPreview
         {
             var copy = layer.Copy();
             copy.CloneIdentity = new object();
+            copy.IsNativeSkinLayer = false;
             copy.LinkGroupId = null; copy.LinkGroupNumber = 0;
             copy.Imported = true;
             return copy;

@@ -35,8 +35,12 @@ namespace ClothingFitPreview
             Vector2 uv = Vector2.zero;
             if (multi)
             {
+                var focused = FindMultiTarget(target, slot);
+                if (focused != null)
+                    ConsiderEyedropperTarget(camera, ray, focused, checkedSlots, ref closest, ref picked, ref uv);
                 foreach (var item in multiTargets)
-                    ConsiderEyedropperTarget(camera, ray, item, checkedSlots, ref closest, ref picked, ref uv);
+                    if (item != focused)
+                        ConsiderEyedropperTarget(camera, ray, item, checkedSlots, ref closest, ref picked, ref uv);
             }
             else
             {
@@ -59,7 +63,8 @@ namespace ClothingFitPreview
             if (!item.Visible || (camera.cullingMask & (1 << item.Renderer.gameObject.layer)) == 0 ||
                 !PaintSurfaceVisibility.DrawsPaintSurface(item.Renderer, item.Original) || geometry == null ||
                 geometry.Surface == null || geometry.MissingHairGlossUvs || item.Document == null) return;
-            checkedSlots.Add(GarmentGuideKey(item.Renderer, item.Slot));
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(ClothingUvController.MeshForRenderer(item.Renderer), item.Slot);
+            checkedSlots.Add(GarmentGuideKey(item.Renderer, submesh));
             if (!geometry.Bounds.IntersectRay(ray)) return;
 
             // Brush reach can deliberately include invisible faces. For a click, test the material's
@@ -138,10 +143,11 @@ namespace ClothingFitPreview
                 var mesh = ClothingUvController.MeshForRenderer(renderer);
                 if (!mesh) continue;
                 var materials = renderer.sharedMaterials;
-                for (int i = 0; i < Math.Min(mesh.subMeshCount, materials.Length); ++i)
+                for (int i = 0; i < materials.Length; ++i)
                 {
-                    if (checkedSlots.Contains(GarmentGuideKey(renderer, i)) ||
-                        !PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(i) != MeshTopology.Triangles) continue;
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, i);
+                    if (submesh < 0 || checkedSlots.Contains(GarmentGuideKey(renderer, submesh)) ||
+                        !PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
                     var blocker = new MultiBlocker { Painter = this, Renderer = renderer, Slot = i, Mesh = mesh, Material = materials[i], Bounds = bounds };
                     if (blocker.BlocksRay(ray, limit, true)) return true;
                 }

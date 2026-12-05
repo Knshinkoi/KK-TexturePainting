@@ -11,6 +11,7 @@ namespace ClothingFitPreview
             internal int Slot, UvChannel;
             internal Material Original;
             internal Texture Image;
+            internal TexturePaintDocument Document;
             internal Vector2 Scale, Offset;
             internal TexturePaintSurface Surface;
             internal bool UseSurfaceUvs;
@@ -57,7 +58,7 @@ namespace ClothingFitPreview
             // Use the coordinates used for picking and painting. This also covers
             // Maker's clothing-mask mapping and the shifted hair gloss UVs.
             var source = new RawTextureSource {
-                Renderer = renderer, Slot = index, Original = original, Image = image,
+                Renderer = renderer, Slot = index, Original = original, Image = image, Document = working,
                 Scale = geometry.Scale, Offset = geometry.Offset, UvChannel = geometry.UvChannel,
                 Surface = geometry, UseSurfaceUvs = UsesHairGlossShaderMapping(original, working.Property)
             };

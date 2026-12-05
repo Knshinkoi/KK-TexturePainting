@@ -187,7 +187,7 @@ namespace ClothingFitPreview
             if(d.LoadedFromFile || d.Modified || d.CanUndo || d.CanRedo || d.InStroke || d.HasPendingOpacity || d.ColorSelectionMask!=null ||
                 d.Companion!=null || d.Layers.Count!=1)return false;
             var layer=d.Active;
-            return string.IsNullOrEmpty(layer.LinkGroupId) && layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 && layer.Hue==0 && !layer.LockTransparency && !layer.HasAdjustments && !layer.Imported && !layer.Baked && layer.Tiles.Count==0;
+            return string.IsNullOrEmpty(layer.LinkGroupId) && layer.Name=="Layer 1" && layer.Visible && !layer.Locked && layer.Opacity==1 && layer.Saturation==1 && layer.Hue==0 && !layer.LockTransparency && !layer.HasAdjustments && !layer.Imported && !layer.Baked && layer.SkinSource==SkinLayerSource.None && layer.Tiles.Count==0;
         }
 
         private void JoinPristineMultiEntry(string key,Texture tex,DocumentEntry empty,DocumentEntry shared)

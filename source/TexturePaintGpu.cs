@@ -25,11 +25,11 @@ namespace ClothingFitPreview
             internal uint[] TexelMask; // By Claude (0.43.56): Blur's surface mask last uploaded
             internal RenderTexture Anchor;
             internal Texture2D Preview, Inspector;
-            internal int InspectMode=-2, SeamRevision=-1;
-            internal int InspectSequence;
+            internal int InspectMode=-1, SeamRevision=-1;
+            internal int InspectSequence, RawInspectFrame = -10;
             internal bool InspectorReady;
             internal long GroupSeamFingerprint;
-            internal bool HasGroupSeams;
+            internal bool HasGroupSeams, LayerPriorityPadding;
             internal int ColorMaskPresentedSequence=-1;
             internal byte[] PixelSelection;
             // By Claude (0.48.1): the helper's brush-selection picture and what it was last told.
@@ -73,6 +73,15 @@ namespace ClothingFitPreview
         private bool gpuSeamFingerprintValid;
         private IntPtr gpuRenderCallback;
         private bool GpuBusy { get { return gpuStroke || gpuCommitting; } }
+        private bool ModelChannelVisible
+        {
+            get { return rawTextureOn3D && rawTextureOpacity > 0f && inspect >= 1 && inspect <= 4 &&
+                active && enabled && previewEnabled && !originalShown; }
+        }
+        private long ModelChannelGpuBytes(TexturePaintDocument working)
+        {
+            return ModelChannelVisible ? 4L * working.Width * working.Height : 0L;
+        }
 
         private System.Collections.IEnumerator GpuRenderPump()
         {
@@ -189,7 +198,7 @@ namespace ClothingFitPreview
                 long pixels = (long)document.Width * document.Height;
                 if (linked) pixels += (long)document.Companion.Width * document.Companion.Height;
                 long available = PaintMemoryPreferences.Bytes;
-                long required = pixels * (document.IsNormalMap?76:72);
+                long required = pixels * (document.IsNormalMap?76:72) + ModelChannelGpuBytes(document);
                 if (runningClone != null) required += CloneScratchBytes + (runningClone.Canvas ? 0 : (long)primary.Triangles.Length / 3 * 32);
                 if (required > available)
                     throw new NotSupportedException("These textures need approximately "+Math.Ceiling(required/1048576d)+" MiB; the GPU painting allowance is "+PaintMemoryPreferences.MiB+" MiB. CPU painting keeps their full resolution.");
@@ -295,16 +304,23 @@ namespace ClothingFitPreview
                 value.Ready=false;value.PixelSelection=selection;
             }
             value.StrokeRevision = working.GpuRevision;
+            PrepareGpuSeamMap(value);
+        }
+
+        private void PrepareGpuSeamMap(GpuPaintTarget value)
+        {
             if (value != gpuMain && PaintAcrossCheckedMeshes && value != gpuLinked)
                 PrepareExtraGpuSeams(value);
             else if(value==gpuMain)
             {
                 EnsureGpuSeams();
-                if(value.SeamRevision!=gpuSeamRevision)
+                bool layerPriority = value.Document.UsesLayerPriorityPadding;
+                if(value.SeamRevision!=gpuSeamRevision || value.LayerPriorityPadding!=layerPriority)
                 {
-                    value.ReadySequence=TexturePaintGpuNative.Check(value.Id,TexturePaintGpuNative.SetSeams(value.Id,exportPadding?gpuSeamPairs:null,working.AtlasExpanded));
+                    value.ReadySequence=TexturePaintGpuNative.Check(value.Id,TexturePaintGpuNative.SetSeams(value.Id,exportPadding?gpuSeamPairs:null,layerPriority));
                     value.Ready=false;
                     value.SeamRevision=gpuSeamRevision;
+                    value.LayerPriorityPadding=layerPriority;
                 }
             }
         }
@@ -548,9 +564,22 @@ namespace ClothingFitPreview
             if (!gpuLoaded || selectionTargets != null) return;
             if (!Busy && !gesture && document != null && !document.InStroke)
             {
-                SynchronizeGpuDocumentPreview(gpuMain);
-                SynchronizeGpuDocumentPreview(gpuLinked);
-                foreach (var extra in multiGpuExtras.Values) SynchronizeGpuDocumentPreview(extra);
+                try
+                {
+                    SynchronizeGpuDocumentPreview(gpuMain);
+                    SynchronizeGpuDocumentPreview(gpuLinked);
+                    foreach (var extra in multiGpuExtras.Values) SynchronizeGpuDocumentPreview(extra);
+                }
+                catch (NotSupportedException ex)
+                {
+                    // A previously resident ordinary stack can gain a layer an older
+                    // GPU helper cannot display. Let the CPU keep editing and repaint it.
+                    ReleaseGpuTargets();
+                    gpuFallback = ex.Message;
+                    document.DirtyAll();
+                    nextUpload = 0;
+                    return;
+                }
             }
             UpdateGpuPreview(gpuMain); UpdateGpuPreview(gpuLinked);
             foreach (var extra in multiGpuExtras.Values) UpdateGpuPreview(extra);
@@ -568,6 +597,10 @@ namespace ClothingFitPreview
             TexturePaintGpuNative.StatusInfo state = TexturePaintGpuNative.Status(item.Id);
             if (state.Failed != 0) throw new InvalidOperationException(TexturePaintGpuNative.Error(item.Id));
             if (state.PendingCount != 0 || state.CompletedSequence < item.ReadySequence) return;
+            // Reset retains the native seam policy along with its map. Refresh the
+            // policy when skin layers are added, hidden or restored between strokes.
+            if (item != gpuLinked && item.LayerPriorityPadding != item.Document.UsesLayerPriorityPadding)
+                PrepareGpuSeamMap(item);
             // Gutter pixels are derived preview data, deliberately absent from
             // editable layers. Undo/Redo and layer changes must recompose the
             // retained GPU preview too, otherwise only the unpadded CPU image
@@ -608,31 +641,48 @@ namespace ClothingFitPreview
                     item.Preview.filterMode = FilterMode.Bilinear;
                 }
             }
-            if(item==gpuMain)
+            bool modelChannel = ModelChannelVisible && Time.frameCount - item.RawInspectFrame <= 1 &&
+                TexturePaintGpuNative.SupportsModelInspection;
+            bool canvasChannel = item == gpuMain && InspectorOnScreen;
+            int requested = (modelChannel || canvasChannel) && inspect >= 1 && inspect <= 4
+                ? (modelChannel ? TexturePaintGpuNative.ModelInspectionFlag + inspect : inspect) : -1;
+            if (requested != item.InspectMode)
             {
-                // RGB and checkerboard transparency display the full-size composite.
-                // Only individual channel views consume the separate GPU thumbnail.
-                int requested=InspectorOnScreen && inspect>=1 && inspect<=4 ? inspect : -1;
-                if(requested!=item.InspectMode)
+                int update = TexturePaintGpuNative.SetInspectionMode(item.Id, requested);
+                if (update != -2)
                 {
-                    int update=TexturePaintGpuNative.SetInspectionMode(item.Id,requested);
-                    if(update!=-2)
+                    item.InspectSequence = TexturePaintGpuNative.Check(item.Id, update);
+                    if (item.Inspector && (item.InspectMode > TexturePaintGpuNative.ModelInspectionFlag) !=
+                        (requested > TexturePaintGpuNative.ModelInspectionFlag))
                     {
-                        item.InspectSequence=TexturePaintGpuNative.Check(item.Id,update);
-                        item.InspectMode=requested;
+                        UnityEngine.Object.Destroy(item.Inspector);
+                        item.Inspector = null;
                     }
-                }
-                item.InspectorReady=requested>=1 && item.InspectMode==requested && state.CompletedSequence>=item.InspectSequence;
-                if(requested>=1 && !item.Inspector)
-                {
-                    IntPtr inspection=TexturePaintGpuNative.InspectionPreview(item.Id);
-                    if(inspection!=IntPtr.Zero)
-                    {
-                        item.Inspector=Texture2D.CreateExternalTexture(256,256,TextureFormat.RGBA32,false,true,inspection);
-                        item.Inspector.hideFlags=HideFlags.HideAndDontSave;
-                    }
+                    item.InspectMode = requested;
                 }
             }
+            item.InspectorReady = requested >= 1 && item.InspectMode == requested && state.CompletedSequence >= item.InspectSequence;
+            if (!item.InspectorReady || item.Inspector) return;
+            IntPtr inspection = modelChannel ? TexturePaintGpuNative.ModelInspectionPreview(item.Id) : TexturePaintGpuNative.InspectionPreview(item.Id);
+            if (inspection == IntPtr.Zero) return;
+            item.Inspector = Texture2D.CreateExternalTexture(modelChannel ? item.Document.Width : 256,
+                modelChannel ? item.Document.Height : 256, TextureFormat.RGBA32, false, true, inspection);
+            item.Inspector.hideFlags = HideFlags.HideAndDontSave;
+            item.Inspector.filterMode = FilterMode.Bilinear;
+            item.Inspector.wrapMode = item.Repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+        }
+        private Texture LiveRawInspection(TexturePaintDocument working)
+        {
+            if (working == null || inspect < 1 || inspect > 4) return null;
+            GpuPaintTarget item;
+            if (working == document) item = gpuMain;
+            else if (!multiGpuExtras.TryGetValue(working, out item)) return null;
+            if (item == null || item.Document != working) return null;
+            item.RawInspectFrame = Time.frameCount;
+            if (!item.Ready || !item.InspectorReady || item.InspectMode != TexturePaintGpuNative.ModelInspectionFlag + inspect ||
+                !item.Inspector) return null;
+            bool liveStroke = gpuStroke && (item == gpuMain || multiGpuStrokeTargets.Contains(item));
+            return liveStroke || item.Revision == working.GpuRevision ? item.Inspector : null;
         }
         private bool GpuPreviewCurrent(GpuPaintTarget item)
         { return item != null && item.Ready && item.Preview && item.Document == (item == gpuMain ? document : document == null ? null : document.Companion) && (gpuStroke || item.Revision == item.Document.GpuRevision); }

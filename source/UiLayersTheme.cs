@@ -9,6 +9,7 @@ namespace ClothingFitPreview
     {
         internal GUIStyle LayerRow, LayerRowAlternate, LayerRowActive, LayerRowBase, LayerIconButton, LayerRenameField;
         internal GUIStyle LayerName, LayerNameActive, LayerNameMuted, LayerTagBaked, LayerTagLinked, LayerTagImported, LayerTagBase, LayerMuted;
+        internal GUIStyle LayerTagOverlay, LayerTagUnderlay;
         internal GUIStyle LayerPercent, LayerPercentActive, LayerCaption, LayerTool, LayerToolDanger;
         internal GUIStyle LayerGroupButton, LayerGroupButtonEffects, LayerActiveCard, LayerActiveTitle, LayerSliderLabel;
         internal readonly GUIStyle[] LayerGroupCards = new GUIStyle[4], LayerGroupTitles = new GUIStyle[4];
@@ -57,6 +58,8 @@ namespace ClothingFitPreview
             LayerTagBaked = Tag(Rgb(42, 31, 51), Rgb(110, 70, 112), Rgb(231, 166, 208), small);
             LayerTagLinked = Tag(Rgb(36, 44, 29), Rgb(107, 133, 68), Rgb(207, 231, 157), small);
             LayerTagImported = Tag(Rgb(20, 35, 60), Rgb(52, 84, 130), Rgb(150, 188, 240), small);
+            LayerTagOverlay = Tag(Rgb(42, 33, 54), Rgb(99, 76, 122), Rgb(214, 188, 232), small);
+            LayerTagUnderlay = Tag(Rgb(25, 42, 44), Rgb(66, 104, 106), Rgb(167, 211, 210), small);
             LayerTagBase = Tag(Rgb(24, 32, 44), Rgb(58, 70, 88), Rgb(160, 170, 186), small);
             LayerMuted = new GUIStyle(Skin.label); LayerMuted.fontSize = small; LayerMuted.normal.textColor = Rgb(100, 112, 130);
             LayerMuted.alignment = TextAnchor.MiddleLeft; LayerMuted.wordWrap = false; LayerMuted.margin = new RectOffset(4, 4, 5, 5);

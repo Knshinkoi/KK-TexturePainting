@@ -103,6 +103,50 @@ namespace ClothingFitPreview
         private readonly float[] maskedWeights = new float[MaxLayers * 4];
         private bool ReadLayerTile(TexturePaintLayer layer, int key, out byte[] tile) { return layer.Tiles.TryGetValue(key, out tile); }
 
+        // Check the reviewed document, including its masks and clipping, only on Send.
+        // A linked overtex1 placeholder can carry the badge while holding no artwork.
+        internal bool HasVisibleSkinArtwork()
+        {
+            HashSet<int> checkedTiles = null;
+            foreach (var layer in Layers)
+            {
+                if (layer.SkinSource == SkinLayerSource.None || layer.IsMask || !layer.Visible ||
+                    layer.Opacity <= 0 || layer.Tiles.Count == 0) continue;
+                if (checkedTiles == null) checkedTiles = new HashSet<int>();
+                foreach (var key in layer.Tiles.Keys)
+                    if (checkedTiles.Add(key) && TileShowsSkinArtwork(key)) return true;
+            }
+            return false;
+        }
+
+        private bool TileShowsSkinArtwork(int key)
+        {
+            int count = GatherCompose(Layers, key, ReadLayerTile, maskedEntries, false, null);
+            int first = 0;
+            while (first < count && maskedEntries[first].Layer.SkinSource == SkinLayerSource.None) ++first;
+            if (first == count) return false;
+
+            int x0, y0, x1, y1;
+            GetTileBounds(key, out x0, out y0, out x1, out y1);
+            for (int y = 0; y < y1 - y0; ++y)
+            for (int x = 0; x < x1 - x0; ++x)
+            {
+                ComposeWeights(maskedEntries, count, (y * TileSize + x) * 8, maskedWeights);
+                for (int channel = 0; channel < 4; ++channel)
+                for (int i = count - 1; i >= first; --i)
+                {
+                    float weight = maskedWeights[i * 4 + channel];
+                    if (weight <= 0) continue;
+                    var entry = maskedEntries[i];
+                    if (entry.Layer.SkinSource != SkinLayerSource.None ||
+                        (entry.Base >= 0 && maskedEntries[entry.Base].Layer.SkinSource != SkinLayerSource.None)) return true;
+                    // A fully opaque Normal layer replaces everything underneath in this channel.
+                    if (weight >= 1f && (channel == 3 || entry.Layer.Blend == 0)) break;
+                }
+            }
+            return false;
+        }
+
         // RecomposeRegion for stacks with masks or clipping. Stacks without them keep the original loop.
         private void RecomposeRegionMasked(int x0, int y0, int x1, int y1)
         {
@@ -125,10 +169,8 @@ namespace ClothingFitPreview
                         var e = maskedEntries[i]; var layer = e.Layer; byte[] tile = e.Tile;
                         float sr, sg, sb;
                         Adjust(tile, local, layer.Hue, layer.Saturation, layer.Brightness, layer.Contrast, out sr, out sg, out sb);
-                        if (layer.Blend != 0) { sr = BlendChannel(layer.Blend, r, sr); sg = BlendChannel(layer.Blend, g, sg); sb = BlendChannel(layer.Blend, b, sb); }
-                        r += (sr - r) * maskedWeights[i * 4];
-                        g += (sg - g) * maskedWeights[i * 4 + 1];
-                        b += (sb - b) * maskedWeights[i * 4 + 2];
+                        BlendPaintRgb(layer, ref r, ref g, ref b, sr, sg, sb,
+                            maskedWeights[i*4], maskedWeights[i*4+1], maskedWeights[i*4+2]);
                         a += (tile[local + 3] - a) * maskedWeights[i * 4 + 3];
                     }
                     byte red = RoundByte(r), green = RoundByte(g), blue = RoundByte(b), alpha = RoundByte(a);
@@ -151,7 +193,8 @@ namespace ClothingFitPreview
         {
             if (layer.IsMask) return 4u | (layer.Visible ? 1u : 0u) | (layer.MaskInverted ? 8u : 0u) | (layer.ShowTint && layer.Visible ? 16u : 0u);
             if (!layer.Visible || layer == TransformHidden) return layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u;
-            return 1u | (layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u) | ((uint)Math.Max(0, Math.Min(255, layer.Blend)) << 8) | PackHue(layer.Hue);
+            return 1u | (layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u) | (layer.UsesLinearSkinBlend ? 32u : 0u) |
+                ((uint)Math.Max(0, Math.Min(255, layer.Blend)) << 8) | PackHue(layer.Hue);
         }
 
         // ---------------------------------------------------------------- structure

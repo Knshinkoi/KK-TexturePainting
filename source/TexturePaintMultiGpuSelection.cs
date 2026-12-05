@@ -108,7 +108,7 @@ namespace ClothingFitPreview
                 if (doc == document) resident = gpuMain;
                 else multiGpuExtras.TryGetValue(doc, out resident);
                 long existing = resident == null ? 0L : (long)Native.Status(resident.Id).GpuBytes;
-                long expected = pixels * (doc.IsNormalMap ? 77L : 73L) + (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes;
+                long expected = pixels * (doc.IsNormalMap ? 77L : 73L) + (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes + ModelChannelGpuBytes(doc);
                 gpuBytes += Math.Max(0L, expected - existing);
                 workingBytes += ((pixels + 31) / 32) * 8;
             }

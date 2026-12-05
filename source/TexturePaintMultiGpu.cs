@@ -78,11 +78,13 @@ namespace ClothingFitPreview
             var part = FindSeamAnchor(item.Document);
             if (part == null) return;
             long fingerprint = MultiSeamFingerprint(item.Document, part);
-            if (item.HasGroupSeams && item.GroupSeamFingerprint == fingerprint) return;
+            bool layerPriority = item.Document.UsesLayerPriorityPadding;
+            if (item.HasGroupSeams && item.GroupSeamFingerprint == fingerprint && item.LayerPriorityPadding == layerPriority) return;
             string note;
             uint[] pairs=BuildMultiDocumentSeams(item.Document,part,out note);
-            item.ReadySequence=TexturePaintGpuNative.Check(item.Id,TexturePaintGpuNative.SetSeams(item.Id,pairs,item.Document.AtlasExpanded));
+            item.ReadySequence=TexturePaintGpuNative.Check(item.Id,TexturePaintGpuNative.SetSeams(item.Id,pairs,layerPriority));
             item.Ready=false;item.HasGroupSeams=true;item.GroupSeamFingerprint=fingerprint;
+            item.LayerPriorityPadding=layerPriority;
         }
 
         private void ReleaseMultiGpuExtras()
@@ -181,7 +183,7 @@ namespace ClothingFitPreview
                 foreach (var working in textures.Keys)
                 {
                     if (runningClone != null && book != null) bytes += CloneScratchBytes + (long)book.Scene.Length * 32;
-                    long workingBytes = (long)working.Width * working.Height * (smear && working.IsNormalMap ? 76 : 72);
+                    long workingBytes = (long)working.Width * working.Height * (smear && working.IsNormalMap ? 76 : 72) + ModelChannelGpuBytes(working);
                     if (book != null) workingBytes += (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes;
                     bytes += workingBytes;
                 }

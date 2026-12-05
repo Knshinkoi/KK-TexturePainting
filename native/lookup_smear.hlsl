@@ -272,7 +272,7 @@ void ApplyLocatedSmear(uint3 thread : SV_DispatchThreadID) {
     uint2 value = ResolvedSmear[index];
     if (any(Active[pixel] != value)) {
         Active[pixel] = value;
-        InterlockedOr(Dirty[TileKey(pixel)], 1u);
+        InterlockedOr(Dirty[TileKey(pixel)], 1u | ModelDirtyBit);
         ComposePixel(pixel);
     }
 }

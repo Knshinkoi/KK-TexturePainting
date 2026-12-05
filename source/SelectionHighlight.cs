@@ -18,7 +18,7 @@ namespace ClothingFitPreview
             internal float NextBake;
             internal readonly BrushGeometryStamp Stamp = new BrushGeometryStamp();
             internal bool Wanted;
-            internal readonly HashSet<int> Slots = new HashSet<int>(); // By Claude (0.50.116): empty = use the shared slot
+            internal readonly HashSet<int> Submeshes = new HashSet<int>(); // empty = use the shared slot
             internal void Release(){if(Baked)UnityEngine.Object.Destroy(Baked);Baked=null;Colors=null;}
         }
         private readonly List<Surface> surfaces=new List<Surface>();
@@ -85,9 +85,10 @@ namespace ClothingFitPreview
                 if(!byRenderer.TryGetValue(r,out found)){found=new Surface{Renderer=r,Source=source};surfaces.Add(found);byRenderer.Add(r,found);}
                 else if(found.Source!=source){found.Release();found.Source=source;found.NextBake=0;}
                 found.Wanted=true;
-                found.Slots.Clear();
+                found.Submeshes.Clear();
                 List<int> own;
-                if(slots!=null&&slots.TryGetValue(r,out own))foreach(int slotIndex in own)found.Slots.Add(slotIndex);
+                if(slots!=null&&slots.TryGetValue(r,out own))
+                    foreach(int slotIndex in own)found.Submeshes.Add(PaintingMeshIdentity.SubmeshForMaterial(source,slotIndex));
             }
             for(int i=surfaces.Count-1;i>=0;i--)if(!surfaces[i].Wanted){var s=surfaces[i];s.Release();byRenderer.Remove(s.Renderer);surfaces.RemoveAt(i);}
             if(!viewCamera||!viewCamera.enabled||viewCamera.targetTexture||Time.realtimeSinceStartup>=nextCameraRefresh)
@@ -144,14 +145,17 @@ namespace ClothingFitPreview
                     // BakeMesh includes hierarchy scale (including accessory scale/shear).
                     // Match Fitter.BakeWorld: apply only the renderer's world rotation/translation.
                     var matrix=skin?Matrix4x4.TRS(r.transform.position,r.transform.rotation,Vector3.one):r.localToWorldMatrix;
-                    if(s.Slots.Count>0)
+                    if(s.Submeshes.Count>0)
                     {
-                        foreach(int submesh in s.Slots)if(submesh>=0&&submesh<s.Baked.subMeshCount)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
+                        foreach(int submesh in s.Submeshes)if(submesh>=0&&submesh<s.Baked.subMeshCount)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
                     }
                     else if(highlightedSlot<0)
                         for(int submesh=0;submesh<s.Baked.subMeshCount;submesh++)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
-                    else if(highlightedSlot<s.Baked.subMeshCount)
-                        Graphics.DrawMeshNow(s.Baked,matrix,highlightedSlot);
+                    else
+                    {
+                        int submesh=PaintingMeshIdentity.SubmeshForMaterial(s.Baked,highlightedSlot);
+                        if(submesh>=0)Graphics.DrawMeshNow(s.Baked,matrix,submesh);
+                    }
                 }
             }
             catch(Exception ex){renderFailure=ex;}

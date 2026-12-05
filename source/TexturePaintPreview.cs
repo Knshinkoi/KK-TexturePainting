@@ -23,8 +23,12 @@ namespace ClothingFitPreview
         }
         private static byte[] ReadPaintPixels(Texture input, int width, int height)
         {
-            if (!input || input.width < 1 || input.height < 1 || input.width > 4096 || input.height > 4096)
-                throw new InvalidOperationException("Texture Painting supports 2D textures up to 4096 pixels per side.");
+            return ReadPaintPixels(input, width, height, 4096, image => image.GetRawTextureData());
+        }
+        private static T ReadPaintPixels<T>(Texture input, int width, int height, int maxSourceSize, Func<Texture2D,T> read)
+        {
+            if (!input || input.width < 1 || input.height < 1 || input.width > maxSourceSize || input.height > maxSourceSize)
+                throw new InvalidOperationException("Texture Painting supports 2D textures up to " + maxSourceSize + " pixels per side.");
             if (!(input is Texture2D) && !(input is RenderTexture)) throw new InvalidOperationException("Choose a two-dimensional texture.");
             RenderTexture previous = RenderTexture.active; bool write = GL.sRGBWrite;
             RenderTexture temporary = null; Texture2D readable = null;
@@ -38,7 +42,7 @@ namespace ClothingFitPreview
                 readable = new Texture2D(width, height, TextureFormat.RGBA32, false, false);
                 readable.hideFlags = HideFlags.HideAndDontSave;
                 readable.ReadPixels(new Rect(0, 0, width, height), 0, 0, false); readable.Apply(false, false);
-                return readable.GetRawTextureData();
+                return read(readable);
             }
             finally
             {
@@ -101,6 +105,9 @@ namespace ClothingFitPreview
                     x1=nx1;composeTileIndex++;
                 }
                 document.RecomposeRegion(x0,y0,x1,y1);
+#if !TEXTURE_PAINT_PREVIEW_TEST && !TEXTURE_PAINT_INSPECTION_TEST
+                UpdateRawCpuChannelRegion(document, x0, y0, x1, y1);
+#endif
                 // The working document stays current for selections, saves and
                 // undo. There is no need to make a second GPU copy just to
                 // maintain an invisible CPU-backed display texture.
@@ -363,7 +370,7 @@ namespace ClothingFitPreview
             InvalidateGpuSeams(false); // By Claude (0.50.12)
 #endif
             RestorePreview(); if (paintedTexture) UnityEngine.Object.Destroy(paintedTexture); if (inspectionTexture) UnityEngine.Object.Destroy(inspectionTexture);
-            paintedTexture = inspectionTexture = null; lastInspect = -1;
+            paintedTexture = inspectionTexture = null; focusedChannelDocument = null; lastInspect = -1;
 #if !TEXTURE_PAINT_PREVIEW_TEST
             DestroyCompanionTexture();
 #if !TEXTURE_PAINT_INSPECTION_TEST
@@ -497,6 +504,88 @@ namespace ClothingFitPreview
             return hint;
         }
 
+        private TexturePaintDocument focusedChannelDocument;
+        private int focusedBuiltChannel = -1;
+
+        private Texture2D FocusedInspectionChannel(bool normalChannel, bool normalChannelReady)
+        {
+            bool ready = normalChannel ? normalChannelReady : !Busy && !gesture && !composing && !document.HasDirty;
+            if (focusedChannelDocument != document)
+            {
+                lastInspect = -1;
+                inspectionDetailLimited = false;
+                focusedChannelDocument = document;
+                focusedBuiltChannel = -1;
+            }
+            if (ready && (!inspectionTexture || lastInspect != inspect ||
+                (!inspectionDetailLimited && (inspectionTexture.width != document.Width || inspectionTexture.height != document.Height))))
+            {
+                byte[] pixels = normalChannel && !normalDraftVisible ? normalPreviewPixels : document.Composite;
+                BuildInspectionChannel(ref inspectionTexture, document, pixels, inspect, ref inspectionDetailLimited);
+                lastInspect = focusedBuiltChannel = inspect;
+            }
+            return focusedBuiltChannel == inspect ? inspectionTexture : null;
+        }
+
+        private void BuildInspectionChannel(ref Texture2D texture, TexturePaintDocument working, byte[] rgba, int channel, ref bool limited)
+        {
+            if (!limited)
+            {
+                long area = (long)working.Width * working.Height;
+                bool allocate = !texture || texture.width != working.Width || texture.height != working.Height;
+                try { EnsureWorkspaceGrowth((allocate ? 8 * area : 0) + 4 * Math.Min(area, 32768)); }
+                catch (InvalidOperationException) { limited = true; }
+            }
+            int width = limited ? Math.Min(256, working.Width) : working.Width;
+            int height = limited ? Math.Min(256, working.Height) : working.Height;
+            if (!texture || texture.width != width || texture.height != height)
+            {
+                if (texture) UnityEngine.Object.Destroy(texture);
+                texture = new Texture2D(width, height, TextureFormat.RGBA32, false, true) {
+                    hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp
+                };
+            }
+            SetInspectionRegion(texture, working, rgba, channel, 0, 0, working.Width, working.Height);
+            texture.Apply(false, false);
+        }
+
+        private bool SetInspectionRegion(Texture2D texture, TexturePaintDocument working, byte[] rgba,
+            int channel, int x0, int y0, int x1, int y1)
+        {
+            int width = texture.width, height = texture.height, sourceWidth = working.Width, sourceHeight = working.Height;
+            bool fullSize = width == sourceWidth && height == sourceHeight;
+            if (!fullSize)
+            {
+                // Include exactly the reduced preview samples that fall inside this source region.
+                x0 = (x0 * width + sourceWidth - 1) / sourceWidth;
+                x1 = (x1 * width + sourceWidth - 1) / sourceWidth;
+                y0 = (y0 * height + sourceHeight - 1) / sourceHeight;
+                y1 = (y1 * height + sourceHeight - 1) / sourceHeight;
+            }
+            int span = x1 - x0;
+            if (span <= 0 || y0 >= y1) return false;
+            int stripHeight = Math.Max(1, 32768 / span);
+            for (int start = y0; start < y1; start += stripHeight)
+            {
+                int rows = Math.Min(stripHeight, y1 - start), length = span * rows;
+                Color32[] band;
+                if (!uploadBuffers.TryGetValue(length, out band)) uploadBuffers[length] = band = new Color32[length];
+                int i = 0;
+                for (int y = start; y < start + rows; ++y)
+                {
+                    int row = (fullSize ? y : y * sourceHeight / height) * sourceWidth;
+                    int at = (row + x0) * 4 + channel - 1;
+                    for (int x = x0; x < x1; ++x, at += 4)
+                    {
+                        byte value = rgba[fullSize ? at : (row + x * sourceWidth / width) * 4 + channel - 1];
+                        band[i++] = new Color32(value, value, value, 255);
+                    }
+                }
+                texture.SetPixels32(x0, start, span, rows, band);
+            }
+            return true;
+        }
+
         private void DrawInspection(UiTheme theme,string empty)
         {
             if(inspectionDocument!=document && empty==null){ClearInspectionUvCaches();inspectionDocument=document;ResetInspectionView();lastInspect=-1;inspectionDetailLimited=false;}
@@ -533,16 +622,20 @@ namespace ClothingFitPreview
                 GUI.enabled=panelEnabled;
                 return;
             }
-            Texture image=paintedTexture;bool reducedLive=false;
+            Texture image=paintedTexture;bool liveChannel=false, reducedLive=false;
 #if !TEXTURE_PAINT_PREVIEW_TEST
             bool live=GpuPreviewCurrent(gpuMain);
             if(live)image=gpuMain.Preview;
-            // RGB and transparency reuse the existing full-resolution image.
-            // During GPU strokes channels retain the inexpensive live inspector;
-            // completed paint uses a full-detail cache made only when it changes.
+            // Share the model's full-size channel if it is already being drawn.
+            // The canvas alone only needs the original lightweight live inspector.
             if(inspect>=1&&inspect<=4&&live&&(Busy||gesture||composing||document.HasDirty)&&
-                gpuMain.Inspector && gpuMain.InspectorReady && gpuMain.InspectMode==inspect)
-            {image=gpuMain.Inspector;reducedLive=true;}
+                gpuMain.Inspector && gpuMain.InspectorReady &&
+                (gpuMain.InspectMode==inspect || gpuMain.InspectMode==TexturePaintGpuNative.ModelInspectionFlag+inspect))
+            {
+                image=gpuMain.Inspector;
+                liveChannel=true;
+                reducedLive=gpuMain.InspectMode==inspect;
+            }
 #endif
             DrawUvEditorOptions(theme);
             DrawImageMirrorOptions(theme);
@@ -550,35 +643,17 @@ namespace ClothingFitPreview
             bool placing=Placing && !UvEditing;
             bool normalChannel = placing && placement.NormalImage && inspect >= 1 && inspect <= 4;
             bool normalChannelReady = normalChannel && (normalDraftVisible || (normalPreviewRows == null && normalPreviewTiles != null));
-            if (normalChannel) reducedLive = false;
+            if (normalChannel) liveChannel = reducedLive = false;
             if(placing && placementRt && placementRt.IsCreated() && (inspect==0||inspect==5)) image=placementRt;
             Rect viewport=GUILayoutUtility.GetRect(256,previewHeight,GUILayout.ExpandWidth(true));
             Event e=Event.current;
             bool drawPixels=e.type==EventType.Repaint && ObserveInspectionImage(viewport);
             if(drawPixels && image==paintedTexture && cpuBackingNeedsSync)
                 PresentDeferredCpuImage();
-            if(drawPixels && inspect>=1&&inspect<=4&&!reducedLive)
+            if(drawPixels && inspect>=1&&inspect<=4&&!liveChannel)
             {
-                bool sourceReady = normalChannel ? normalChannelReady : !Busy && !gesture && !composing && !document.HasDirty;
-                if((lastInspect!=inspect||!inspectionTexture||(!inspectionDetailLimited&&(inspectionTexture.width!=document.Width||inspectionTexture.height!=document.Height))) && sourceReady)
-                {
-                    if(inspectionTexture)UnityEngine.Object.Destroy(inspectionTexture);
-                    if(!inspectionDetailLimited)
-                    {
-                        try{EnsureWorkspaceGrowth((long)document.Width*document.Height*12);}
-                        catch(InvalidOperationException){inspectionDetailLimited=true;}
-                    }
-                    int width=inspectionDetailLimited?Math.Min(256,document.Width):document.Width;
-                    int height=inspectionDetailLimited?Math.Min(256,document.Height):document.Height;
-                    byte[] data = normalChannel && !normalDraftVisible ? normalPreviewPixels : document.Composite;
-                    var pixels=new Color32[width*height];
-                    for(int y=0;y<height;y++)for(int x=0;x<width;x++)
-                    {int at=((y*document.Height/height)*document.Width+x*document.Width/width)*4+inspect-1;byte value=data[at];pixels[y*width+x]=new Color32(value,value,value,255);}
-                    inspectionTexture=new Texture2D(width,height,TextureFormat.RGBA32,false,true);
-                    inspectionTexture.hideFlags=HideFlags.HideAndDontSave;inspectionTexture.filterMode=FilterMode.Bilinear;inspectionTexture.wrapMode=TextureWrapMode.Clamp;
-                    inspectionTexture.SetPixels32(pixels);inspectionTexture.Apply(false,false);lastInspect=inspect;
-                }
-                if(inspectionTexture && lastInspect==inspect)image=inspectionTexture;
+                Texture channel = FocusedInspectionChannel(normalChannel, normalChannelReady);
+                if (channel) image = channel;
             }
             else if((inspect==0||inspect==5)&&inspectionTexture)
             {UnityEngine.Object.Destroy(inspectionTexture);inspectionTexture=null;lastInspect=-1;}
@@ -653,7 +728,7 @@ namespace ClothingFitPreview
             if (!placing && !UvEditing && !makerFraming && !MirrorPositioning && enabled && CanEditTarget && GUI.enabled && tool == 3)
                 canvasTip += ". Channel views sample the shown channel. Transparency samples the underlying texture.";
             GUI.Label(viewport,new GUIContent("",canvasTip),GUIStyle.none);
-            bool waitingForChannel=inspect>=1 && inspect<=4 && !reducedLive &&
+            bool waitingForChannel=inspect>=1 && inspect<=4 && !liveChannel &&
                 (!inspectionTexture || lastInspect!=inspect || (normalChannel && !normalChannelReady));
             if(drawPixels && waitingForChannel)
                 ScaledWindowControls.Label(viewport,"Updating channel preview…",theme.MeshDetail);
@@ -733,7 +808,7 @@ namespace ClothingFitPreview
             GUILayout.Label(navigation, theme.MeshDetail);
             if(reducedLive)GUILayout.Label("Live channel preview uses reduced detail while paint is processing; full detail returns when it finishes.",theme.MeshDetail);
             else if(inspect>=1&&inspect<=4&&(Busy||gesture||composing||document.HasDirty))GUILayout.Label("The channel preview refreshes as paint becomes available.",theme.MeshDetail);
-            if(inspectionDetailLimited&&inspect>=1&&inspect<=4)GUILayout.Label("Channel preview detail is reduced because the texture-edit memory limit is near. RGB and Transparency still use the full texture.",theme.MeshDetail);
+            if(inspectionDetailLimited&&!liveChannel&&inspect>=1&&inspect<=4)GUILayout.Label("Channel preview detail is reduced because the texture-edit memory limit is near. RGB and Transparency still use the full texture.",theme.MeshDetail);
             GUILayout.Label(document.Width + " × " + document.Height + " pixels. RGB inspection preserves hidden color data.");
             DrawSharedTextureNotice();
             DrawTextureSizing(theme);

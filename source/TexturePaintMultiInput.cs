@@ -16,6 +16,7 @@ namespace ClothingFitPreview
             internal Bounds Bounds;
             internal Mesh Mesh;
             internal int Slot;
+            private int capturedSubmesh = -1;
             internal bool Captured;
             internal BrushSurface Tree;
             internal bool Unreadable;
@@ -44,7 +45,12 @@ namespace ClothingFitPreview
                         var matrix = Renderer.localToWorldMatrix;
                         for (int i=0; i<points.Length; i++) points[i] = matrix.MultiplyPoint3x4(points[i]);
                     }
-                    if (Tree == null) Tree = new BrushSurface(points, Mesh.GetTriangles(Slot));
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(Mesh, Slot);
+                    if (Tree == null || submesh != capturedSubmesh)
+                    {
+                        Tree = new BrushSurface(points, Mesh.GetTriangles(submesh));
+                        capturedSubmesh = submesh;
+                    }
                     else Tree.Refit(points);
                     Tree.UncheckedBodyContact = Painter.character && Renderer == Painter.character.rendBody;
                     Tree.Cutout = Painter.ResolvePaintCutout(Renderer,Slot,Mesh,Material,null,true);
@@ -160,13 +166,15 @@ namespace ClothingFitPreview
                 var mesh = skin ? skin.sharedMesh : filter ? filter.sharedMesh : null;
                 if (!mesh) continue;
                 var materials = renderer.sharedMaterials;
-                for (int i=0; i<Math.Min(materials.Length,mesh.subMeshCount); i++)
+                for (int i=0; i<materials.Length; i++)
                 {
-                    if (!PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) ||
-                        mesh.GetTopology(i) != MeshTopology.Triangles) continue;
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, i);
+                    if (submesh < 0 || !PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) ||
+                        mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
                     bool selected = false;
                     foreach (var t in multiTargets)
-                        if (t.Renderer == renderer && t.Slot == i && t.Surface != null && !t.Surface.MissingHairGlossUvs && (forNormals || !MultiTargetTiled(t))) { selected = true; break; } // By Claude (0.43.14): a stretched texture blocks like an unchecked mesh
+                        if (t.Renderer == renderer && PaintingMeshIdentity.SubmeshForMaterial(mesh, t.Slot) == submesh &&
+                            t.Surface != null && !t.Surface.MissingHairGlossUvs && (forNormals || !MultiTargetTiled(t))) { selected = true; break; }
                     if (selected) continue;
                     long key = ((long)renderer.GetInstanceID()<<32) | (uint)i;
                     MultiBlocker blocker;
@@ -268,7 +276,9 @@ namespace ClothingFitPreview
                 if (precise && !t.Visible) continue;
                 if (s==null || s.Surface==null || !s.Bounds.IntersectRay(ray) || !s.Raycast(ray,out candidate)) continue;
                 float distance=Vector3.Dot(candidate.Point-ray.origin,ray.direction);
-                if (distance >= best) continue;
+                // Multiple checked material passes can hit exactly the same face.
+                // Use the focused pass's UV mapping for the hit in that case.
+                if (distance > best || (distance == best && (t.Renderer != target || t.Slot != slot))) continue;
                 hit=candidate; best=distance; nearest=s;
             }
             if (nearest==null || BehindUnselectedSurface(ray,best-.000015f,precise)) return false;

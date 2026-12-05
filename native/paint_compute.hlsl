@@ -20,6 +20,7 @@ cbuffer Parameters : register(b0) {
     uint HasTransparency,FullPadding,Unused0,Unused1;
     uint4 FlatRect; // inclusive min/max of this canvas dab in destination pixels
     uint OwnerBase; // beginning of this dab's exclusive ownership range
+    uint ModelDirtyBit; // 2 while a native-size channel is requested, otherwise 0
 };
 StructuredBuffer<Triangle> Triangles:register(t0);
 StructuredBuffer<uint2> Before:register(t1);
@@ -115,6 +116,14 @@ void WritePreview(uint pixel,uint packed) {
         TransparencyPreview[pos]=Rgba(Put(b,3,alpha));
     }
 }
+float SkinDecode(float byteValue) {
+    float v = saturate(byteValue / 255.f);
+    return v <= 0.04045f ? v / 12.92f : pow((v + 0.055f) / 1.055f, 2.4f);
+}
+float SkinEncode(float value) {
+    float v = saturate(value);
+    return 255.f * (v <= 0.0031308f ? 12.92f * v : 1.055f * pow(v, 1.f / 2.4f) - 0.055f);
+}
 float3 BlendInk(uint mode,float3 b,float3 s) {
     if(mode==1u)return b*s/255.f;
     else if(mode==2u)return 255.f-(255.f-b)*(255.f-s)/255.f;
@@ -180,8 +189,13 @@ uint ComposeValue(uint pixel) {
             if(clipped)weight*=baseWeight[c];
             weights[c]=weight;
             if(weight>0.f)ComposedLayerRanks[c]=l+1u;
-            precise float difference=float4(ink,(float)Byte(p.x,3))[c]-value[c];
-            value[c]=value[c]+difference*weight;
+            precise float source=float4(ink,(float)Byte(p.x,3))[c];
+            if((info.visible & 32u) && mode == 0u && c < 3u && weight > 0.f && weight < 1.f)
+                value[c]=SkinEncode(lerp(SkinDecode(value[c]),SkinDecode(source),weight));
+            else {
+                precise float difference=source-value[c];
+                value[c]=value[c]+difference*weight;
+            }
         }
         if(!clipped){baseWeight=weights;baseReady=true;}
     }
@@ -1034,7 +1048,7 @@ void ApplyBrushPixel(Triangle tri,uint pixel,float feather,float3 worldPoint,flo
             }
         }
     }
-    if(any(Active[pixel]!=result)){Active[pixel]=result;InterlockedOr(Dirty[TileKey(pixel)],1u);ComposePixel(pixel);}
+    if(any(Active[pixel]!=result)){Active[pixel]=result;InterlockedOr(Dirty[TileKey(pixel)],1u|ModelDirtyBit);ComposePixel(pixel);}
 }
 void PaintSample(Triangle tri,uint rank,uint index) {
     int span=tri.x1-tri.x0+1;uint ownerPixel=(uint)Mod(tri.y0+(int)(index/(uint)span),(int)Height)*Width+(uint)Mod(tri.x0+(int)(index%(uint)span),(int)Width);
@@ -1121,6 +1135,8 @@ bool SeamPointTouched(uint pixel) {
         if(copy)result=Put(result,c,Byte(source,c));
     }
     Composite[pair.x]=result;WritePreview(pair.x,result);
+    // Padding updates the displayed composite independently of editable layer tiles.
+    if(ModelDirtyBit && !(FullPadding&1u))InterlockedOr(Dirty[TileKey(pair.x)],ModelDirtyBit);
 }
 [numthreads(64,1,1)]void GatherTiles(uint3 group:SV_GroupID,uint thread:SV_GroupIndex) {
     if(group.x>=Unused0)return;uint key=GatherKeys[group.x];uint2 origin=uint2(key%TileColumns,key/TileColumns)*32u;
@@ -1133,6 +1149,26 @@ bool SeamPointTouched(uint pixel) {
     if(Unused1>=1&&Unused1<=4)value.rgb=value[Unused1-1];
     if(Unused1==5){float check=((pos.x/16u+pos.y/16u)%2u==0u)?190.f:105.f;value.rgb=floor(value.rgb*255.f*value.a+check*(1.f-value.a))/255.f;}
     value.a=1;TransparencyPreview[pos.xy]=value;
+}
+// One group per 32x32 document tile. A normal stroke reads and writes texels
+// only in tiles touched since the previous display update, including UV gutters.
+groupshared uint InspectThisTile;
+[numthreads(64,1,1)]void InspectModel(uint3 group:SV_GroupID,uint thread:SV_GroupIndex) {
+    uint key=group.y*TileColumns+group.x;
+    if(thread==0) {
+        uint flags=Dirty[key];
+        InspectThisTile=Unused0|(flags&ModelDirtyBit);
+        if(flags&ModelDirtyBit)Dirty[key]=flags&~ModelDirtyBit;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if(!InspectThisTile)return;
+    for(uint index=thread;index<1024u;index+=64u) {
+        uint2 xy=group.xy*32u+uint2(index%32u,index/32u);
+        if(xy.x<Width && xy.y<Height) {
+            float value=Byte(Composite[xy.y*Width+xy.x],Unused1-1u)/255.f;
+            TransparencyPreview[xy]=float4(value,value,value,1.f);
+        }
+    }
 }
 // By Claude (2026-11-18b): the brush selection's picture, made exactly like the plugin's
 // SelectionLook.Build with a 1-pixel outline, from the selection bits (t21) into u4.

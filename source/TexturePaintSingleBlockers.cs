@@ -54,10 +54,12 @@ namespace ClothingFitPreview
                 var mesh = skin ? skin.sharedMesh : filter ? filter.sharedMesh : null;
                 if (!mesh) continue;
                 var materials = renderer.sharedMaterials;
-                for (int i = 0; i < System.Math.Min(materials.Length, mesh.subMeshCount); i++)
+                int paintedSubmesh = renderer == target ? PaintingMeshIdentity.SubmeshForMaterial(mesh, slot) : -1;
+                for (int i = 0; i < materials.Length; i++)
                 {
-                    if (renderer == target && i == slot) continue; // the painted slot is its own surface
-                    if (!PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(i) != MeshTopology.Triangles) continue;
+                    int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, i);
+                    if (submesh < 0 || submesh == paintedSubmesh) continue;
+                    if (!PaintSurfaceVisibility.DrawsPaintSurface(renderer, materials[i]) || mesh.GetTopology(submesh) != MeshTopology.Triangles) continue;
                     long key = ((long)renderer.GetInstanceID() << 32) | (uint)i;
                     MultiBlocker blocker;
                     if (!multiBlockerCache.TryGetValue(key, out blocker) || blocker.Mesh != mesh || blocker.Renderer != renderer)

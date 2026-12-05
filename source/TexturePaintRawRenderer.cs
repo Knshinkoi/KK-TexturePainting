@@ -45,8 +45,26 @@ namespace ClothingFitPreview
         {
             CollectRawTextureSources(rawSources);
             float opacity = rawTextureOn3D ? rawTextureOpacity : 0f;
+            if (opacity > 0f && rawSources.Count > 1) KeepFocusedRawPass();
             PrepareNativeGarmentGuides(rawSources, opacity);
             RenderRawTextureSources(camera, rawSources, opacity);
+        }
+
+        private void KeepFocusedRawPass()
+        {
+            bool hasFocused = false;
+            foreach (var source in rawSources)
+                if (source.Renderer == target && source.Slot == slot) { hasFocused = true; break; }
+            if (!hasFocused) return;
+            Mesh mesh = null;
+            for (int i = rawSources.Count - 1; i >= 0; --i)
+            {
+                var source = rawSources[i];
+                if (source.Renderer != target || source.Slot == slot) continue;
+                if (!mesh) mesh = ClothingUvController.MeshForRenderer(target);
+                if (PaintingMeshIdentity.SubmeshForMaterial(mesh, source.Slot) == PaintingMeshIdentity.SubmeshForMaterial(mesh, slot))
+                    rawSources.RemoveAt(i);
+            }
         }
 
         private void RenderRawTextureSources(Camera camera, List<RawTextureSource> sources, float opacity)
@@ -101,6 +119,7 @@ namespace ClothingFitPreview
             rawOpaque.SetGlobalDepthBias(0f, 0f);
             rawTransparent.SetGlobalDepthBias(0f, 0f);
             ExpireRawDraws();
+            ExpireRawChannels();
         }
 
         // The paint and guide may use different UV sets or tiling on the
@@ -132,7 +151,8 @@ namespace ClothingFitPreview
                 renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly ||
                 (camera.cullingMask & (1 << renderer.gameObject.layer)) == 0) return;
             Mesh mesh = ClothingUvController.MeshForRenderer(renderer);
-            if (!mesh || source.Slot < 0 || source.Slot >= mesh.subMeshCount) return;
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, source.Slot);
+            if (submesh < 0) return;
             Texture edited = source.Image;
             if (guide)
             {
@@ -143,6 +163,10 @@ namespace ClothingFitPreview
                 source.Scale = source.GuideScale;
                 source.Offset = source.GuideOffset;
             }
+            bool inspectPaint = !guide && rawTextureOn3D && rawTextureOpacity > 0f;
+            // Keep the original RGBA image for guide coverage and opacity calculations.
+            if (inspectPaint && inspect >= 1 && inspect <= 4 && !(restorePaint && source.SeparateGuideMask))
+                source.Image = RawInspectionChannel(source);
             if (!source.Image) return;
             // The guide can use different coordinates and opacity on the same slot.
             // A command buffer retains the material reference, so the paint
@@ -161,7 +185,8 @@ namespace ClothingFitPreview
                 piece.Material.EnableKeyword("ETC1_EXTERNAL_ALPHA");
             }
             piece.Material.mainTexture = source.Image;
-            piece.Material.SetFloat("_EnableExternalAlpha", restorePaint && source.UseEditedAlpha ? 0f : 1f);
+            bool textureAlpha = (restorePaint && source.UseEditedAlpha) || (inspectPaint && inspect == 5 && !restorePaint);
+            piece.Material.SetFloat("_EnableExternalAlpha", textureAlpha ? 0f : 1f);
             Texture alpha = Texture2D.whiteTexture;
             if (restorePaint && source.PaintCoverage) alpha = source.PaintCoverage;
             bool writeGuideAlpha = source.SeparateGuideMask ? restorePaint : guide;
@@ -186,7 +211,7 @@ namespace ClothingFitPreview
                 piece.GuideRgb.mainTexture = source.Guide;
                 drawMaterial = piece.GuideRgb;
             }
-            DrawRawSurface(RawCommands(source), piece, source, mesh, drawMaterial);
+            DrawRawSurface(RawCommands(source), piece, source, mesh, submesh, drawMaterial);
         }
 
         private CommandBuffer RawCommands(RawTextureSource source)
@@ -232,7 +257,7 @@ namespace ClothingFitPreview
             return piece.GuideAlpha;
         }
 
-        private void DrawRawSurface(CommandBuffer draws, RawDrawPiece piece, RawTextureSource source, Mesh input, Material material)
+        private void DrawRawSurface(CommandBuffer draws, RawDrawPiece piece, RawTextureSource source, Mesh input, int submesh, Material material)
         {
             SkinnedMeshRenderer skin = source.Renderer as SkinnedMeshRenderer;
             if (piece.Input != input || piece.VertexCount != input.vertexCount || piece.SubMeshes != input.subMeshCount)
@@ -259,7 +284,7 @@ namespace ClothingFitPreview
             {
                 if (!skin)
                 {
-                    draws.DrawMesh(input, source.Renderer.localToWorldMatrix, material, source.Slot, 0);
+                    draws.DrawMesh(input, source.Renderer.localToWorldMatrix, material, submesh, 0);
                     return;
                 }
                 // Preserve animation on the GPU for the normal case. A renderer
@@ -268,7 +293,7 @@ namespace ClothingFitPreview
                 skin.GetPropertyBlock(rawRendererProperties);
                 if (rawRendererProperties.isEmpty)
                 {
-                    draws.DrawRenderer(skin, material, source.Slot, 0);
+                    draws.DrawRenderer(skin, material, submesh, 0);
                     return;
                 }
             }
@@ -308,7 +333,7 @@ namespace ClothingFitPreview
             Matrix4x4 matrix = skin
                 ? Matrix4x4.TRS(skin.transform.position, skin.transform.rotation, Vector3.one)
                 : source.Renderer.localToWorldMatrix;
-            draws.DrawMesh(piece.UvMesh, matrix, material, source.Slot, 0);
+            draws.DrawMesh(piece.UvMesh, matrix, material, submesh, 0);
         }
 
         private void ExpireRawDraws()
@@ -335,6 +360,7 @@ namespace ClothingFitPreview
 
         private void ReleaseRawTexturePreview()
         {
+            ClearRawChannels();
             if (rawOpaque == null && rawPieces.Count == 0 && rawSources.Count == 0) return;
             ReleaseRawCamera();
             rawSources.Clear();

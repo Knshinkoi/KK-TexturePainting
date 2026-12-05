@@ -4,15 +4,26 @@ namespace ClothingFitPreview
 {
     internal sealed partial class TexturePaintDocument
     {
+        // Skin artwork can already color a gutter on a lower layer before the first
+        // stroke. Use the same per-channel priority that protects paint on a UV atlas.
+        internal bool UsesLayerPriorityPadding
+        {
+            get
+            {
+                return AtlasExpanded || Layers.Exists(layer => layer.SkinSource != SkinLayerSource.None &&
+                    layer.Visible && layer.Opacity > 0 && !layer.IsMask);
+            }
+        }
+
         internal byte[] PaddedPixels(uint[] pairs)
         {
-            if (!AtlasExpanded) return TexturePaintGpuSeams.Apply(Original, Composite, pairs);
+            if (!UsesLayerPriorityPadding) return TexturePaintGpuSeams.Apply(Original, Composite, pairs);
             return PaddedPixelsInto(pairs, null, 0, 0, Width, Height);
         }
 
         internal byte[] PaddedPixelsInto(uint[] pairs, byte[] target, int x0, int y0, int x1, int y1)
         {
-            if (!AtlasExpanded) return TexturePaintGpuSeams.ApplyInto(Original, Composite, pairs, target, Width, x0, y0, x1, y1);
+            if (!UsesLayerPriorityPadding) return TexturePaintGpuSeams.ApplyInto(Original, Composite, pairs, target, Width, x0, y0, x1, y1);
             var donor = new GutterLayerRanks(this);
             var gutter = new GutterLayerRanks(this);
             return TexturePaintGpuSeams.ApplyIntoRanked(Original, Composite, pairs, target, Width,

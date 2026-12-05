@@ -95,6 +95,7 @@ namespace ClothingFitPreview
             var copy = source.Copy();
             copy.PathRepeatOwner = null; // A user-made copy is independent of the active path result.
             copy.CloneIdentity = new object();
+            copy.IsNativeSkinLayer = false;
             copy.LinkGroupId = null; copy.LinkGroupNumber = 0;
             copy.Name = name;
             if (copy.IsOriginal) { copy.IsOriginal = false; copy.Locked = false; copy.ContentPixels = -1; }

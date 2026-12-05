@@ -53,6 +53,12 @@ namespace ClothingFitPreview
                             Texture mask = GuideCoverageFor(working, edited, visibility);
                             if (visibility) source.GuideVisibility = mask; else source.PaintCoverage = mask;
                         }
+                        else if (rawOpacity > 0f && inspect >= 1 && inspect <= 4)
+                        {
+                            // The 2D grayscale image is opaque even where the edited alpha is zero.
+                            // Blending the guide on top at its strength gives the same Underneath mix.
+                            source.SeparateGuideMask = false;
+                        }
                         else if (rawOpacity > 0f && rawOpacity < 1f) source.GuideUsesInverseAlpha = true;
                         else source.UseEditedAlpha = true;
                     }

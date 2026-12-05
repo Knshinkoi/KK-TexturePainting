@@ -8,6 +8,13 @@ namespace ClothingFitPreview
     // Shared read-only mesh utilities; no fitting or mesh deformation implementation.
     internal static class PaintingMeshIdentity
     {
+        internal static int SubmeshForMaterial(Mesh mesh, int slot)
+        {
+            if (!mesh || slot < 0 || mesh.subMeshCount == 0) return -1;
+            // Unity renders additional material slots as further passes over the last submesh.
+            return Math.Min(slot, mesh.subMeshCount - 1);
+        }
+
         internal static Vector3[] BakeWorld(SkinnedMeshRenderer r)
         {
             Mesh baked=new Mesh();

@@ -146,11 +146,12 @@ namespace ClothingFitPreview
             if(mesh==inspectionUvMesh&&slot==inspectionUvSlot&&guideChannel==inspectionUvChannel&&mapped==inspectionMappedUvs&&scale==inspectionUvScale&&offset==inspectionUvOffset&&repeat==inspectionUvRepeat)return;
             inspectionUvMesh=mesh;inspectionUvSlot=slot;inspectionUvChannel=guideChannel;inspectionMappedUvs=mapped;inspectionUvScale=scale;inspectionUvOffset=offset;inspectionUvRepeat=repeat;inspectionUvDirty=true;inspectionUvProblem="";inspectionUvLines=null;
             if(!mesh){inspectionUvProblem="The selected mesh is no longer available.";return;}
-            if(slot<0||slot>=mesh.subMeshCount){inspectionUvProblem="This material slot has no matching mesh faces for the UV guide.";return;}
-            if(mesh.GetTopology(slot)!=MeshTopology.Triangles){inspectionUvProblem="This material slot does not use triangular faces.";return;}
+            int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,slot);
+            if(submesh<0){inspectionUvProblem="This material slot has no matching mesh faces for the UV guide.";return;}
+            if(mesh.GetTopology(submesh)!=MeshTopology.Triangles){inspectionUvProblem="This material slot does not use triangular faces.";return;}
             Vector2[] uv=mapped ?? (guideChannel==1?mesh.uv2:mesh.uv);
             if(uv==null||uv.Length!=mesh.vertexCount){inspectionUvProblem="This mesh does not have the selected UV set.";return;}
-            int[] triangles=mesh.GetTriangles(slot);
+            int[] triangles=mesh.GetTriangles(submesh);
             EnsureWorkspaceGrowth((long)uv.Length*8+(long)triangles.Length*16+32L*1024*1024);
             inspectionUvLines=TexturePaintUvGuideMath.BuildUvLines(uv,triangles,scale,offset,repeat);
         }

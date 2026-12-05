@@ -10,6 +10,7 @@ namespace ClothingFitPreview
             internal int Width, Height;
             internal AtlasAxis AtlasX, AtlasY;
             internal bool AtlasRepeats;
+            internal bool? SeparatedSkinBase;
             internal byte[] Original, Selection, UvBaseCoverage;
         }
 
@@ -52,6 +53,15 @@ namespace ClothingFitPreview
                 Premultiplied += (value-Premultiplied)*amount;
             }
 
+            internal void AddLinear(float value, float amount)
+            {
+                if (amount <= 0) return;
+                float next = Coverage + (1f - Coverage) * amount;
+                float mixed = Coverage <= 0 ? value : SkinMix(Premultiplied / Coverage, value, amount / next);
+                Premultiplied = mixed * next;
+                Coverage = next;
+            }
+
             internal void Store(byte[] tile,int at,byte background,byte displayed)
             {
                 if(Coverage<=0)return;
@@ -64,7 +74,12 @@ namespace ClothingFitPreview
                     // Quantization of an 8-bit layer can shift a blended channel by one.
                     // Keep the closest representation that reproduces the current image.
                     if(Over(background,255,coverage)<displayed || Over(background,0,coverage)>displayed)
-                        coverage++;
+                    {
+                        // A layer composited in linear light may need more ordinary RGBA
+                        // coverage when it is baked into the merged, byte-blended layer.
+                        int range = displayed > background ? 255 - background : background;
+                        coverage = (byte)((Math.Abs(displayed - background) * 255 + range - 1) / range);
+                    }
                     value=RoundByte(background+(displayed-background)*255f/coverage);
                 }
                 tile[at]=value;
@@ -123,9 +138,18 @@ namespace ClothingFitPreview
                         p.Blue.Add(b,amount);
                         continue;
                     }
-                    p.Red.Add(r,channelWeights[i*4]);
-                    p.Green.Add(g,channelWeights[i*4+1]);
-                    p.Blue.Add(b,channelWeights[i*4+2]);
+                    if (layer.UsesLinearSkinBlend)
+                    {
+                        p.Red.AddLinear(r,channelWeights[i*4]);
+                        p.Green.AddLinear(g,channelWeights[i*4+1]);
+                        p.Blue.AddLinear(b,channelWeights[i*4+2]);
+                    }
+                    else
+                    {
+                        p.Red.Add(r,channelWeights[i*4]);
+                        p.Green.Add(g,channelWeights[i*4+1]);
+                        p.Blue.Add(b,channelWeights[i*4+2]);
+                    }
                     p.Alpha.Add(tile[at+3],channelWeights[i*4+3]);
                 }
                 return p;
@@ -315,6 +339,7 @@ namespace ClothingFitPreview
             unchecked { ++ResolutionRevision; }
             Width = state.Width; Height = state.Height; Original = state.Original;
             UvBaseCoverage = state.UvBaseCoverage;
+            if (state.SeparatedSkinBase.HasValue) HasSeparatedSkinBase = state.SeparatedSkinBase.Value;
             // Ordinary resolution changes keep the existing fraction occupied by the source.
             atlasX=state.AtlasX; atlasY=state.AtlasY; atlasRepeats=state.AtlasRepeats;
             columns = (Width + TileSize - 1) / TileSize; Composite = Original;
@@ -368,6 +393,9 @@ namespace ClothingFitPreview
         private TexturePaintLayer ResizeLayer(TexturePaintLayer layer, int width, int height)
         {
             var result = new TexturePaintLayer(layer.Name) { Visible = layer.Visible, Locked = layer.Locked, Imported = layer.Imported, Baked = layer.Baked, Opacity = layer.Opacity, Saturation = layer.Saturation, Hue = layer.Hue, LockTransparency = layer.LockTransparency, Blend = layer.Blend, Brightness = layer.Brightness, Contrast = layer.Contrast, IsOriginal = layer.IsOriginal, IsMask = layer.IsMask, MaskInverted = layer.MaskInverted, ClipToBelow = layer.ClipToBelow }; // By Claude (0.50.109): masks and clipping
+            result.SkinSource = layer.SkinSource;
+            result.IsNativeSkinLayer = layer.IsNativeSkinLayer;
+            result.LinearSkinBlend = layer.LinearSkinBlend;
             result.LinkGroupId = layer.LinkGroupId; result.LinkGroupNumber = layer.LinkGroupNumber;
             int newColumns = (width + TileSize - 1) / TileSize;
             foreach (int key in ResizedTileKeys(layer, width, height))

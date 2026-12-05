@@ -91,7 +91,7 @@ namespace ClothingFitPreview
                 if (part.Slots.Count < 2 || Array.IndexOf(owners, part) < 0) continue;
                 foreach (int slotIndex in part.Slots)
                 {
-                    int[] triangles = part.Mesh.GetTriangles(slotIndex);
+                    int[] triangles = part.Mesh.GetTriangles(PaintingMeshIdentity.SubmeshForMaterial(part.Mesh, slotIndex));
                     for (int i = 0; i < triangles.Length; i += 3)
                     {
                         int island = uvIslands.IslandOf[part.Offset + triangles[i]];

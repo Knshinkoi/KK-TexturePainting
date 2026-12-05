@@ -9,7 +9,7 @@ namespace ClothingFitPreview
         private bool rawTextureOn3D;
         private float rawTextureOpacity = 1f;
         private static readonly GUIContent RawTextureToggle = new GUIContent("View raw texture on 3D",
-            "See the colors of the texture you are painting directly on the model. Each checked mesh shows its own texture. To line up your strokes, enable Show guide on 3D and choose a guide placement.");
+            "Show the selected Preview display on the model. RGB shows hidden colors, individual channels show grayscale, and With transparency lets the shaded model show through. Each checked mesh shows its own texture. To line up your strokes, enable Show guide on 3D and choose a guide placement.");
         private static readonly GUIContent RawOpacityLabel = new GUIContent("Raw texture opacity",
             "Mix the shaded material at 0% with the raw texture colors at 100%. If a guide is showing, adjust Guide strength to fade it separately.");
 

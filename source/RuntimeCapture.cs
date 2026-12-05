@@ -18,11 +18,12 @@ namespace BodyNormalBaker
             MeshFilter filter = renderer.GetComponent<MeshFilter>();
             Mesh source = skin ? skin.sharedMesh : filter ? filter.sharedMesh : null;
             if (!source) throw new InvalidOperationException("The selected renderer has no readable mesh.");
-            if (materialSlot < 0 || materialSlot >= source.subMeshCount)
-                throw new InvalidOperationException("Choose a material slot that has a matching mesh submesh.");
+            int submesh = ClothingFitPreview.PaintingMeshIdentity.SubmeshForMaterial(source, materialSlot);
+            if (submesh < 0 || materialSlot >= renderer.sharedMaterials.Length)
+                throw new InvalidOperationException("Choose an existing material slot with mesh faces.");
             if (source.vertexCount == 0 || source.vertexCount > MaximumVertices)
                 throw new InvalidOperationException("This prototype accepts meshes with 1 to 500,000 vertices.");
-            if (source.GetTopology(materialSlot) != MeshTopology.Triangles)
+            if (source.GetTopology(submesh) != MeshTopology.Triangles)
                 throw new InvalidOperationException("The selected material slot does not use triangular faces.");
 
             Mesh temporary = null;
@@ -58,7 +59,7 @@ namespace BodyNormalBaker
                 Vector4[] tangents = snapshot.tangents;
                 Vector2[] uv0 = snapshot.uv;
                 Vector2[] uv1 = snapshot.uv2;
-                int[] triangles = snapshot.GetTriangles(materialSlot);
+                int[] triangles = snapshot.GetTriangles(submesh);
                 int count = positions.Length;
                 if (count != source.vertexCount || normals.Length != count || uv0.Length != count)
                     throw new InvalidOperationException("The mesh must have matching positions, surface normals and primary UVs. No live mesh data was changed.");

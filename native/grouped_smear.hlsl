@@ -65,7 +65,7 @@ void ApplySmear(uint3 thread : SV_DispatchThreadID) {
     if (any(Active[pixel] != value)) {
         Active[pixel] = value;
         if (SeamCount) Owners[pixel] = OwnerBase;
-        InterlockedOr(Dirty[TileKey(pixel)],1u);
+        InterlockedOr(Dirty[TileKey(pixel)],1u|ModelDirtyBit);
         ComposePixel(pixel);
     }
 }

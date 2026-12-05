@@ -146,6 +146,8 @@ namespace ClothingFitPreview
                 var edit=record.Edit;
                 if(edit.Renderer==piece && edit.Slot==index && record.Info.Property==property)
                 {
+                    if(!material || CleanMultiMaterialName(material.name)!=record.Info.Material)
+                        throw new InvalidOperationException("A different material now occupies this slot. Your layers were kept. Restore the original material or save and close these edits.");
                     DocumentEntry bound;
                     if(property==ClothingMaskProperty)
                     {
@@ -475,6 +477,7 @@ namespace ClothingFitPreview
         }
         private static bool RebaseProjectTexture(TexturePaintDocument doc,Texture input,string property,string receipt=null)
         {
+            if (doc.HasSeparatedSkinBase) return false;
             if(property=="_overtex1" && !input)throw new IOException("The linked overtex1 texture is unavailable.");
             // Hair gloss starts from an assigned image. Preserve the saved base if
             // the shader still has the slot but its assignment was removed.

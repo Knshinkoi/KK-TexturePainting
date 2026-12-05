@@ -18,7 +18,8 @@ namespace ClothingFitPreview
             foreach(var mesh in plan.Meshes)
             {
                 var triangles=new List<int>();
-                foreach(var slot in mesh.Slots) triangles.AddRange(slot.Faces);
+                var included=new HashSet<int[]>();
+                foreach(var slot in mesh.Slots) if(included.Add(slot.Faces)) triangles.AddRange(slot.Faces);
                 int[] faces=triangles.ToArray();
                 Vector2[] local=RoomCoordinatesInTile(mesh.Before,faces,mesh.Piece.name);
                 result.Add(mesh,local);
@@ -29,9 +30,10 @@ namespace ClothingFitPreview
                 // It reads edge pixels outside its canvas. Protect those too, and only
                 // expand along an axis on which its original UVs stay inside the image.
                 Vector2[] clamped=null;
+                included.Clear();
                 foreach(var slot in mesh.Slots)
                 {
-                    if(!clampedSlots.Contains(slot)) continue;
+                    if(!clampedSlots.Contains(slot) || !included.Add(slot.Faces)) continue;
                     if(clamped==null) clamped=Array.ConvertAll(mesh.Before, uv =>
                         new Vector2(Mathf.Clamp01(uv.x),Mathf.Clamp01(uv.y)));
                     occupied.Add(new UvIslandRoomLayout.Surface(clamped,slot.Faces));

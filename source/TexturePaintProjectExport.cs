@@ -242,17 +242,18 @@ namespace ClothingFitPreview
         {
             warning = "";
             var mesh = ClothingUvController.MeshForRenderer(renderer);
-            if (!mesh || materialSlot < 0 || materialSlot >= mesh.subMeshCount)
+            int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, materialSlot);
+            if (submesh < 0)
             { warning = "Material slot has no matching mesh faces."; return null; }
             if (!material || !material.HasProperty(property))
             { warning = "The material no longer has this texture property."; return null; }
             // The preview and export share the active UV mapping without needing a pose or hit test.
             int channel = PaintUvChannel(material, property, uvChannel);
             var uv = channel == 1 ? mesh.uv2 : mesh.uv;
-            if (uv.Length != mesh.vertexCount || mesh.GetTopology(materialSlot) != MeshTopology.Triangles)
+            if (uv.Length != mesh.vertexCount || mesh.GetTopology(submesh) != MeshTopology.Triangles)
             { warning = "The selected UV set or triangle data is unavailable."; return null; }
             Texture texture = material.GetTexture(property);
-            return new TexturePaintSurface { UV = uv, Triangles = mesh.GetTriangles(materialSlot), UvChannel = channel,
+            return new TexturePaintSurface { UV = uv, Triangles = mesh.GetTriangles(submesh), UvChannel = channel,
                 Scale = material.GetTextureScale(property), Offset = material.GetTextureOffset(property),
                 Repeat = !texture || texture.wrapMode == TextureWrapMode.Repeat };
         }

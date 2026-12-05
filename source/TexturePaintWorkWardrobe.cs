@@ -90,15 +90,44 @@ namespace ClothingFitPreview
             return result;
         }
 
+        private float nextMaterialSlotCheck;
+
+        private void TickWorkMaterialSlots()
+        {
+            if (Time.realtimeSinceStartup < nextMaterialSlotCheck) return;
+            nextMaterialSlotCheck = Time.realtimeSinceStartup + .5f;
+            bool changed = false;
+            foreach (var item in targets)
+            {
+                if (!item.Renderer) continue;
+                int count = item.Renderer.sharedMaterials.Length;
+                if (count == item.MaterialCount) continue;
+                item.MaterialCount = count;
+                changed = true;
+            }
+            if (!changed) return;
+            InvalidateWorkGarments();
+            InvalidateChecklistBindings();
+            nextExportCount = 0;
+            if (!target || document == null) return;
+            foreach (var record in namedTextures.Values)
+            {
+                if (record.Edit.Renderer != target || record.Info.Slot != slot || record.Edit.Document != document) continue;
+                if (!EquippedForProjectExport(target, slot, record.Info.ItemKey, record.Info.Material))
+                    ChooseTarget(null, 0, 0, true);
+                break;
+            }
+        }
+
         private void AddWorkMaterials(WorkGarment owner,Renderer r,int clothingSlot)
         {
             var mesh=ClothingUvController.MeshForRenderer(r);
-            if(!mesh)return;
-            int count=Math.Min(mesh.subMeshCount,r.sharedMaterials.Length);
+            if(!mesh || mesh.subMeshCount==0)return;
+            int count=r.sharedMaterials.Length;
             for(int i=0;i<count;i++)
             {
                 Material m=MultiOriginalMaterial(r,i);
-                if(m && mesh.GetTopology(i)==MeshTopology.Triangles)
+                if(m && mesh.GetTopology(PaintingMeshIdentity.SubmeshForMaterial(mesh,i))==MeshTopology.Triangles)
                     owner.Targets.Add(new WorkGarmentTarget{Renderer=r,Slot=i,ClothingSlot=clothingSlot,Mesh=r.name,Material=CleanMultiMaterialName(m.name)});
             }
         }

@@ -59,8 +59,10 @@ namespace ClothingFitPreview
                 if (!(renderer is MeshRenderer || renderer is SkinnedMeshRenderer) || !OwnsPaintTransform(renderer.transform) ||
                     IsProjectGuide(renderer, PaintRoot)) continue;
                 var mesh = ClothingUvController.MeshForRenderer(renderer);
-                if (mesh && mesh.vertexCount > 0 && renderer.sharedMaterials.Length > 0)
-                    targets.Add(new Target { Renderer = renderer, Name = renderer.name });
+                if (!mesh || mesh.vertexCount == 0) continue;
+                int materialCount = renderer.sharedMaterials.Length;
+                if (materialCount > 0)
+                    targets.Add(new Target { Renderer = renderer, Name = renderer.name, MaterialCount = materialCount });
             }
             targets.Sort((a,b) => System.StringComparer.OrdinalIgnoreCase.Compare(a.Name,b.Name));
         }

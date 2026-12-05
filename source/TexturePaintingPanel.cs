@@ -9,7 +9,7 @@ namespace ClothingFitPreview
 {
     internal sealed partial class TexturePaintingPanel : IDisposable
     {
-        private sealed class Target { internal Renderer Renderer; internal string Name; internal int Category; }
+        private sealed class Target { internal Renderer Renderer; internal string Name; internal int Category, MaterialCount; }
         private sealed class DocumentEntry { internal TexturePaintDocument Document; internal Renderer Renderer; internal int Slot; internal Texture MainSource; internal bool SourceObserved,MissingImageBlocked; internal PaintSourceState LastSource; internal string SourceError,ExpectedMaterialName; internal ClothingColorMaskBinding ObservedMask; internal int PendingGeneratorState; }
         private const int ClothingMaskMode = 4;
         private const int HairGlossMode = 8;
@@ -163,7 +163,13 @@ namespace ClothingFitPreview
                 character = current; studioItem = selectedItem; studioOwner = null; slot = 0; if (PaintRoot) RefreshTargets();
             }
             TickMaterialEditorSend();
-            if (active && ProjectOpen && PaintRoot && !Busy && !gesture && !uniformHeld){ if (character) TickProjectWardrobe(); RestoreChangedCleanupEntries(); ReclaimUnusedCleanupBuffers(); }
+            if (active && ProjectOpen && PaintRoot && !Busy && !gesture && !uniformHeld)
+            {
+                if (character) TickProjectWardrobe();
+                TickWorkMaterialSlots();
+                RestoreChangedCleanupEntries();
+                ReclaimUnusedCleanupBuffers();
+            }
             if (!active) { ClearConfirmation(); StopEditing(); }
             AdoptCopiedMultiMaterials(); // By Claude (0.43.11)
             if (active && PaintRoot && !Busy && !gesture)
@@ -479,7 +485,9 @@ namespace ClothingFitPreview
             {
                 var skin = renderer as SkinnedMeshRenderer; var filter = renderer.GetComponent<MeshFilter>();
                 Mesh mesh = skin ? skin.sharedMesh : filter ? filter.sharedMesh : null;
-                if (!mesh || mesh.vertexCount == 0 || renderer.sharedMaterials.Length == 0) continue;
+                if (!mesh || mesh.vertexCount == 0) continue;
+                int materialCount=renderer.sharedMaterials.Length;
+                if (materialCount == 0) continue;
                 bool accessory = false, clothing = false, highlight = false;
                 for (Transform node = renderer.transform; node && node != character.transform; node = node.parent)
                 {
@@ -490,7 +498,7 @@ namespace ClothingFitPreview
                 foreach (Transform root in fitRoots) if (root && renderer.transform.IsChildOf(root)) { clothing = true; break; }
                 if (character.objAccessory != null) foreach (GameObject item in character.objAccessory)
                     if (item && renderer.transform.IsChildOf(item.transform)) { accessory = true; break; }
-                targets.Add(new Target { Renderer = renderer, Category = accessory ? 2 : clothing ? 1 : 0,
+                targets.Add(new Target { Renderer = renderer, MaterialCount = materialCount, Category = accessory ? 2 : clothing ? 1 : 0,
                     Name = renderer.name + (renderer.enabled && renderer.gameObject.activeInHierarchy ? "" : " [hidden]") });
             }
             targets.Sort(delegate(Target a, Target b) { return string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); });

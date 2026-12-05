@@ -85,7 +85,7 @@ if ($VerifiedShaderCache) {
     Build-Shader 'ClaimTiled' 'AlphaClaim.h' 'AlphaClaimBytecode' @('/D','CF_ALPHA_GEOMETRY=1')
     Build-Shader 'ClaimTiled' 'AlphaMultiClaim.h' 'AlphaMultiClaimBytecode' @('/D','CF_ALPHA_GEOMETRY=1','/D','CF_MULTI_MESH=1')
     Build-Shader 'PaintTiled' 'AlphaPaint.h' 'AlphaPaintBytecode' @('/D','CF_ALPHA_GEOMETRY=1')
-    foreach ($entry in 'ClaimTiled','PaintTiled','Compose','InitializeLayer','PadSeams','GatherTiles','Inspect','SelectionPicture') {
+    foreach ($entry in 'ClaimTiled','PaintTiled','Compose','InitializeLayer','PadSeams','GatherTiles','Inspect','InspectModel','SelectionPicture') {
         Build-Shader $entry "Main$entry.h" "Main${entry}Bytecode" @()
     }
 }

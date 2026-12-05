@@ -221,7 +221,7 @@ namespace ClothingFitPreview
                 uvCheckerParts.Add(part, preview);
                 foreach (int slotIndex in part.Slots)
                 {
-                    var faces = part.Mesh.GetTriangles(slotIndex);
+                    var faces = part.Mesh.GetTriangles(PaintingMeshIdentity.SubmeshForMaterial(part.Mesh, slotIndex));
                     for (int start = 0; start < faces.Length; start += 60000)
                         preview.Chunks.Add(new UvTintChunk(faces, start, Math.Min(60000, faces.Length - start),
                             0, pose, uvTintRemap, slotIndex));
