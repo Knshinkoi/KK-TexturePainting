@@ -247,7 +247,7 @@ namespace ClothingFitPreview
             if (fill.Count == 0) { Message("Nothing is selected on the checked meshes."); return; }
             float detail = FillDetailStrength;
             if (detail > 0) foreach (var doc in docs) doc.RecomposeRegion(0, 0, doc.Width, doc.Height);
-            BeginCheckedPaintHistory(docs, "Fill selected areas");
+            BeginCheckedPaintHistory(docs, "Fill selected areas", true);
             gpuStroke = false; finishStroke = true;
             jobs.Enqueue(MultiFillJob(fill, WorldBrushColor, MultiPaintsMainColor ? 7 : ChannelBits, opacity, detail).GetEnumerator());
             Message("Filling the selected areas on " + docs.Count + (docs.Count == 1 ? " texture." : " textures."));

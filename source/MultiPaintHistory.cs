@@ -87,6 +87,17 @@ namespace ClothingFitPreview
         internal void Commit()
         {
             if (!IsOpen) return;
+            // Padding can allocate gutter tiles. Finish that work for every target
+            // while all strokes can still be rolled back together.
+            try
+            {
+                foreach (var entry in pending)
+                {
+                    var doc = (TexturePaintDocument)entry.Document.Target;
+                    if (doc != null && !entry.ObserveOnly) doc.ApplySkinStrokeSeams();
+                }
+            }
+            catch { Cancel(); throw; }
             bool changed = false;
             foreach (var entry in pending)
             {

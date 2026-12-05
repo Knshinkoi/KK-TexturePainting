@@ -786,7 +786,7 @@ namespace ClothingFitPreview
                 document.RecomposeRegion(0,0,document.Width,document.Height);
                 if(linked)document.Companion.RecomposeRegion(0,0,document.Companion.Width,document.Companion.Height);
             }
-            BeginPaintStroke("Fill area"); finishStroke = true; jobs.Enqueue(FillLinked(linked).GetEnumerator());
+            BeginModelPaintStroke("Fill area"); finishStroke = true; jobs.Enqueue(FillLinked(linked).GetEnumerator());
         }
         private IEnumerable<int> FillLinked(bool linked)
         {

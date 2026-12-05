@@ -20,6 +20,8 @@ namespace ClothingFitPreview
         internal static bool SupportsClone { get; private set; }
         internal static bool SupportsLayerHue { get; private set; }
         internal static bool SupportsLinearSkinBlend { get; private set; }
+        private static IdCall beginSkinStroke;
+        internal static bool SupportsSkinStrokeSeams { get { return beginSkinStroke != null; } }
         internal static bool SupportsLayerMasks { get; private set; } // By Claude (0.50.109): stroke quality 20
         internal const uint CloneFlag = 2097152u;
         internal const uint LockTransparencyFlag = 1048576u;
@@ -188,6 +190,7 @@ namespace ClothingFitPreview
             SupportsCloneLayerAndHealBlend=strokeQuality>=19;
             SupportsLining=strokeQuality>=17;
             SupportsLayerHue=strokeQuality>=14;
+            beginSkinStroke = GetProcAddress(loaded,"CFMP_BeginSkinStroke") != IntPtr.Zero ? Bind<IdCall>("CFMP_BeginSkinStroke") : null;
             SupportsLinearSkinBlend = GetProcAddress(loaded, "CFMP_GetLinearSkinBlendVersion") != IntPtr.Zero &&
                 Bind<VersionCall>("CFMP_GetLinearSkinBlendVersion")() >= 1;
             SupportsLayerMasks=strokeQuality>=20;
@@ -308,6 +311,11 @@ namespace ClothingFitPreview
         }
         internal static int SetTransparencyBase(int id,byte[] rgba){using(var p=new Pin(rgba))return Api.TransparencyBase(id,p.Pointer,rgba==null?0:rgba.Length);}
         internal static int Begin(int id){return Api.Begin(id);}
+        internal static int BeginSkinStroke(int id)
+        {
+            if (!SupportsSkinStrokeSeams) throw new NotSupportedException("The installed GPU helper needs updating for direct skin-layer edge padding.");
+            return beginSkinStroke(id);
+        }
         [StructLayout(LayoutKind.Sequential,Pack=4)]
         internal struct CloneFace { internal Vector2 A,B,C; internal int Document,Repeat; }
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]

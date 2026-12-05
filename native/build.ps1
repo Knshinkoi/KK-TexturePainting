@@ -59,6 +59,7 @@ if ($VerifiedShaderCache) {
     [IO.File]::WriteAllText((Join-Path $output 'shader_source.h'), $sourceHeader, [Text.UTF8Encoding]::new($false))
     Build-Shader 'Place' 'OverlayPlace.h' 'OverlayPlaceBytes' @() (Join-Path $PSScriptRoot 'overlay_placement.hlsl')
     Build-Shader 'Pad' 'OverlayPad.h' 'OverlayPadBytes' @() (Join-Path $PSScriptRoot 'overlay_placement.hlsl')
+    Build-Shader 'SkinPad' 'SkinPad.h' 'SkinPadBytes' @() (Join-Path $PSScriptRoot 'skin_seams.hlsl')
     Build-Shader 'LiningClaim' 'LiningClaim.h' 'LiningClaimBytecode' @() (Join-Path $PSScriptRoot 'lining_compute.hlsl')
     foreach ($kind in 'Model','Canvas') {
         Build-Shader $kind ("Box"+$kind+".h") ("Box"+$kind+"Bytes") @() (Join-Path $PSScriptRoot 'brush_box.hlsl')

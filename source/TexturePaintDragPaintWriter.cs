@@ -134,15 +134,15 @@ namespace ClothingFitPreview
             }
         }
 
-        private void ApplyDragPaintCoverage(Dictionary<TexturePaintDocument,byte[]> coverage, DragPaintSettings settings, bool grouped)
+        private void ApplyDragPaintCoverage(Dictionary<TexturePaintDocument,byte[]> coverage, DragPaintSettings settings, bool grouped, bool modelStroke = false)
         {
             // A locked layer or a memory limit rejects this rectangle. The writer
             // rolls back the stroke, leaving the tool ready for the next drag.
-            try { WriteDragPaintCoverage(coverage, settings, grouped); }
+            try { WriteDragPaintCoverage(coverage, settings, grouped, modelStroke); }
             catch (InvalidOperationException ex) { Message("Drag paint: " + ex.Message); }
         }
 
-        private void WriteDragPaintCoverage(Dictionary<TexturePaintDocument,byte[]> coverage, DragPaintSettings settings, bool grouped)
+        private void WriteDragPaintCoverage(Dictionary<TexturePaintDocument,byte[]> coverage, DragPaintSettings settings, bool grouped, bool modelStroke)
         {
             if (!DragPaintSettingsCurrent(settings)) { Message("Drag paint cancelled because the painting target changed."); return; }
             if (settings.Opacity <= 0) { Message("Stroke opacity is zero."); return; }
@@ -169,7 +169,12 @@ namespace ClothingFitPreview
                 if (doc.InStroke) throw new InvalidOperationException("Finish the current stroke before using Drag paint.");
             try
             {
-                if (grouped) BeginCheckedPaintHistory(owners, "Drag paint"); else settings.Main.BeginNamedStroke("Drag paint");
+                if (grouped) BeginCheckedPaintHistory(owners, "Drag paint", modelStroke);
+                else
+                {
+                    settings.Main.BeginNamedStroke("Drag paint");
+                    if (modelStroke) settings.Main.SetSkinStrokeSeams(DirectSkinStrokeSeams(settings.Main));
+                }
                 foreach (var pair in coverage)
                 {
                     var doc = pair.Key;

@@ -117,6 +117,13 @@ namespace ClothingFitPreview
             }
         }
 
+        private void BeginModelPaintStroke(string actionName = null)
+        {
+            var pairs = DirectSkinStrokeSeams(document);
+            BeginPaintStroke(actionName);
+            document.SetSkinStrokeSeams(pairs);
+        }
+
         private void BeginPaintStroke(string actionName = null)
         {
             NotePaintForPathUndo(); // By Claude (0.43.65)
@@ -259,6 +266,8 @@ namespace ClothingFitPreview
 
         private void PrepareGpuTarget(ref GpuPaintTarget value, TexturePaintDocument working, PaintGpuScene scene, bool repeat)
         {
+            if (working.HasSkinStrokeSeams && !TexturePaintGpuNative.SupportsSkinStrokeSeams)
+                throw new NotSupportedException("The installed GPU helper predates direct skin-layer padding. Using CPU painting for this stroke.");
             if (value != null && value.Document != working) RetireGpuTarget(ref value);
             if (value != null) value.PendingPreviewSnapshot = null;
             if (value == null)
@@ -336,9 +345,9 @@ namespace ClothingFitPreview
                     if(ready)
                     {
                         if(gpuMain.Stroke==0)
-                        {int begin=TexturePaintGpuNative.Begin(gpuMain.Id);if(begin==-2)ready=false;else gpuMain.Stroke=TexturePaintGpuNative.Check(gpuMain.Id,begin);}
+                        {int begin=BeginGpuTargetStroke(gpuMain);if(begin==-2)ready=false;else gpuMain.Stroke=TexturePaintGpuNative.Check(gpuMain.Id,begin);}
                         if(ready&&gpuLinked!=null&&gpuLinked.Stroke==0)
-                        {int begin=TexturePaintGpuNative.Begin(gpuLinked.Id);if(begin==-2)ready=false;else gpuLinked.Stroke=TexturePaintGpuNative.Check(gpuLinked.Id,begin);}
+                        {int begin=BeginGpuTargetStroke(gpuLinked);if(begin==-2)ready=false;else gpuLinked.Stroke=TexturePaintGpuNative.Check(gpuLinked.Id,begin);}
                     }
                 }
                 catch(Exception ex)

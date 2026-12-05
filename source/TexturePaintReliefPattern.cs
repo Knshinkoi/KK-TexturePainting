@@ -318,7 +318,7 @@ namespace ClothingFitPreview
             if (surface == null) return;
             if (document.Active.Locked || !document.Active.Visible) throw new InvalidOperationException("Choose an unlocked, visible painting layer.");
             SyncFaceRestriction();
-            BeginPaintStroke("Relief pattern"); finishStroke = true;
+            BeginModelPaintStroke("Relief pattern"); finishStroke = true;
             jobs.Enqueue(surface.ReliefPatternFill(document, pattern, projection, strength, strokeOpacity).GetEnumerator());
         }
 

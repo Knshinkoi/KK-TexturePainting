@@ -364,6 +364,7 @@ namespace ClothingFitPreview
                 foreach(Change change in redo)AddChangeArrays(arrays,change);
                 AddChangeArrays(arrays,stroke);AddChangeArrays(arrays,opacityChange);
                 long total=(long)(strokeAmounts.Count+strokeHeights.Count)*TileSize*TileSize*4;
+                if (skinGutterFlags != null) total += (long)skinGutterFlags.Count * TileSize * TileSize;
                 foreach(byte[] bytes in arrays)total+=bytes.LongLength;
                 estimatedBytes=total;estimateDirty=false;return total + (Companion == null ? 0 : Companion.EstimatedBytes);
             }
@@ -575,7 +576,9 @@ namespace ClothingFitPreview
         internal void EndStroke()
         {
             CommitOpacity(); if (stroke == null) return;
+            ApplySkinStrokeSeams();
             if (Companion != null) Companion.EndStroke();
+            ClearSkinStrokeSeams();
             Change done = stroke; stroke = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
             if (done.Before.Count == 0 && (Companion == null || Companion.linkedChange == null)) return;
             foreach (var pair in done.Before)
@@ -591,6 +594,7 @@ namespace ClothingFitPreview
         {
             if (stroke == null) return;
             if (Companion != null) Companion.CancelStroke(recompose);
+            ClearSkinStrokeSeams();
             ApplyTiles(stroke.Before, stroke.Layer); stroke = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
             // The in-game cancel button leaves display rebuilding to the
             // existing time-budgeted upload queue instead of blocking a frame.
@@ -679,6 +683,7 @@ namespace ClothingFitPreview
                 if(!estimateDirty)estimatedBytes+=TileBytes;
             }
             EnsureContentCount(layer); bool hadCoverage = HasCoverage(tile, local);
+            if (skinGutterFlags != null) ProtectDirectSkinWrite(key,local,channels);
             ApplyPaintInk(before,tile,local,r,g,b,a,channels,strength,keepShape,erase);
             bool hasCoverage = HasCoverage(tile, local);
             if (hadCoverage != hasCoverage) layer.ContentPixels += hasCoverage ? 1 : -1;
@@ -783,6 +788,13 @@ namespace ClothingFitPreview
             if (!strokeTileRecorded) { stroke.Before.Add(key,tile);strokeTileRecorded=true;strokeTileBefore=tile; }
             if (clone) { tile = exists ? (byte[])tile.Clone() : new byte[TileBytes]; layer.Tiles[key]=tile; strokeTile=tile; estimateDirty=true; }
             EnsureContentCount(layer); bool hadCoverage=HasCoverage(tile,local), hasCoverage=HasCoverage(values,0);
+            if (skinGutterFlags != null)
+            {
+                int changed = 0;
+                for (int c=0;c<4;c++)
+                    if (tile[local+c] != values[c] || tile[local+c+4] != values[c+4]) changed |= 1 << c;
+                ProtectDirectSkinWrite(key,local,changed);
+            }
             Buffer.BlockCopy(values,0,tile,local,8); if(hadCoverage!=hasCoverage)layer.ContentPixels+=hasCoverage?1:-1; Dirty(x,y); AdvanceGpuRevision(true);
         }
         private bool AllowsSmearPixel(int x, int y, float sourceX, float sourceY, int channels, float strength)
@@ -1051,6 +1063,7 @@ namespace ClothingFitPreview
 
         internal void RecomposeDirty()
         {
+            ApplySkinStrokeSeams();
             if (!HasDirty) return;
             if (allDirty) RecomposeRegion(0, 0, Width, Height);
             else foreach (int key in dirtyTiles)
@@ -1131,6 +1144,7 @@ namespace ClothingFitPreview
         // a new batch, so no marks can be lost between frames.
         internal void TakeDirtyTiles(List<int> destination)
         {
+            ApplySkinStrokeSeams();
             destination.Clear();
             if (allDirty) for (int key=0;key<columns*((Height+TileSize-1)/TileSize);key++) destination.Add(key);
             else { destination.AddRange(dirtyTiles); destination.Sort(); }

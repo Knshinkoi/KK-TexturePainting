@@ -378,7 +378,7 @@ namespace ClothingFitPreview
                     }
                     string action = repeating ? "Repeat layer along path" : "Stroke path";
                     if (PaintAcrossCheckedMeshes) BeginMultiStroke(action);
-                    else BeginPaintStroke(action);
+                    else BeginModelPaintStroke(action);
                     finishStroke = false;
                     EnqueuePathSamples(samples, linked);
                     finishStroke = true;

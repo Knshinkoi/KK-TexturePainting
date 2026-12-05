@@ -143,6 +143,7 @@ CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCo
 // Modes 9..12 select R/G/B/A at the full document dimensions for 3D inspection.
 CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode);
 CFMP_API int __cdecl CFMP_BeginStroke(int id);
+CFMP_API int __cdecl CFMP_BeginSkinStroke(int id);
 CFMP_API int __cdecl CFMP_GetGroupedSmearVersion();
 // One complete logical dab. Context IDs are unique and all have open strokes.
 // Groups use indices in that array and contiguous ranges covering every tap.

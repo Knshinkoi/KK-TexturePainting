@@ -17,6 +17,9 @@ namespace ClothingFitPreview
             internal Texture BoundPreview;
             internal TexturePaintSurface Surface;
             internal TexturePaintDocument Document;
+            internal uint[] SkinStrokePairs;
+            internal long SkinStrokeFingerprint;
+            internal int SkinStrokePadVersion;
             internal bool VisibleAtStrokeStart;
             internal bool Visible { get { return Renderer && Renderer.enabled && Renderer.gameObject.activeInHierarchy; } }
         }
@@ -440,15 +443,23 @@ namespace ClothingFitPreview
             }
             gpuStroke=false;gpuCommitting=false;gpuDecided=false;gpuSubmitted=false;
             multiGpuBook=null;multiGpuStrokeTargets.Clear();
-            BeginCheckedPaintHistory(touched, actionName ?? BrushHistoryLabel);
+            BeginCheckedPaintHistory(touched, actionName ?? BrushHistoryLabel, true);
         }
 
-        private void BeginCheckedPaintHistory(IEnumerable<TexturePaintDocument> touched, string actionName)
+        private void BeginCheckedPaintHistory(IEnumerable<TexturePaintDocument> touched, string actionName, bool modelStroke = false)
         {
             // Validation runs on every tick of a queued stroke or fill. Include
             // checked slots with no selection, whose visibility is also checked.
             foreach (var item in multiTargets) item.VisibleAtStrokeStart = item.Visible;
             multiHistory.BeginNamedStroke(touched, HistoryDocument, actionName);
+            if (modelStroke)
+            {
+                try
+                {
+                    foreach (var working in touched) working.SetSkinStrokeSeams(DirectSkinStrokeSeams(working));
+                }
+                catch { multiHistory.Cancel(); throw; }
+            }
         }
 
         private bool MultiTargetCurrent(MultiPaintTarget item)

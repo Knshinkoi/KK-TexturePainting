@@ -235,7 +235,7 @@ namespace ClothingFitPreview
         {
             if (b.Paint != null)
             {
-                ApplyDragPaintCoverage(b.Masks, b.Paint, MultiMeshPainting);
+                ApplyDragPaintCoverage(b.Masks, b.Paint, MultiMeshPainting, true);
                 lastDragPaintEngine = b.Engine;
             }
             else

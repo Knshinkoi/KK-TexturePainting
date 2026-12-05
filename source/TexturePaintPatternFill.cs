@@ -329,7 +329,7 @@ namespace ClothingFitPreview
             bool linked = PrepareCompanion();
             bool colored = UsesOriginalBrushColors;
             Color color = paintColor; int bits = ChannelBits; float strength = opacity;
-            BeginPaintStroke("Pattern fill"); finishStroke = true;
+            BeginModelPaintStroke("Pattern fill"); finishStroke = true;
             jobs.Enqueue(PatternFillLinked(pattern, projection, color, bits, colored, strength, linked).GetEnumerator());
         }
 

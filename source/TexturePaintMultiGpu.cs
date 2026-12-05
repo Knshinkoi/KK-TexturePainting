@@ -71,6 +71,34 @@ namespace ClothingFitPreview
                 });
         }
 
+        private uint[] DirectSkinStrokeSeams(TexturePaintDocument working)
+        {
+            if (!exportPadding || working.Active.SkinSource == SkinLayerSource.None || working.Active.IsMask ||
+                working.Property == ClothingMaskProperty) return null;
+            if (working == document)
+            {
+                if (surface == null) return null;
+                EnsureGpuSeams();
+                return gpuSeamPairs;
+            }
+            var anchor = FindSeamAnchor(working);
+            if (anchor == null || anchor.Surface == null) return null;
+            long fingerprint = MultiSeamFingerprint(working, anchor);
+            if (anchor.SkinStrokePairs == null || anchor.SkinStrokeFingerprint != fingerprint || anchor.SkinStrokePadVersion != referencePadVersion)
+            {
+                string note;
+                anchor.SkinStrokePairs = BuildMultiDocumentSeams(working, anchor, out note);
+                anchor.SkinStrokeFingerprint = fingerprint;
+                anchor.SkinStrokePadVersion = referencePadVersion;
+            }
+            return anchor.SkinStrokePairs;
+        }
+
+        private static int BeginGpuTargetStroke(GpuPaintTarget item)
+        {
+            return item.Document.HasSkinStrokeSeams ? TexturePaintGpuNative.BeginSkinStroke(item.Id) : TexturePaintGpuNative.Begin(item.Id);
+        }
+
         private void PrepareExtraGpuSeams(GpuPaintTarget item)
         {
             // Changing the padding setting or group membership releases contexts.
@@ -81,7 +109,8 @@ namespace ClothingFitPreview
             bool layerPriority = item.Document.UsesLayerPriorityPadding;
             if (item.HasGroupSeams && item.GroupSeamFingerprint == fingerprint && item.LayerPriorityPadding == layerPriority) return;
             string note;
-            uint[] pairs=BuildMultiDocumentSeams(item.Document,part,out note);
+            uint[] pairs=part.SkinStrokePairs != null && part.SkinStrokeFingerprint == fingerprint && part.SkinStrokePadVersion == referencePadVersion
+                ? part.SkinStrokePairs : BuildMultiDocumentSeams(item.Document,part,out note);
             item.ReadySequence=TexturePaintGpuNative.Check(item.Id,TexturePaintGpuNative.SetSeams(item.Id,pairs,layerPriority));
             item.Ready=false;item.HasGroupSeams=true;item.GroupSeamFingerprint=fingerprint;
             item.LayerPriorityPadding=layerPriority;
@@ -230,7 +259,7 @@ namespace ClothingFitPreview
             foreach (var item in multiGpuStrokeTargets)
             {
                 if (item.Stroke != 0) continue;
-                int begin = TexturePaintGpuNative.Begin(item.Id);
+                int begin = BeginGpuTargetStroke(item);
                 if (begin == -2) return false;
                 item.Stroke = TexturePaintGpuNative.Check(item.Id,begin);
             }

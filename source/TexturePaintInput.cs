@@ -505,7 +505,7 @@ namespace ClothingFitPreview
                 if (!PaintAcrossCheckedMeshes && (document.Active.Locked || !document.Active.Visible)) { Message("Choose an unlocked, visible painting layer."); e.Use(); return; }
                 Attempt(delegate {
                     if(PaintAcrossCheckedMeshes){BeginMultiStroke();BeginStampFitStroke();}
-                    else {PrepareCompanion(); BeginPaintStroke();}
+                    else {PrepareCompanion(); BeginModelPaintStroke();}
                     imageStrokeSpacing.Reset(); gesture = true; paintHotControl = control; GUIUtility.hotControl = control; finishStroke = false; lineStart = lastStrokePoint = e.mousePosition; PenStrokeStart(); if (Spraying) SprayBegin(lastStrokePoint); else if (!straight) QueueStamp(lastStrokePoint);
                 });
                 e.Use(); return;

@@ -110,6 +110,8 @@ namespace ClothingFitPreview
         private long SharedPaddedPreviewBytes()
         {
             long bytes = CpuPaddedPreviewBytes(); // By Claude (0.50.121)
+            foreach (var part in multiTargets)
+                if (part.SkinStrokePairs != null) bytes += part.SkinStrokePairs.LongLength * sizeof(uint);
             foreach (var padded in sharedPaddedPreviews.Values)
             {
                 if (padded.Pairs != null) bytes += padded.Pairs.LongLength * sizeof(uint);
