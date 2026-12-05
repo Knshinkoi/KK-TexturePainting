@@ -1,14 +1,14 @@
-# KK Texture Painting
+# Texture Painting for KK and KKS
 
-Texture Painting is a free BepInEx plugin for painting characters, clothing, accessories and Studio items in Koikatu. Paint directly on a 3D model or on its flat 2D texture. Both views edit the same layer, so you can draw a design in 2D and check how it sits on the garment in 3D.
+Texture Painting is a free BepInEx plugin for painting characters, clothing, accessories and Studio items in Koikatu (KK) and Koikatsu Sunshine (KKS). Paint directly on a 3D model or on its flat 2D texture. Both views edit the same layer, so you can draw a design in 2D and check how it sits on the garment in 3D.
 
 **Open or close the painter with Left Ctrl + Left Shift + F10** in Character Maker or CharaStudio. For a first project, try adding a small design to a jacket as described below.
 
 ## Install
 
-1. Close Koikatu and CharaStudio. Your KK installation needs BepInEx, KKAPI and ExtensibleSaveFormat from BepisPlugins. Install KK Material Editor if you want to keep finished textures on a character card, outfit or Studio item.
-2. Download the KK plugin ZIP from [Releases](https://github.com/Knshinkoi/KK-TexturePainting/releases) and extract it into the game folder, alongside `Koikatu.exe`. If you have the all-editions bundle, open it first and extract only the ZIP for your game and language.
-3. Check that `KK_TexturePainting.dll` and `TexturePaintingGpu.dll` sit together in `BepInEx/plugins/TexturePainting/`. If you previously used the full Clothing Fit plugin, back up and disable its DLL before starting the standalone painter. The two plugins register the same character data controller.
+1. Close the game and CharaStudio. Use BepInEx, the API for your game (KKAPI or KKSAPI), and the corresponding ExtensibleSaveFormat from BepisPlugins. Install Material Editor for your game to keep finished textures on a character card, outfit or Studio item.
+2. Extract the plugin ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). The [KK English release](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.200) contains the KK build. If you have the all-editions bundle, open the inner ZIP for your game and language first.
+3. Check that your game’s plugin (`KK_TexturePainting.dll` or `KKS_TexturePainting.dll`) and `TexturePaintingGpu.dll` sit together in `BepInEx/plugins/TexturePainting/`. If you previously used the full Clothing Fit plugin, back up and disable its DLL before starting the standalone painter. The two plugins register the same character data controller.
 
 ## Paint your first garment
 
@@ -46,30 +46,33 @@ The default project folder is `UserData/clothing fit plugin/texture painting/` i
 
 ## Build from source on Windows
 
-The scripts in this repository build the **English KK edition**. The C# plugin uses assemblies from your own modded Koikatu installation. The native GPU helper compiles the painting shaders for Direct3D 11.
+Both English editions build from the same C# source. The build target selects the game assemblies and runtime integrations. The Direct3D 11 helper is shared.
 
 **Prerequisites**
 
-- A Koikatu installation with both Character Maker and CharaStudio. The managed build reads `Koikatu_Data/Managed/`, `CharaStudio_Data/Managed/`, BepInEx (including Harmony), KKAPI and ExtensibleSaveFormat.
+- A modded installation of the game you are building for, including Character Maker, CharaStudio, BepInEx with Harmony, KKAPI or KKSAPI, and that game's ExtensibleSaveFormat. The compiler reads the assemblies from your installation.
 - The .NET Framework C# compiler at `%WINDIR%\Microsoft.NET\Framework\v4.0.30319\csc.exe`.
 - Visual Studio C++ Build Tools with the **Desktop development with C++** workload and x64 MSVC tools. Install a Windows SDK that includes `fxc.exe` and the x64 Direct3D 11 libraries.
 
-From the repository root, run these two commands in PowerShell. Replace the example path with the folder containing your `Koikatu.exe`.
+From the repository root, run the command for your game in PowerShell. Substitute your installation folder.
 
 ```powershell
+# Koikatu (default)
 .\source\build.ps1 -GameRoot 'C:\Games\Koikatu'
-.\native\build.ps1
+
+# Koikatsu Sunshine
+.\source\build.ps1 -Game KKS -GameRoot 'C:\Games\KoikatsuSunshine'
 ```
 
-[The managed build](source/build.ps1) compiles against both Studio and Maker. [The native build](native/build.ps1) finds the installed MSVC toolset and Windows SDK, compiles the shaders and links the GPU helper. Some shader variants take several minutes to compile before the next progress message appears. Both scripts write to `build/`.
+[The managed build](source/build.ps1) compiles against both Studio and Maker for the selected game. Run `.\native\build.ps1` once to build the shared GPU helper. [The native build](native/build.ps1) finds the installed MSVC toolset and Windows SDK, compiles the shaders and links the helper. Some shader variants take several minutes to compile.
 
 If you already have the generated shader headers from a matching build, you can reuse them with `.\native\build.ps1 -VerifiedShaderCache 'C:\path\to\headers'`. The script checks the shader sources and cached headers against the repository's hash manifest before using them.
 
-To try your build, close the game and Studio, then copy these two files into `BepInEx/plugins/TexturePainting/`.
+To try your build, close the game and Studio. Copy the two files for your game into its `BepInEx/plugins/TexturePainting/` folder.
 
-```text
-build/KK_TexturePainting.dll
-build/TexturePaintingGpu.dll
-```
+| Game | Managed plugin | GPU helper |
+| --- | --- | --- |
+| KK | `build/KK_TexturePainting.dll` | `build/TexturePaintingGpu.dll` |
+| KKS | `build/KKS/KKS_TexturePainting.dll` | `build/TexturePaintingGpu.dll` |
 
-The extra `KK_TexturePainting.MakerCompileCheck.dll` verifies that the managed source compiles against Maker. Leave it in the build folder. To check the installation, open Maker, load a character and press **Left Ctrl + Left Shift + F10**.
+The extra `*.MakerCompileCheck.dll` verifies that the source compiles against Maker. Leave it in the build folder. To check the installation, open Maker, load a character and press **Left Ctrl + Left Shift + F10**.

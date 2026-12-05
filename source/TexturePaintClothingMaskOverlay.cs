@@ -14,7 +14,7 @@ namespace ClothingFitPreview
         {
             // Query loaded plugins only; do not load an optional dependency by name.
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
-                if (assembly.GetName().Name == "KK_OverlayMods") return assembly;
+                if (assembly.GetName().Name == PaintGameTarget.ModPrefix+"OverlayMods") return assembly;
             return null;
         }
         private static readonly MethodInfo GarmentId = Method("GetClothesIdFromKind", typeof(bool), typeof(int));

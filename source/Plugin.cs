@@ -1,4 +1,4 @@
-using GUILayout = ClothingFitPreview.ExplainedGUILayout;
+﻿using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -14,7 +14,7 @@ namespace ClothingFitPreview
     [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.200")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
-    [BepInProcess("Koikatu")]
+    [BepInProcess(PaintGameTarget.Maker)]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {

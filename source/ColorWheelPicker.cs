@@ -79,7 +79,7 @@ namespace ClothingFitPreview
         internal static Texture2D MakeRainbowIcon()
         {
             const int size=48;
-            var texture=new Texture2D(size,size,TextureFormat.RGBA32,false,true);
+            var texture=new Texture2D(size,size,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures);
             texture.name="Texture Painting rainbow icon";texture.hideFlags=HideFlags.HideAndDontSave;
             texture.filterMode=FilterMode.Bilinear;texture.wrapMode=TextureWrapMode.Clamp;
             Color[] bands={new Color(1f,.37f,.37f,1f),new Color(1f,.81f,.25f,1f),new Color(.31f,.85f,.54f,1f),new Color(.35f,.65f,1f,1f)};
@@ -550,7 +550,7 @@ namespace ClothingFitPreview
         private void EnsureWheel()
         {
             if(wheel)return;
-            const int size=224;wheel=new Texture2D(size,size,TextureFormat.RGBA32,false,true);
+            const int size=224;wheel=new Texture2D(size,size,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures);
             wheel.name="Clothing Fit color wheel";wheel.hideFlags=HideFlags.HideAndDontSave;wheel.filterMode=FilterMode.Bilinear;wheel.wrapMode=TextureWrapMode.Clamp;
             var pixels=new Color32[size*size];float radius=(size-2)*.5f;
             for(int y=0;y<size;y++)for(int x=0;x<size;x++)

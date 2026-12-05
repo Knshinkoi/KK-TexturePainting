@@ -36,8 +36,8 @@ namespace ClothingFitPreview
         [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx status);
         [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
         [DllImport("kernel32.dll", EntryPoint = "K32GetProcessMemoryInfo")] private static extern bool GetProcessMemoryInfo(IntPtr process, ref ProcessMemoryCounters counters, uint size);
-        [DllImport("mono.dll")] private static extern long mono_gc_get_heap_size();
-        [DllImport("mono.dll")] private static extern long mono_gc_get_used_size();
+        [DllImport(PaintGameTarget.MonoRuntime)] private static extern long mono_gc_get_heap_size();
+        [DllImport(PaintGameTarget.MonoRuntime)] private static extern long mono_gc_get_used_size();
 
         private static bool systemFailed, processFailed, monoFailed;
 

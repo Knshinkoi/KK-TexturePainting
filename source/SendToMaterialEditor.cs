@@ -11,10 +11,10 @@ namespace ClothingFitPreview
     {
         private static class MaterialEditorApi
         {
-            internal static readonly Type SceneType = Type.GetType("KK_Plugins.MaterialEditor.SceneController, KK_MaterialEditor", false);
+            internal static readonly Type SceneType = Type.GetType("KK_Plugins.MaterialEditor.SceneController, "+PaintGameTarget.ModPrefix+"MaterialEditor", false);
             internal static readonly MethodInfo ItemSet = SceneType == null ? null : SceneType.GetMethod("SetMaterialTexture", new[] { typeof(int), typeof(Material), typeof(string), typeof(byte[]) });
             internal static readonly MethodInfo ItemGet = SceneType == null ? null : SceneType.GetMethod("GetMaterialTexture", new[] { typeof(int), typeof(Material), typeof(string) });
-            internal static readonly Type Controller=Type.GetType("KK_Plugins.MaterialEditor.MaterialEditorCharaController, KK_MaterialEditor",false);
+            internal static readonly Type Controller=Type.GetType("KK_Plugins.MaterialEditor.MaterialEditorCharaController, "+PaintGameTarget.ModPrefix+"MaterialEditor",false);
             internal static readonly Type Kind=Controller==null?null:Controller.GetNestedType("ObjectType");
             internal static readonly MethodInfo Set=Kind==null?null:Controller.GetMethod("SetMaterialTexture",new[]{typeof(int),Kind,typeof(Material),typeof(string),typeof(byte[]),typeof(GameObject)});
             internal static readonly MethodInfo Get=Kind==null?null:Controller.GetMethod("GetMaterialTexture",new[]{typeof(int),Kind,typeof(Material),typeof(string),typeof(GameObject)});

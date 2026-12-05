@@ -368,7 +368,7 @@ namespace ClothingFitPreview
         }
         private Texture2D Texture(int width,int height,bool linear=true)
         {
-            var texture=new Texture2D(width,height,TextureFormat.RGBA32,false,linear);texture.name="Clothing Fit UI";
+            var texture=new Texture2D(width,height,TextureFormat.RGBA32,false,linear && PaintGameTarget.LinearUiTextures);texture.name="Clothing Fit UI";
             texture.hideFlags=HideFlags.HideAndDontSave;texture.filterMode=FilterMode.Point;textures.Add(texture);return texture;
         }
         public void Dispose()

@@ -40,7 +40,7 @@ namespace ClothingFitPreview
         }
 
         // Optional: KK_UncensorSelector's chosen body name. Read only, no dependency.
-        private static readonly Type UncensorController = Type.GetType("KK_Plugins.UncensorSelector+UncensorSelectorController, KK_UncensorSelector", false);
+        private static readonly Type UncensorController = Type.GetType("KK_Plugins.UncensorSelector+UncensorSelectorController, "+PaintGameTarget.ModPrefix+"UncensorSelector", false);
         private string ProjectBodyName()
         {
             if (UncensorController == null || !character) return "";

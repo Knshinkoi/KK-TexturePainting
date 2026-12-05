@@ -20,7 +20,7 @@ namespace ClothingFitPreview
 
         // Sideloader renumbers modded items at runtime. Its public lookup returns
         // the zipmod GUID and original list slot. Keep it an optional dependency.
-        private static readonly Type ProjectResolver = Type.GetType("Sideloader.AutoResolver.UniversalAutoResolver, Sideloader", false);
+        private static readonly Type ProjectResolver = Type.GetType("Sideloader.AutoResolver.UniversalAutoResolver, "+PaintGameTarget.Sideloader, false);
         private static readonly MethodInfo ProjectResolve = ProjectResolver == null ? null :
             ProjectResolver.GetMethod("TryGetResolutionInfo", new[] { typeof(ChaListDefine.CategoryNo), typeof(int) });
 
