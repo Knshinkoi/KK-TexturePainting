@@ -6,9 +6,9 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## Install
 
-**English downloads** · [Koikatu (KK) 0.50.228 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.228/KK_TexturePainting_0.50.228_EN.zip) · [Koikatsu Sunshine (KKS) 0.50.208 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.208/KKS_TexturePainting_0.50.208_EN.zip)
+**English downloads** · [Koikatu (KK) 0.50.228 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.228/KK_TexturePainting_0.50.228_EN.zip) · [Koikatsu Sunshine (KKS) 0.50.228 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.228/KKS_TexturePainting_0.50.228_EN.zip)
 
-[What changed in KK 0.50.228](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.228)
+[What changed in 0.50.228](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.228)
 
 1. Close the game and CharaStudio. Use BepInEx, the API for your game (KKAPI or KKSAPI), and the corresponding ExtensibleSaveFormat from BepisPlugins. Install Material Editor for your game to keep finished textures on a character card, outfit or Studio item.
 2. Extract the ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). When updating, replace both DLLs together.
