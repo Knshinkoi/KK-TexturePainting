@@ -61,6 +61,7 @@ namespace ClothingFitPreview
         private void FollowWorkGarment(WorkGarment item)
         {
             if(Busy || gesture)return;
+            FollowSkinIsolationBrowser(item);
             if(!MultiMeshPainting)
             {
                 FollowAccessoryVisibilityBrowser(item==null?null:item.AccessoryRoot);

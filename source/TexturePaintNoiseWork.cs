@@ -45,20 +45,32 @@ namespace ClothingFitPreview
 
         private bool NoiseAreaAvailable(TexturePaintDocument doc, TexturePaintSurface geometry)
         {
+            return EffectAreaAvailable(noiseArea, doc, geometry);
+        }
+
+        // By Claude (0.50.213): shared with the Grid bake, which has its own area choice.
+        private bool EffectAreaAvailable(NoiseArea area, TexturePaintDocument doc, TexturePaintSurface geometry)
+        {
             if (doc == null) return false;
-            if (noiseArea == NoiseArea.Uvs) return geometry != null && geometry.Positions != null && HasSelectionTransferUvs(geometry);
-            if (noiseArea == NoiseArea.Selection)
+            if (area == NoiseArea.Uvs) return geometry != null && geometry.Positions != null && HasSelectionTransferUvs(geometry);
+            if (area == NoiseArea.Selection)
                 return doc.ColorSelectionCount > 0 || (geometry != null && geometry.SelectedFaces.Count > 0);
             return doc.Active.Visible && doc.Active.Opacity > 0 && doc.Active.Tiles.Count > 0;
         }
 
         private NoiseSource CaptureNoiseSource()
         {
+            return CaptureAreaSource(noiseArea, UseCheckedNoise());
+        }
+
+        // By Claude (0.50.213): the area capture of Noise, for any area choice (Grid uses it too).
+        private NoiseSource CaptureAreaSource(NoiseArea area, bool grouped)
+        {
             if (document == null || !target)
                 throw new InvalidOperationException("Open a texture on the model first.");
             var src = new NoiseSource { Piece=target, Material=LookupOriginalMaskMaterial(target, slot), Slot=slot,
-                Doc=document, Mode=mode, Overlay=overlayType, Width=document.Width, Height=document.Height, Area=noiseArea };
-            if (UseCheckedNoise())
+                Doc=document, Mode=mode, Overlay=overlayType, Width=document.Width, Height=document.Height, Area=area };
+            if (grouped)
             {
                 CaptureSurface();
                 CaptureMultiSurfaces();
@@ -76,11 +88,11 @@ namespace ClothingFitPreview
                     if (!member.Visible || member.Document==null || member.Document.Property!=document.Property ||
                         member.Surface==null || member.Surface.Positions==null || !HasSelectionTransferUvs(member.Surface))
                     { ++src.Unavailable; continue; }
-                    if (!NoiseAreaAvailable(member.Document,member.Surface) ||
-                        (noiseArea == NoiseArea.Selection && faceLimited.Contains(member.Document) && member.Surface.SelectedFaces.Count == 0))
+                    if (!EffectAreaAvailable(area,member.Document,member.Surface) ||
+                        (area == NoiseArea.Selection && faceLimited.Contains(member.Document) && member.Surface.SelectedFaces.Count == 0))
                     { ++src.EmptyAreas; continue; }
                     var part = new NoiseSource { Piece=member.Renderer, Slot=member.Slot, Material=member.Original, Doc=member.Document,
-                        Width=member.Document.Width, Height=member.Document.Height, Mode=mode, Area=noiseArea };
+                        Width=member.Document.Width, Height=member.Document.Height, Mode=mode, Area=area };
                     if (!CaptureNoiseArea(part, member.Surface, true, retained)) { ++src.EmptyAreas; continue; }
                     src.Members.Add(part);
                     retained += part.Bytes;
@@ -91,7 +103,7 @@ namespace ClothingFitPreview
             else
             {
                 if (!CaptureNoiseArea(src,surface,false,0)) throw new InvalidOperationException("The chosen source area is empty or has no usable UVs.");
-                src.Label = noiseArea == NoiseArea.Uvs ? "Mesh UVs" : noiseArea == NoiseArea.Selection ? "Current selection" : document.Active.Name;
+                src.Label = area == NoiseArea.Uvs ? "Mesh UVs" : area == NoiseArea.Selection ? "Current selection" : document.Active.Name;
             }
             src.Label += " · " + (mode==OverlayMode ? OverlayLabel(overlayType) : Modes[mode]);
             return src;

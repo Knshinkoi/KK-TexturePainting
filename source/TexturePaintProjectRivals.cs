@@ -36,7 +36,7 @@ namespace ClothingFitPreview
                 if (card != null && card.parameter != null && !String.IsNullOrEmpty(card.parameter.fullname)) return card.parameter.fullname;
             }
             catch (NullReferenceException) { /* No loaded card. */ }
-            return "";
+            return character ? "" : projectCharacterNameSeen ?? ""; // By Claude (0.50.226): saved after the character was removed
         }
 
         // Optional: KK_UncensorSelector's chosen body name. Read only, no dependency.

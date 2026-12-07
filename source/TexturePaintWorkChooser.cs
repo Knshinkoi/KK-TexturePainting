@@ -202,10 +202,33 @@ namespace ClothingFitPreview
                 selected+" of "+eligible+" eligible material slots included in multi-mesh strokes."),theme.WorkCountBadge,GUILayout.Width(42));
         }
 
+        private void DrawSkinIsolationControls(Renderer browsed,UiTheme theme)
+        {
+            // This scope already hides everything outside the selected or checked meshes.
+            hideEverythingDrawnInRow=true;
+            bool before=GUI.enabled;
+            bool available=RendererVisibleWithoutEditingFocus(browsed);
+            if(MultiMeshPainting)
+                available=multiTargets.Exists(item=>RendererVisibleWithoutEditingFocus(item.Renderer)) ||
+                    EquippedChecklistRows().Exists(row=>row.Checked && RendererVisibleWithoutEditingFocus(row.Renderer));
+            GUILayout.BeginHorizontal();
+            GUI.enabled=before && !Busy && !gesture && (skinIsolation || available);
+            bool next=GUILayout.Toggle(skinIsolation,new GUIContent("Isolate",MultiMeshPainting ?
+                "Show only the checked meshes on this character while painting." :
+                "Show only the selected body or face mesh on this character while painting."),GUILayout.ExpandWidth(false));
+            if(next!=skinIsolation) Attempt(delegate{SetSkinIsolation(next,browsed);});
+            GUI.enabled=before && skinIsolation && !Busy && !gesture;
+            if(GUILayout.Button(new GUIContent("Restore visibility","End body and face isolation and return to the previous view."),theme.WrappedButton))
+                Attempt(delegate{SetSkinIsolation(false,null);});
+            GUI.enabled=before;
+            GUILayout.EndHorizontal();
+        }
+
         private void DrawWorkMeshChooser(WorkGarment garment,bool showHidden,UiTheme theme)
         {
             var selected=ResolveWorkChoice(garment,showHidden);
             if(character && garment.Slot>=0)DrawGarmentIsolationControls(garment.Slot,selected==null?null:selected.Renderer,theme);
+            else if(character && IsSkinBrowserItem(garment))DrawSkinIsolationControls(selected==null?null:selected.Renderer,theme);
             DrawWorkBulkSelection(garment,theme);
             if(selected==null)
             {
@@ -247,6 +270,8 @@ namespace ClothingFitPreview
                     BrowseWorkMesh(mesh,RememberedWorkSlot(mesh.Renderer));
                     if(garment.Slot>=0 && !MultiMeshPainting)
                         Attempt(delegate{FollowGarmentVisibilityBrowser(garment.Slot,mesh.Renderer);});
+                    else if(skinIsolation && IsSkinBrowserItem(garment) && !MultiMeshPainting)
+                        Attempt(delegate{SetSkinIsolation(true,mesh.Renderer);});
                     picked=mesh.Materials.Find(p=>p.Slot==browsedWorkSlot);
                     clearView=picked==null;
                 }

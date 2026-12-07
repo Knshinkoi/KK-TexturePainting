@@ -10,6 +10,7 @@ namespace ClothingFitPreview
         private WeakReference skinImportChoiceOwner;
         private int coveredSkinImportPart;
         private string skinImportNotice;
+        private bool canUseCardSkin;
 
         private void DrawSkinLayerImport(UiTheme theme)
         {
@@ -29,6 +30,12 @@ namespace ClothingFitPreview
             if (coveredSkinImportPart != 0)
             {
                 GUILayout.Label(skinImportNotice, theme.LayerMaskHint);
+                if (canUseCardSkin && GUILayout.Button("Use card skin & separate layers", theme.LayerGroupButton))
+                {
+                    int part = coveredSkinImportPart;
+                    Attempt(delegate { ImportSkinOverlayLayers(part, false, true); });
+                    return;
+                }
                 if (GUILayout.Button("Add as hidden layers", theme.LayerGroupButton))
                 {
                     int part = coveredSkinImportPart;
@@ -46,6 +53,11 @@ namespace ClothingFitPreview
         }
 
         private void AddSkinOverlayLayers(int part, bool allowCovered)
+        {
+            ImportSkinOverlayLayers(part, allowCovered, false);
+        }
+
+        private void ImportSkinOverlayLayers(int part, bool allowCovered, bool useCardSkin)
         {
             skinImportChoiceOwner = null;
             if (part != 1 && part != 2) throw new ArgumentOutOfRangeException("part");
@@ -99,8 +111,14 @@ namespace ClothingFitPreview
             {
                 byte[] underOnly, full, overOnly;
                 int w = document.AtlasBaseWidth, h = document.AtlasBaseHeight;
-                try { CaptureSkinLayerStages(part, w, h, under, over, out clean, out underOnly, out full, out overOnly); }
-                catch (SkinCaptureMismatchException ex) { OfferHiddenSkinLayers(part, ex.Message); return; }
+                try
+                {
+                    if (useCardSkin && KKAPI.Studio.StudioAPI.InsideStudio)
+                        CaptureSkinStages(part, w, h, under, over, true, false, out clean, out underOnly, out full, out overOnly);
+                    else
+                        CaptureSkinLayerStages(part, w, h, under, over, out clean, out underOnly, out full, out overOnly);
+                }
+                catch (SkinCaptureMismatchException ex) { OfferHiddenSkinLayers(part, ex.Message, ex.CanUseCardSkin && !restoring); return; }
                 if (document.AtlasExpanded)
                 {
                     var expandedClean = document.AtlasReplacementBase(clean);
@@ -138,10 +156,11 @@ namespace ClothingFitPreview
                 (covered ? " added hidden and locked." : " added beneath your paint and locked."));
         }
 
-        private void OfferHiddenSkinLayers(int part, string reason)
+        private void OfferHiddenSkinLayers(int part, string reason, bool offerCardSkin = false)
         {
             coveredSkinImportPart = part;
             skinImportNotice = reason;
+            canUseCardSkin = offerCardSkin;
             skinImportChoiceOwner = new WeakReference(document);
         }
 

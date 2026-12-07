@@ -8,11 +8,19 @@ namespace ClothingFitPreview
     {
         internal static readonly Color SelectHeldGreen = new Color(70f / 255f, 196f / 255f, 122f / 255f, 1f);
         private GUIStyle selectionHeldButton, clearAllDim;
-        // Display order: Brush, Faces, UV island, By color.
+        // Palette by place: blue, muted yellow, purple, teal. Pattern fill rows use it by place; the
+        // selection method row picks by method (SelectionMethodButton, By Claude 0.50.211).
         private static readonly Color[] selectionCategoryAccents = {
             Rgb(110,149,190), Rgb(193,159,111), Rgb(165,140,188), Rgb(102,169,150)
         };
         private readonly GUIStyle[] selectionCategoryButtons = new GUIStyle[selectionCategoryAccents.Length];
+
+        // By Claude (0.50.211): the selection method row pairs its colors. Brush selection (0) and
+        // Select by color (2) share the muted yellow; Face (1) and UV island (3) share the purple.
+        internal GUIStyle SelectionMethodButton(int method)
+        {
+            return SelectionCategoryButton(method == 0 || method == 2 ? 1 : 2);
+        }
 
         internal GUIStyle SelectionCategoryButton(int index)
         {

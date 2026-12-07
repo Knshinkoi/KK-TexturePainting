@@ -80,7 +80,7 @@ namespace ClothingFitPreview
             normalsVersion++;
             PushNormalStep(step);
             if (changed == 0) Message(problem ?? (limited ? "No selected points to change." : "No points to change."));
-            else Message("Spherized " + changed.ToString("N0") + (limited ? " selected points." : " points.") + " Ctrl+Z undoes it.");
+            else Message("Spherized " + changed.ToString("N0") + (limited ? " selected points." : " points.") + " " + PaintUndoShortcut.Label + " undoes it.");
         }
 
         private Transform SpherizeFrame()
@@ -280,14 +280,14 @@ namespace ClothingFitPreview
             GUILayout.BeginHorizontal();
             // By Claude (0.50.1): "Reset position" (was "Centre on the head"); it also undoes turns since 0.50.0.
             if (GUILayout.Button(new GUIContent(spherizePlaced ? "Reset position" : "Place the centre", spherizePlaced
-                ? "Put the sphere back in the middle of the meshes being edited and turn it upright. When the face is included, the sphere centres on the face. Width, Height and Depth stay as they are. One Undo (Ctrl+Z)."
+                ? "Put the sphere back in the middle of the meshes being edited and turn it upright. When the face is included, the sphere centres on the face. Width, Height and Depth stay as they are. One Undo (" + PaintUndoShortcut.Label + ")."
                 : "Place the centre in the middle of the meshes being edited, with the face taking priority when included. Then drag the centre dot to move it and a ring to turn it.")))
                 Attempt(delegate { ChangeSphere(PlaceSpherizeOnTargets); });
-            if (GUILayout.Button(new GUIContent("Reset proportions", "Set Width, Height and Depth back to 100%, so the shape is a round ball again. Its position and turn stay. One Undo (Ctrl+Z)."))) ChangeSphere(delegate { spherizeSize = Vector3.one; }); // By Claude (0.50.1): was "Round"
+            if (GUILayout.Button(new GUIContent("Reset proportions", "Set Width, Height and Depth back to 100%, so the shape is a round ball again. Its position and turn stay. One Undo (" + PaintUndoShortcut.Label + ")."))) ChangeSphere(delegate { spherizeSize = Vector3.one; }); // By Claude (0.50.1): was "Round"
             GUILayout.EndHorizontal();
             // By Claude (0.49.1)
             if (GUILayout.Button(new GUIContent("Spherize all", "Turn every point of the painted meshes out from the sphere at once, by the Strength slider (100% turns them fully; lower values blend with how they face now). " +
-                "With a selection made (Select area), only the selected points change. One Undo (Ctrl+Z).")))
+                "With a selection made (Select area), only the selected points change. One Undo (" + PaintUndoShortcut.Label + ").")))
                 Attempt(SpherizeEverything);
             Vector3 oldSize = spherizeSize;
             GUILayout.Label(spherizePlaced ? "Drag the centre dot to move the sphere; drag a ring to turn it around that ring's axis." : "Place the centre first.", theme.MeshDetail); // By Claude (0.50.0)

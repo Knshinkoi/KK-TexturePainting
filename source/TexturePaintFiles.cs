@@ -103,14 +103,16 @@ namespace ClothingFitPreview
             Message("Added "+added+" saved layer(s) above your current layers. Your base texture and existing work were kept."+
                 (document.Companion!=null?" Linked overtex1 layers were added together.":"")+" Undo removes the added layers. Save texture edits to keep the combined result.");
         }
-        private void FinishPngExport(string path, string summary)
+        private void FinishPngExport(string path, string summary, bool clean)
         {
             lastExport = path;
             browserNote = summary;
             // The PNGs are already on disk even if Windows cannot open the folder.
             try { OpenExportFolder(); }
-            catch (Exception ex) { browserNote += " File Explorer couldn't open the export folder. " + ex.Message; }
+            catch (Exception ex) { clean = false; browserNote += " File Explorer couldn't open the export folder. " + ex.Message; }
             Message(browserNote);
+            if (clean) ShowSuccessToast("PNG export complete");
+            else ClearSuccessToast();
         }
 
         private void OpenExportFolder()

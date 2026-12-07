@@ -89,7 +89,7 @@ namespace ClothingFitPreview
             while (!disposed || gpuRetirements.Count != 0)
             {
                 yield return wait;
-                if (!gpuLoaded) continue;
+                if (!gpuLoaded || (paintIdle && gpuRetirements.Count == 0)) continue; // By Claude (0.50.228): idle, nothing left to release
                 // Native commands, including destruction, run on Unity's render
                 // thread. Anchors outlive the queued release of their context.
                 GL.IssuePluginEvent(gpuRenderCallback, 1);
@@ -221,8 +221,8 @@ namespace ClothingFitPreview
                     throw new NotSupportedException("The GPU helper needs updating for fine round strokes. CPU painting keeps the brush width.");
                 if(requireSurfaceWrap && !TexturePaintGpuNative.SupportsCoverageWrap)
                     throw new NotSupportedException("The installed GPU helper needs updating for surface-distance wrapping. The CPU keeps the same wrapped stroke.");
-                PrepareGpuTarget(ref gpuMain, document, primary);
-                if (linked) PrepareGpuTarget(ref gpuLinked, document.Companion, companion);
+                PrepareGpuTarget(ref gpuMain, document, primary, ref required);
+                if (linked) PrepareGpuTarget(ref gpuLinked, document.Companion, companion, ref required);
                 else RetireGpuTarget(ref gpuLinked);
                 gpuMain.Stroke = 0; gpuMain.Commit = 0;
                 if (linked) { gpuLinked.Stroke = 0; gpuLinked.Commit = 0; }
@@ -236,7 +236,7 @@ namespace ClothingFitPreview
             catch (Exception ex)
             {
                 ReleaseGpuTargets(); gpuDecided = true;
-                gpuFallback = ex.Message;
+                gpuFallback = GpuFallbackText(ex, false); // By Claude (0.50.220)
                 // Hardware/interop failures are not retried on every click.
                 gpuFailed = !(ex is NotSupportedException);
                 Message("Using CPU painting: " + gpuFallback + " Your layers and tools are kept.");
@@ -244,10 +244,14 @@ namespace ClothingFitPreview
             }
         }
 
-        private void PrepareGpuTarget(ref GpuPaintTarget value, TexturePaintDocument working, TexturePaintSurface geometry)
+        private void PrepareGpuTarget(ref GpuPaintTarget value, TexturePaintDocument working, TexturePaintSurface geometry, ref long required)
         {
             TexturePaintSurface displaySurface = ReferenceEquals(working, document) ? surface : companionSurface;
             bool blocking; PaintGpuScene scene = SingleGpuScene(geometry, out blocking); // By Claude (0.43.36)
+            required += scene.ExtraBytes;
+            if (required > PaintMemoryPreferences.Bytes)
+                throw new NotSupportedException("The textures and transparency masks need approximately " + Math.Ceiling(required / 1048576d) +
+                    " MiB. Adjust GPU painting memory allowance in Painting engine.");
             pendingSceneLayout = singleSceneLayout; pendingSceneVersion = singleSceneVersion; // By Claude (0.43.42)
             try { PrepareGpuTarget(ref value,working,scene,displaySurface != null ? displaySurface.Repeat : geometry.Repeat); }
             finally { pendingSceneLayout = null; }
@@ -266,6 +270,8 @@ namespace ClothingFitPreview
 
         private void PrepareGpuTarget(ref GpuPaintTarget value, TexturePaintDocument working, PaintGpuScene scene, bool repeat)
         {
+            // A cached scene may have been built with a higher mask limit.
+            if (scene.HasAlpha) GpuMaskLimitException.Check(scene.Coverage.LongLength);
             if (working.HasSkinStrokeSeams && !TexturePaintGpuNative.SupportsSkinStrokeSeams)
                 throw new NotSupportedException("The installed GPU helper predates direct skin-layer padding. Using CPU painting for this stroke.");
             if (value != null && value.Document != working) RetireGpuTarget(ref value);
@@ -355,7 +361,7 @@ namespace ClothingFitPreview
                     if(gpuSubmitted)throw; // later job: cancel the whole stroke, never lose earlier GPU segments
                     // No dab was sent yet: the queued input can safely continue
                     // on CPU within the same open document stroke.
-                    ReleaseGpuTargets();gpuDecided=true;gpuFailed=true;gpuFallback=ex.Message;
+                    ReleaseGpuTargets();gpuDecided=true;gpuFailed=true;gpuFallback=GpuFallbackText(ex,false); /* By Claude (0.50.220) */
                     Message("Using CPU painting: "+gpuFallback+" Your stroke and layers are kept.");failed=true;
                 }
                 if(failed||ready)yield break;
@@ -731,6 +737,10 @@ namespace ClothingFitPreview
             BindDisplayTexture(previewMaterial,property,texture);
         }
 
+        private static string CardMemoryText(int mib) // By Claude (0.50.225)
+        {
+            return mib >= 1024 ? PaintMemoryPreferences.NominalMiB(mib) / 1024 + " GB" : mib + " MB";
+        }
         private void DrawGpuOptions(UiTheme theme)
         {
             string current = preferGpu && !gpuFailed && string.IsNullOrEmpty(gpuFallback) ? "GPU" : "CPU";
@@ -743,6 +753,35 @@ namespace ClothingFitPreview
             int memory=(int)PaintSliderTrack(PaintMemoryPreferences.MiB,64,Math.Max(4096,SystemInfo.graphicsMemorySize),theme);
             if(memory!=PaintMemoryPreferences.MiB)PaintMemoryPreferences.Set(memory);
             if(GUILayout.Button(new GUIContent("Automatic allowance", "Use 25% of reported graphics memory, capped at 4096 MiB; 512 MiB when unknown.")))PaintMemoryPreferences.Set(0);
+            // By Claude (0.50.225): the size recommended for this graphics card is marked, and users start
+            // there; sizes the card cannot hold in one DirectX 11 buffer are greyed out (user request).
+            int cardMemory = PaintMemoryPreferences.GraphicsMemoryMiB;
+            int recommendedMask = PaintMemoryPreferences.RecommendedMaskMiB(cardMemory), maskNow = PaintMemoryPreferences.MaskLimitMiB;
+            string card = cardMemory > 0 ? SystemInfo.graphicsDeviceName + ", " + CardMemoryText(cardMemory) : "your graphics card (its memory was not reported, so 128 MB is the safe choice)";
+            GUILayout.Label(new GUIContent("GPU mask limit", "Space on the graphics card for the see-through masks the brush uses (alpha masks and textures with transparent parts) " +
+                "of the meshes painted and the shown meshes that block the brush. More space keeps GPU painting working with more of them shown, but uses more graphics memory, shared with the game and other mods. " +
+                "Only the space needed is allocated. Applies on the next stroke. \"(recommended)\" is chosen for " + card + ": about 1/16 of its memory, at least 128 MB."));
+            GUILayout.BeginHorizontal();
+            int chosenMask = 0;
+            bool masksEnabled = GUI.enabled;
+            foreach (int preset in PaintMemoryPreferences.MaskPresets)
+            {
+                bool safe = PaintMemoryPreferences.MaskPresetSafe(preset, cardMemory), recommended = preset == recommendedMask;
+                string tip = !safe ? "Not available on this graphics card: DirectX 11 lets a card with " + CardMemoryText(cardMemory) + " use at most " + PaintMemoryPreferences.SafeMaskMiB(cardMemory) + " MB for this space."
+                    : recommended ? "Recommended for " + card + ". New users start here, and it follows the graphics card if the game moves to another PC."
+                    : preset > recommendedMask ? "More than recommended for " + card + ". Keeps GPU painting with more see-through masks shown, but uses more graphics memory."
+                    : "Less than recommended for " + card + ". Painting switches to the CPU sooner when many see-through masks are shown.";
+                GUI.enabled = masksEnabled && safe;
+                if (GUILayout.Toggle(maskNow == preset, new GUIContent(preset + " MB" + (recommended ? " (recommended)" : ""), tip), GUI.skin.button) && maskNow != preset) chosenMask = preset;
+            }
+            GUI.enabled = masksEnabled;
+            GUILayout.EndHorizontal();
+            if (chosenMask > 0)
+            {
+                PaintMemoryPreferences.SetMaskLimit(chosenMask == recommendedMask ? 0 : chosenMask); // the recommended button keeps following the card
+                gpuWarmDocument = null;
+                gpuSelectionBroken = false;
+            }
             int selected = GUILayout.Toolbar(preferGpu ? 0 : 1, new[] { new GUIContent("GPU", "Use the graphics card for texture painting. Selected by default at the start of each game session. Unsupported hardware or unusual repeated UVs use CPU painting at the same texture resolution."), new GUIContent("CPU", "Use the previous CPU painting engine. All tools, layers and saved edits remain available.") });
             if (SelectingBrushBox)
             {

@@ -62,13 +62,19 @@ namespace ClothingFitPreview
                     ShortcutRow("Shift + click or box", "Remove vertices from the selection");
                 }
                 ShortcutRow("Backspace", "Cancel the current UV drag");
-                ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo UV edits");
+                ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", "Undo / redo UV edits");
             }
             else if (Placing) DrawPlacementShortcuts();
+            else if (PlacingGridStart) // By Claude (0.50.213)
+            {
+                ShortcutGroup("Placing the grid start", null);
+                ShortcutRow("Click the model", "Put a corner of a grid cell there (the middle of a hexagon)");
+                ShortcutRow("Backspace", "Stop placing");
+            }
             else if (BrushEditorOpen)
             {
                 ShortcutGroup("Brush editor", null);
-                ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo brush edits");
+                ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", "Undo / redo brush edits");
                 if (editorTab != 1) ShortcutRow("Left Shift + scroll wheel", editorTab == 2 ? "Brush size" : "Warp size");
                 return;
             }
@@ -151,7 +157,7 @@ namespace ClothingFitPreview
                     ShortcutRow("Left Shift + middle drag vertically in 2D", action);
                 }
                 if (QuickColorAvailable) ShortcutRow("Double middle-click", "Open the current color or mask picker at the pointer");
-                if (tool != PathTool) ShortcutRow("Ctrl + Z / Ctrl + Y", tool == NormalsTool ? "Undo / redo normal edits" : "Undo / redo edits");
+                if (tool != PathTool) ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", tool == NormalsTool ? "Undo / redo normal edits" : "Undo / redo edits");
                 ShortcutRow("F / V", "Select the layer above / below"); // By Claude (0.50.109)
                 ShortcutRow("Hold Left Alt", "Move the game camera");
             }
@@ -191,7 +197,7 @@ namespace ClothingFitPreview
             ShortcutRow("F / V with Link layer creation and deletion on", "Multimesh: step through linked layers that have a match on another checked mesh");
 
             ShortcutGroup("Undo", null);
-            ShortcutRow("Ctrl + Z", "Undo");
+            ShortcutRow(PaintUndoShortcut.GuideKeys, "Undo"); // By Claude (0.50.211): the chosen Undo shortcut
             ShortcutRow("Ctrl + Y", "Redo");
 
             ShortcutGroup("Brush size", null);
@@ -230,10 +236,10 @@ namespace ClothingFitPreview
             ShortcutRow("Ctrl + click a corner", "Toggle that vertex in the selection");
             ShortcutRow("Shift + click a corner", "Remove it from the selection");
             ShortcutRow("Backspace", "Cancel the current drag");
-            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo UV changes");
+            ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", "Undo / redo UV changes");
 
             ShortcutGroup("Brush editor", null);
-            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo brush edits (drawing, warp, clear, text or image)");
+            ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", "Undo / redo brush edits (drawing, warp, clear, text or image)");
             ShortcutRow("Shift + mouse wheel", "Draw / erase / warp size");
 
             ShortcutGroup("Anywhere", null);
@@ -250,7 +256,7 @@ namespace ClothingFitPreview
             ShortcutRow("Shift + click a point", "Delete the point");
             ShortcutRow("Shift + click a diamond", "Straighten its line");
             ShortcutRow("Backspace", "Remove the last point");
-            ShortcutRow("Ctrl + Z / Ctrl + Y", "Undo / redo path changes (after Stroke path, Ctrl + Z undoes the stroke first)");
+            ShortcutRow(PaintUndoShortcut.GuideKeys + " / Ctrl + Y", "Undo / redo path changes (after Stroke path, " + PaintUndoShortcut.GuideKeys + " undoes the stroke first)");
         }
 
         private void DrawPlacementShortcuts()

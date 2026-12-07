@@ -85,6 +85,7 @@ namespace ClothingFitPreview
 
         private void RenderMirrorPlane(Camera camera)
         {
+            if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
             if (disposed || !active || !enabled || !showMirror || !showMirrorPlane || surface == null || !PaintRoot || // By Claude (0.50.2): also in multi-mesh
                 !camera || camera != Camera.main || HasPendingConfirmation || mirrorRenderFailed) return;
             try

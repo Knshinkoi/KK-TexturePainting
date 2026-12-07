@@ -784,7 +784,7 @@ namespace ClothingFitPreview
                 if (UvEditing) DrawUvEditorOverlay(viewport,imageRect);
                 else {
                     DrawInspectionUvs(viewport,imageRect);
-                    if (placing) DrawPlacementOverlay(viewport,imageRect,e);
+                    if (placing) { DrawPlacementGrid2D(viewport,imageRect); DrawPlacementOverlay(viewport,imageRect,e); } // By Claude (0.50.219): guide grid under the frame
                     else if (!makerFraming && inspectionPanControl!=control) DrawCanvasOverlay(viewport,imageRect,e);
                 }
                 if (navigating || InspectionPanning)

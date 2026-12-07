@@ -15,6 +15,7 @@ namespace ClothingFitPreview
         private bool memoryRead, memoryLow;
         private float nextMemoryRead, nextMemoryLog, memoryWarnAgainAt;
         private const float MemoryReadSeconds = 10f, MemoryLogSeconds = 300f, MemoryRemindSeconds = 600f;
+        private const string MemoryPromptTitle = "Memory is running low";
 
         private void TickMemoryGuard(bool isActive)
         {
@@ -32,17 +33,22 @@ namespace ClothingFitPreview
                 }
                 catch (Exception ex) { memoryRead = false; MemoryLog.LogWarning("Memory reading failed: " + ex.Message); nextMemoryRead = now + 300f; }
             }
-            if (!memoryLow || !isActive || now < memoryWarnAgainAt || HasPendingConfirmation || Busy || gesture || finishStroke) return;
+            if (!ProjectOpen)
+            {
+                if (projectPromptAction != null && projectPromptTitle == MemoryPromptTitle) DismissProjectPrompt();
+                return;
+            }
+            if (!memoryRead || !memoryLow || !isActive || now < memoryWarnAgainAt || HasPendingConfirmation || Busy || gesture || finishStroke) return;
             memoryWarnAgainAt = now + MemoryRemindSeconds;
-            bool unsaved = ProjectOpen && ProjectDirty;
+            bool unsaved = ProjectDirty;
             string body = "The game is close to running out of memory and could close without warning.\n\n" +
                 MemoryGuard.Describe(memoryReading) + "\n\n" +
                 (unsaved ? "Your texture project \"" + ActiveProjectName + "\" has unsaved changes. Save it now. " :
-                    ProjectOpen ? "Your texture project is saved. " : "Save your texture edits now. ") +
+                    "Your texture project is saved. ") +
                 "Also save your character card or scene. Closing unused texture edits or other programs frees memory; restarting the game frees the most.\n\n" +
                 "Cancel reminds you again in 10 minutes.";
-            if (unsaved) AskProject("Memory is running low", body, "Save project now", SaveCurrentProject, null, null);
-            else AskProject("Memory is running low", body, "OK", delegate { }, null, null);
+            if (unsaved) AskProject(MemoryPromptTitle, body, "Save project now", SaveCurrentProject, null, null);
+            else AskProject(MemoryPromptTitle, body, "OK", delegate { }, null, null);
         }
 
         private void DrawGameMemory(UiTheme theme)

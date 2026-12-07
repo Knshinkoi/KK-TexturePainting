@@ -45,13 +45,14 @@ namespace ClothingFitPreview
             {
                 if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 || surface.Repeat) return false;
                 long pixels = (long)document.Width * document.Height;
-                if (pixels * (document.IsNormalMap ? 76 : 72) + ModelChannelGpuBytes(document) > PaintMemoryPreferences.Bytes) return false;
+                long required = pixels * (document.IsNormalMap ? 76 : 72) + ModelChannelGpuBytes(document);
+                if (required > PaintMemoryPreferences.Bytes) return false;
                 string unsupported;
                 if (!surface.CheckGpuSupport(document.Width, document.Height, out unsupported)) return false;
                 LoadGpuApi();
                 if (!TexturePaintGpuNative.SupportsGpuSelection) return false;
                 preparingSelection = true;
-                try { PrepareGpuTarget(ref gpuMain, document, surface); }
+                try { PrepareGpuTarget(ref gpuMain, document, surface, ref required); }
                 finally { preparingSelection = false; }
                 int words = (int)((pixels + 31) / 32);
                 if (gpuSelectionWords == null || gpuSelectionWords.Length != words) { gpuSelectionWords = new uint[words]; gpuSelectionRead = new uint[words]; gpuSelectionSyncedMask = null; }

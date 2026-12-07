@@ -36,10 +36,10 @@ namespace ClothingFitPreview
                 Color onFill = Color.Lerp(fill, line, .72f);
                 BakeEffectTilesOn[i] = BakeTile(onFill, text, Color.white, Color.white);
             }
-            BakeEffectIcons = new Texture2D[15]; BakeEffectIconsOn = new Texture2D[15];
+            BakeEffectIcons = new Texture2D[16]; BakeEffectIconsOn = new Texture2D[16]; // By Claude (0.50.213): + Grid
             for (int k = 0; k < BakeEffectIcons.Length; k++)
             {
-                int[] c = BakeTileColors[k == 14 ? 0 : k < 12 ? k % 6 : 6];
+                int[] c = BakeTileColors[k == 14 ? 0 : k == 15 ? 1 : k < 12 ? k % 6 : 6]; // By Claude (0.50.213): Grid in the amber column
                 BakeEffectIcons[k] = BakeIcon(BakeIconStrokes(k), Rgb(c[6], c[7], c[8]));
                 BakeEffectIconsOn[k] = BakeIcon(BakeIconStrokes(k), Color.white);
             }
@@ -166,6 +166,10 @@ namespace ClothingFitPreview
                     s.Add(Line(3,8, 8,8, 11,5, 14,8, 21,8));
                     s.Add(Line(3,20, 8,20, 11,17, 14,20, 21,20));
                     s.Add(Line(17,16, 17,11)); s.Add(Line(14,14, 17,11, 20,14)); break;
+                case 15: // By Claude (0.50.213): Grid, a square of nine cells
+                    s.Add(Line(4, 4, 20, 4, 20, 20, 4, 20, 4, 4));
+                    s.Add(Line(9.33f, 4, 9.33f, 20)); s.Add(Line(14.67f, 4, 14.67f, 20));
+                    s.Add(Line(4, 9.33f, 20, 9.33f)); s.Add(Line(4, 14.67f, 20, 14.67f)); break;
                 default: // Pattern border: a pattern along an edge
                     var wave = new Vector2[13];
                     for (int i = 0; i < wave.Length; i++) wave[i] = new Vector2(3 + i * 1.5f, 10 + Mathf.Sin(i * Mathf.PI / 3) * 3.5f);

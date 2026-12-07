@@ -907,7 +907,7 @@ namespace ClothingFitPreview
             GUILayout.BeginHorizontal();
             bool before = GUI.enabled;
             GUI.enabled = before && normalUndo.Count > 0 && !normalsStroke;
-            if (GUILayout.Button(new GUIContent("Undo  Ctrl+Z", "Undo the last normals stroke or fill, or the last move or reshape of the Spherize sphere."))) Attempt(UndoNormals);
+            if (GUILayout.Button(new GUIContent("Undo  " + PaintUndoShortcut.Label, "Undo the last normals stroke or fill, or the last move or reshape of the Spherize sphere."))) Attempt(UndoNormals);
             GUI.enabled = before && normalRedo.Count > 0 && !normalsStroke;
             if (GUILayout.Button(new GUIContent("Redo  Ctrl+Y", "Redo the normals change you undid."))) Attempt(RedoNormals);
             GUI.enabled = before && !normalsStroke;

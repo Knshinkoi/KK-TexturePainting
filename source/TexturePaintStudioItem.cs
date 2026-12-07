@@ -71,11 +71,23 @@ namespace ClothingFitPreview
         {
             // Keep item projects attached to the instance chosen when opened, including while the user selects another prop.
             // Even deleting the active prop leaves the layered documents available to save and close.
-            if (ProjectOpen && (studioItem != null || KKAPI.Studio.StudioAPI.InsideStudio && character && !selected && ProjectDirty))
+            if (ProjectOpen && studioItem != null)
             {
                 selected = character;
                 item = studioItem;
+                NoteStudioSelection(null, null);
+                return;
             }
+            // By Claude (0.50.226): a character project stays on its own character object (also after it is
+            // deleted, until the user saves or discards), whoever is selected; the Work tab shows who that is.
+            if (PinsStudioCharacter)
+            {
+                NoteStudioSelection(selected, item);
+                selected = character;
+                item = null;
+                return;
+            }
+            NoteStudioSelection(null, null);
         }
     }
 }

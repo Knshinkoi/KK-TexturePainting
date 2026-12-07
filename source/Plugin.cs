@@ -11,14 +11,14 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.208")]
+    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.228")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess(PaintGameTarget.Maker)]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {
-        private const string DisplayTitle="Texture Painting 0.50.208";
+        internal const string DisplayTitle="Texture Painting 0.50.228";
         private const string InitialMessage="Choose a character or Studio item, then create or open a texture painting project.";
         // Existing hover descriptions use section 5 for Texture Painting.
         private const int PaintingExplanations = 5;
@@ -63,6 +63,7 @@ namespace ClothingFitPreview
             PenPressure.Initialize(Config); // By Claude (0.43.22)
             PaintToolbar.Initialize(Config); // By Claude (0.43.27)
             ReferenceOverlay.Initialize(Config); // By Claude (0.50.24)
+            PaintUndoShortcut.Preference=Config.Bind("General","AlternativeUndoShortcut",false,"Use Ctrl + Left Shift for painter Undo.");
             shortcut=Config.Bind("General","ToggleWindow",new KeyboardShortcut(KeyCode.F10,KeyCode.LeftControl,KeyCode.LeftShift),"Open or close the texture painting window.");
             solidUI=Config.Bind("Appearance","SolidUI",false,"Use an opaque panel background. Text and controls remain readable in either mode.");
             InitializeWindowScale();
@@ -78,6 +79,7 @@ namespace ClothingFitPreview
         {
             Try(ColorPreferences.Tick);
             if(editorContext==null||!editorContext.Refresh())return;
+            PaintUndoShortcut.Tick(visible && !minimized && texturePainting != null && texturePainting.InProjectWork && !PaintConfirmationPending && Application.isFocused);
             Try(TickTexturePainting);
             if(!PaintConfirmationPending && shortcut.Value.IsDown())
             {
@@ -103,13 +105,14 @@ namespace ClothingFitPreview
 
         private void OnApplicationFocus(bool focused)
         {
+            if (!focused) PaintUndoShortcut.Reset();
             if (!focused && texturePainting != null) texturePainting.CancelBrushBoxPress();
         }
 
         private void ClosePanel()
         {
             if (PaintConfirmationPending) { closeRequested = false; return; }
-            visible=false;
+            visible=false; PaintUndoShortcut.Reset();
             if(texturePainting!=null)texturePainting.SetWindowActive(false);
             CameraInputGuard.Release(this);
             if(texturePainting!=null){texturePainting.FinishFloatingPointer();texturePainting.FinishFloatingLayersPointer();}
@@ -129,7 +132,7 @@ namespace ClothingFitPreview
         }
         private void ExitEditor()
         {
-            visible=false;
+            visible=false; PaintUndoShortcut.Reset();
             OtherPluginShortcutGuard.WindowOpen=false;
             closeRequested=toggleMinimizeRequested=false;
             CleanupEditorResource(ReferenceOverlay.FinishPointer);

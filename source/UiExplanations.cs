@@ -293,7 +293,7 @@ namespace ClothingFitPreview
             if(label=="Color")return "Paint the main texture's color channels. When Paint overtex1 too is enabled, a supported assigned overlay is painted alongside it with its own mapping. Transparency stays unchanged.";
             if(Start(label,"OFF")||Start(label,"Turn editing on"))return "Enable mouse editing on the model. The small symbol beside the pointer identifies the current tool; a red crossed mark means its action is currently unavailable. Hold Alt whenever you want to move the camera instead.";
             if(Start(label,"ON")||Start(label,"Turn editing off"))return "Stop mouse editing and release the camera and dynamic bones. Your edits are kept.";
-            if(Start(label,"Undo"))return "Undo the last edit. Ctrl+Z does the same thing. In texture painting this also steps back through selection changes, in the order you made them. It is unavailable when there is nothing to undo or an operation is still running.";
+            if(Start(label,"Undo"))return "Undo the last edit. " + PaintUndoShortcut.Label + " does the same thing. In texture painting this also steps back through selection changes, in the order you made them. It is unavailable when there is nothing to undo or an operation is still running.";
             if(Start(label,"Redo"))return "Reapply an edit you undid. Ctrl+Y does the same thing. Making a new edit clears the redo history.";
             if(Start(label,"Solid background"))return "Give this window an opaque background so the game does not show through it.";
             if(Start(label,"Enable explanations"))return "Show these short explanations when you rest the pointer over a feature. Turn this off if you prefer a quieter interface.";

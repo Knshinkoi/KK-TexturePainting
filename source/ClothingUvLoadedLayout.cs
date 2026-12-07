@@ -107,7 +107,7 @@ namespace ClothingFitPreview
             if (!controller) return false;
             int outfit=character.fileStatus.coordinateType;
             if (resetForPositions == uvPositions && resetGeneration == controller.LoadedGeneration && resetOutfit == outfit)
-                return resetDiffers;
+                return resetDiffers || (loadedUvPositions != null && loadedUvPositions.Length == uvPositions.Length && HasUvResetBackup());
             resetForPositions=uvPositions;
             resetGeneration=controller.LoadedGeneration;
             resetOutfit=outfit;
@@ -117,7 +117,7 @@ namespace ClothingFitPreview
             if (loadedUvPositions.Length != uvPositions.Length) return false;
             for(int i=0;i<uvPositions.Length;i++)
                 if (!ClothingUvPatch.Equal(loadedUvPositions[i],uvPositions[i])) {resetDiffers=true;break;}
-            return resetDiffers;
+            return resetDiffers || HasUvResetBackup();
         }
 
         private void AskResetLoadedUvs()
@@ -126,11 +126,16 @@ namespace ClothingFitPreview
             var before = uvPositions;
             var loaded = loadedUvPositions;
             bool body = ClothingUvController.PartOf(character,target) != CharacterUvPart.None;
+            bool expanded = uvEditChannel == 0 && document != null && document.AtlasExpanded;
+            bool restoreTextures = HasUvResetBackup();
             RequestConfirmation("Restore the "+(uvEditChannel==0?"Primary":"Secondary")+" UVs for "+UvEditMeshNames()+
-                (body?" on this character":" in this outfit")+" to the layout from the loaded card? This resets every island of "+(uvParts.Count>1?"these meshes":"this mesh")+". Your paint layers are kept.",
+                (body?" on this character":" in this outfit")+" to the layout from the loaded card? This resets every island of "+(uvParts.Count>1?"these meshes":"this mesh")+ (restoreTextures ? ". Affected textures and layers will return to their state before the first backed-up UV copy or move. Linked mesh layouts will reset with them. Undo UV brings back the layout, copied pixels and later paint." : expanded ? ". This older atlas has no pre-expansion backup. Reset only the UVs and keep the expanded texture?" : ". There is no saved UV texture backup for this layout. The texture will keep its current pixels."),
                 delegate {
                     if (before == uvPositions && CanResetLoadedUvs() && loaded == loadedUvPositions)
-                        ApplyUvEdit((Vector2[])loaded.Clone());
+                    {
+                        if (restoreTextures || HasUvResetBackup()) Attempt(delegate { ResetRoomTextures(); });
+                        else ApplyUvEdit((Vector2[])loaded.Clone());
+                    }
                 },true);
         }
     }

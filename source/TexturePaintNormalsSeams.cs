@@ -136,7 +136,7 @@ namespace ClothingFitPreview
             normalsVersion++;
             PushNormalStep(step);
             Message(changed == 0 ? (groups.Count == 0 ? "The checked meshes don't meet anywhere." : "No selected points where the meshes meet.") :
-                "Matched " + changed.ToString("N0") + " points where " + (groups.Count == 1 ? "the meshes meet" : "the meshes meet (" + groups.Count.ToString("N0") + " spots)") + ". Ctrl+Z undoes it.");
+                "Matched " + changed.ToString("N0") + " points where " + (groups.Count == 1 ? "the meshes meet" : "the meshes meet (" + groups.Count.ToString("N0") + " spots)") + ". " + PaintUndoShortcut.Label + " undoes it.");
         }
     }
 }

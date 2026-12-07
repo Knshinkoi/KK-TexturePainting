@@ -114,6 +114,7 @@ namespace ClothingFitPreview
 
         private void RenderNormalLines(Camera camera)
         {
+            if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
             if (disposed || normalLinesFailed || tool != NormalsTool || !showNormalLines || normalLinesScope == 0 || !enabled || !textureGeometryReady ||
                 !CanEditTarget || originalShown || UvEditing || pickingScreenColor || !camera || camera != Camera.main) return;
             try

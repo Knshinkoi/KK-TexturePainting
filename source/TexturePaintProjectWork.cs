@@ -346,10 +346,14 @@ namespace ClothingFitPreview
         // By Claude (0.50.49, audit #7): leftOutItems = garments unticked in Projects (ProjectItemIdentity).
         internal void OpenNamedProject(TextureProject opening,Dictionary<string,Renderer> matches,ICollection<string> leftOutItems=null)
         {
+            OpenProjectFromDisk(opening,matches,leftOutItems,ReadProjectUvLayouts(opening));
+        }
+
+        private void OpenProjectFromDisk(TextureProject opening,Dictionary<string,Renderer> matches,ICollection<string> leftOutItems,ProjectUvLayouts layouts)
+        {
             CheckProjectIdle();
             if(opening==null || matches==null || (opening.Checklist==null && opening.Entries.Count!=0 && matches.Count==0))
                 throw new InvalidOperationException("None of the saved textures can be loaded here.");
-            var layouts = ReadProjectUvLayouts(opening);
             var staged=new List<NamedTexture>();var skip=new List<string>();bool changed=false;
             foreach(var info in opening.Entries)
             {
@@ -362,7 +366,7 @@ namespace ClothingFitPreview
                 }
                 string verified; var available=FindProjectTargetsOnLayout(info, out verified, layouts);
                 if(!available.Contains(piece))throw new InvalidOperationException("Equipped clothing changed. Inspect the project and open it again.");
-                var next=ReadProjectTexture(opening,info,piece,staged,true);
+                var next=ReadProjectTexture(opening,info,piece,staged,true,layouts.Reloading);
                 staged.Add(next);changed|=next.BaseChanged;
             }
             if(opening.Checklist==null && opening.Entries.Count!=0 && staged.Count==0)throw new InvalidOperationException("No compatible texture is available.");
@@ -376,7 +380,7 @@ namespace ClothingFitPreview
             foreach(var working in staged)AttachProjectTexture(working);
             LoadProjectChecklist(opening.Checklist,leftOutItems);
             StartProjectPhysicsPause(); // By Claude (0.50.64)
-            Message("Opened "+opening.Name+" with "+staged.Count+" loaded texture edits."+(changed?" A base texture changed. Its saved layers now use the currently equipped texture.":"")+uvNote);
+            Message((layouts.Reloading?"Reloaded ":"Opened ")+opening.Name+" with "+staged.Count+" loaded texture edits."+(changed?" A base texture changed. Its saved layers now use the currently equipped texture.":"")+uvNote);
         }
         private void AttachProjectTexture(NamedTexture working)
         {
@@ -424,7 +428,7 @@ namespace ClothingFitPreview
             }
             return piece.GetInstanceID()+":"+info.Slot+":"+info.Property;
         }
-        private NamedTexture ReadProjectTexture(TextureProject opening,TextureProjectEntry info,Renderer piece,List<NamedTexture> staged,bool switching)
+        private NamedTexture ReadProjectTexture(TextureProject opening,TextureProjectEntry info,Renderer piece,List<NamedTexture> staged,bool switching,bool useSavedBase=false)
         {
             Material mat=MultiOriginalMaterial(piece,info.Slot);Texture input;ClothingColorMaskBinding mask;
             string key=ProjectTextureKey(info,piece,mat,out mask,out input);
@@ -458,13 +462,14 @@ namespace ClothingFitPreview
             }
             var doc=edit.Document;
             doc.RestoreProjectLayerLinks(info);
-            result.BaseChanged=RebaseProjectTexture(doc,input,info.Property,TextureProjectStore.SentImage(opening,info.Key));
+            if(!useSavedBase) result.BaseChanged=RebaseProjectTexture(doc,input,info.Property,TextureProjectStore.SentImage(opening,info.Key));
             doc.Identity=mask!=null?mask.EditIdentity:MaterialIdentity(piece,info.Slot,mat);
             if(doc.Companion!=null)
             {
                 var overlay=AssignedPaintTexture(mat,"_overtex1");
                 if(!overlay)throw new IOException("The linked overtex1 texture is unavailable on "+info.Garment+".");
-                result.BaseChanged|=RebaseProjectTexture(doc.Companion,overlay,"_overtex1",TextureProjectStore.SentImage(opening,info.Key+"/overtex1"));doc.Companion.Identity=doc.Identity;
+                if(!useSavedBase) result.BaseChanged|=RebaseProjectTexture(doc.Companion,overlay,"_overtex1",TextureProjectStore.SentImage(opening,info.Key+"/overtex1"));
+                doc.Companion.Identity=doc.Identity;
             }
             return result;
         }

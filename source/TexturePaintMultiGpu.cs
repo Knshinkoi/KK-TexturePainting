@@ -138,9 +138,9 @@ namespace ClothingFitPreview
             ReleaseGpuTargets();
             gpuDecided = true;
             gpuFailed = !(error is NotSupportedException);
-            gpuFallback = error.Message;
+            gpuFallback = GpuFallbackText(error, true); // By Claude (0.50.220): names the meshes when the mask buffer is full
             multiGpuStatus = "CPU · " + error.Message;
-            Message("Using CPU multi-mesh painting. " + error.Message);
+            Message("Using CPU multi-mesh painting. " + gpuFallback);
         }
 
         private GpuPaintTarget PrepareCheckedGpuTarget(TexturePaintDocument working, PaintGpuScene scene, bool repeat)

@@ -359,6 +359,7 @@ namespace ClothingFitPreview
                 if(!estimateDirty)return estimatedBytes + (Companion == null ? 0 : Companion.EstimatedBytes);
                 var arrays=new HashSet<byte[]>();arrays.Add(Original);arrays.Add(Composite);if(NormalBefore!=null)arrays.Add(NormalBefore);if(normalBeforeSpare!=null)arrays.Add(normalBeforeSpare);if(ColorSelectionMask!=null)arrays.Add(ColorSelectionMask);
                 AddLayerArrays(arrays,Layers);
+                if (roomBackup != null) arrays.Add(roomBackup.Data);
                 if (UvBaseCoverage != null) arrays.Add(UvBaseCoverage);
                 foreach(Change change in undo)AddChangeArrays(arrays,change);
                 foreach(Change change in redo)AddChangeArrays(arrays,change);
@@ -374,6 +375,8 @@ namespace ClothingFitPreview
         private static void AddChangeArrays(HashSet<byte[]> arrays,Change change)
         {
             if(change==null)return;
+            if(change.OldResolution!=null && change.OldResolution.Backup!=null)arrays.Add(change.OldResolution.Backup.Data);
+            if(change.NewResolution!=null && change.NewResolution.Backup!=null)arrays.Add(change.NewResolution.Backup.Data);
             if(change.OldResolution!=null){arrays.Add(change.OldResolution.Original);if(change.OldResolution.Selection!=null)arrays.Add(change.OldResolution.Selection);}
             if(change.NewResolution!=null){arrays.Add(change.NewResolution.Original);if(change.NewResolution.Selection!=null)arrays.Add(change.NewResolution.Selection);}
             if(change.OldResolution!=null && change.OldResolution.UvBaseCoverage!=null)arrays.Add(change.OldResolution.UvBaseCoverage);
@@ -382,11 +385,12 @@ namespace ClothingFitPreview
             foreach(byte[] bytes in change.After.Values)if(bytes!=null)arrays.Add(bytes);
             AddLayerArrays(arrays,change.OldLayers);AddLayerArrays(arrays,change.NewLayers);AddChangeArrays(arrays,change.Linked);
             if(change.Selection!=null)AddSelectionArrays(arrays,change.Selection);
-            if(change.AddedCompanion!=null)
+            var companion=change.AddedCompanion ?? change.RemovedCompanion;
+            if(companion!=null)
             {
-                arrays.Add(change.AddedCompanion.Original);arrays.Add(change.AddedCompanion.Composite);
-                if(change.AddedCompanion.UvBaseCoverage!=null)arrays.Add(change.AddedCompanion.UvBaseCoverage);
-                AddLayerArrays(arrays,change.AddedCompanion.Layers);
+                arrays.Add(companion.Original);arrays.Add(companion.Composite);
+                if(companion.UvBaseCoverage!=null)arrays.Add(companion.UvBaseCoverage);
+                AddLayerArrays(arrays,companion.Layers);
             }
         }
 
@@ -448,7 +452,7 @@ namespace ClothingFitPreview
             internal ResolutionState OldResolution, NewResolution;
             internal int Layer;
             internal Change Linked;
-            internal TexturePaintDocument AddedCompanion;
+            internal TexturePaintDocument AddedCompanion, RemovedCompanion;
             internal readonly Dictionary<int, byte[]> Before = new Dictionary<int, byte[]>();
             internal readonly Dictionary<int, byte[]> After = new Dictionary<int, byte[]>();
             internal List<TexturePaintLayer> OldLayers, NewLayers;
@@ -1038,6 +1042,7 @@ namespace ClothingFitPreview
             estimateDirty=true; AdvanceGpuRevision(true); // By Claude (0.50.12): each kind of step below marks its own area
             // By Claude (0.43.34): a selection step changes no pixels and no layers.
             if (change.Selection != null) { ApplySelection(change.Selection, forward); return; }
+            if(change.RemovedCompanion!=null)Companion=forward?null:change.RemovedCompanion;
             if(change.AddedCompanion!=null&&forward)Companion=change.AddedCompanion;
             if (Companion != null && change.Linked != null) Companion.Apply(change.Linked, forward);
             if(change.AddedCompanion!=null&&!forward)Companion=null;
@@ -1202,8 +1207,10 @@ namespace ClothingFitPreview
                 int version = exactAtlas ? 10 : AtlasExpanded || (Companion != null && Companion.AtlasExpanded) ? 9 : masked ? 8 : shifted ? 7 : blended ? 6 : adjusted ? 5 : 4;
                 if (UvBaseCoverage != null || (Companion != null && Companion.UvBaseCoverage != null)) version = 11;
                 if (HasSeparatedSkinBase) version = 12;
+                if (roomBackup != null) version = 14;
                 writer.Write("ClothingFitPaint"); writer.Write(version); WriteDocument(writer, version);
                 writer.Write(Companion != null); if (Companion != null) Companion.WriteDocument(writer, version);
+                if (version >= 13) roomBackup.Write(writer);
                 if (HasLayerOrigins || (Companion != null && Companion.HasLayerOrigins))
                 {
                     writer.Write(LayerOriginTag);
@@ -1287,7 +1294,7 @@ namespace ClothingFitPreview
             using (var reader = new BinaryReader(compressed))
             {
                 if (ReadBoundedString(reader,64) != "ClothingFitPaint") throw new IOException("This is not a supported Clothing Fit texture-edits file.");
-                int version = reader.ReadInt32(); if (version < 1 || version > 12) throw new IOException("This texture-edits file uses a newer format.");
+                int version = reader.ReadInt32(); if (version < 1 || version > 14) throw new IOException("This texture-edits file uses a newer format.");
                 long reservedPaint = 0;
                 TexturePaintDocument doc = ReadDocument(reader, expectedIdentity, expectedProperty, reservePixels, reservePaint, ref reservedPaint, version);
                 if (version >= 2 && reader.ReadBoolean())
@@ -1299,6 +1306,7 @@ namespace ClothingFitPreview
                 }
                 // Legacy payloads have no origin record. Their names and pixels do not
                 // distinguish an import or a bake from an ordinary painted layer.
+                if (version >= 13) doc.roomBackup = RoomBackup.Read(reader, reservePaint, reservedPaint,version);
                 byte[] tag = reader.ReadBytes(LayerOriginTag.Length);
                 if (tag.SequenceEqual(LayerOriginTag))
                 {

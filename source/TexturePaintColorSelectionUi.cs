@@ -369,6 +369,7 @@ namespace ClothingFitPreview
         }
         private void RenderColorSelection(Camera camera)
         {
+            if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
             bool relief=reliefOverlay && reliefShowArea && ReliefPanelActive;
             if (disposed || !active || !CanEditTarget || !textureGeometryReady || colorMeshOverlayFailed ||
                 (!relief && (!enabled || !showColorSelection || colorOverlayFailed || document.ColorSelectionMask==null || tool==3)) ||

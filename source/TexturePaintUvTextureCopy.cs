@@ -323,7 +323,7 @@ namespace ClothingFitPreview
                 theme.CardPictureIcon, // By Claude (0.50.141)
                 "After moving an island, copy its artwork to the new spot on each affected texture of this material. " +
                 "Layers and masks stay editable. The old spot keeps its pixels for any island that still uses them. " +
-                "Ctrl+Z undoes the copy across the textures and leaves the island where you moved it."),
+                "" + PaintUndoShortcut.Label + " undoes the copy across the textures and leaves the island where you moved it."),
                 faces > 0 && GUI.enabled ? theme.CardLit : theme.CardImageButton)) // By Claude (0.50.141): lit while moves wait for a copy
                 RequestUvTextureCopy(false);
             GUI.enabled = previous;
@@ -396,6 +396,9 @@ namespace ClothingFitPreview
             bool colors = uvColorsOpen, resume = enabled;
             Vector2[] before = uvCopyFrom, after = MainUvSlice();
             int[] faces = (int[])uvMainTriangles.Clone();
+            int[] movedTriangles = new int[moved.Count * 3];
+            for (int i = 0; i < moved.Count; ++i)
+                Array.Copy(faces, moved[i], movedTriangles, i * 3, 3);
             var modes = UvCopyModes(SourceMaterial(), channel, piece, at);
             if (modes.Count == 0) throw new InvalidOperationException("This material has no texture edits or assigned images on this UV set.");
             if (multiHistory.IsOpen) throw new InvalidOperationException("Finish the current edit first.");
@@ -406,6 +409,8 @@ namespace ClothingFitPreview
             var installs = new List<Action>();
             var restoreRegistrations = CaptureUvTextureRegistrations();
             var previousRedo = new List<object>(uvRedo);
+            var reset=new TexturePaintDocument.UvResetBatch();
+            reset.Layouts.Add(ResetLayoutKey(piece,channel));
             long reserved = 0;
             bool committed = false;
             StashUvHistory();
@@ -416,7 +421,13 @@ namespace ClothingFitPreview
                     // Visit the normal project entry for each slot, including existing shared edits.
                     try
                     {
-                        OpenRoomTexture(piece, at, m);
+                        if (m == ClothingMaskMode)
+                        {
+                            var binding = ResolveClothingMask();
+                            if (binding == null) throw new InvalidOperationException("The garment's Color mask has changed.");
+                            binding.CheckUvMove(SourceMaterial(), before, after, movedTriangles);
+                        }
+                        OpenRoomTexture(piece, at, m, true);
                         if (HasPendingConfirmation)
                         {
                             ClearConfirmation();
@@ -426,7 +437,7 @@ namespace ClothingFitPreview
                             throw new InvalidOperationException("The selected texture could not be opened.");
                         if (groupDocs.Contains(document)) continue;
                         long extra;
-                        installs.Add(PrepareMovedTexture(document, channel, before, after, faces, moved, reserved, out extra));
+                        installs.Add(PrepareMovedTexture(document, channel, before, after, faces, moved, reserved, out extra,reset));
                         groupDocs.Add(document);
                         tokens.Add(document.UndoToken);
                         reserved += extra;
@@ -435,6 +446,7 @@ namespace ClothingFitPreview
                     catch (Exception ex) { throw new InvalidOperationException(Modes[m] + ": " + ex.Message, ex); }
                 }
                 RestoreUvCopyFocus(piece, at, startMode, viewed, resume);
+                reset.Finish();
                 for (int i = 0; i < groupDocs.Count; i++)
                     if (groupDocs[i].InStroke || groupDocs[i].UndoToken != tokens[i])
                         throw new InvalidOperationException("A texture changed while preparing the copy. Try again.");
@@ -510,7 +522,7 @@ namespace ClothingFitPreview
         }
 
         private Action PrepareMovedTexture(TexturePaintDocument doc, int channel, Vector2[] before, Vector2[] after,
-            int[] faces, List<int> moved, long reserved, out long extra)
+            int[] faces, List<int> moved, long reserved, out long extra, TexturePaintDocument.UvResetBatch reset)
         {
             if (surface == null) throw new InvalidOperationException("The mesh surface is not ready.");
             Func<long, bool> allow = bytes => AllowWorkspaceGrowth(reserved + bytes);
@@ -529,8 +541,13 @@ namespace ClothingFitPreview
                 var map = UvTextureCopy.BuildMap(input.Width, input.Height, w, h, surface.Scale, surface.Offset,
                     surface.Repeat, from, to, faces, moved, allow);
                 if (map.Count == 0) throw new InvalidOperationException("The moved UVs are outside this texture.");
+                if(channel==0 && (mode==0 || mode==ClothingMaskMode) && IsClothingPaintTarget)
+                {
+                    var binding=ResolveClothingMask();
+                    if(binding!=null) binding.CheckStationaryUvPixels(SourceMaterial(),mode==ClothingMaskMode,after,faces,moved,w,h,map);
+                }
                 return map;
-            }, out extra, null, channel != 1, "Copy texture to moved UVs", bytes => EnsureWorkspaceGrowth(reserved + bytes));
+            }, out extra, null, channel != 1, "Copy texture to moved UVs", bytes => EnsureWorkspaceGrowth(reserved + bytes),reset);
         }
 
         private UvTextureCopy.PixelMap MapMovedSkinOverlay(TexturePaintDocument overlay, Vector2[] before, Vector2[] after,

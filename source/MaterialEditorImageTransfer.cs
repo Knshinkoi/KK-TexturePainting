@@ -48,8 +48,22 @@ namespace ClothingFitPreview
             }
         }
 
-        // By Claude (0.43.18): also used by the send check for a renderer showing another texture object.
-        internal static bool SamePixels(byte[] expected,byte[] actual) { return Matches(expected,actual); }
+        internal static bool RendererPixelsMatch(byte[] expected, byte[] actual, bool allowWhiteNormalRed)
+        {
+            if (Matches(expected,actual)) return true;
+            if (!allowWhiteNormalRed || expected.Length != actual.Length) return false;
+
+            // Shader Forge/main_opaque can receive a live _NormalMap copy with red
+            // filled with white. Its shading is identical for this packing. ME's
+            // stored image still goes through the full RGBA comparison above.
+            for (int i = 0; i < expected.Length; i += 4)
+            {
+                if (actual[i] != 255 || Math.Abs(expected[i+1]-actual[i+1]) > 1 ||
+                    Math.Abs(expected[i+2]-actual[i+2]) > 1 || Math.Abs(expected[i+3]-actual[i+3]) > 1)
+                    return false;
+            }
+            return true;
+        }
 
         private static bool Matches(byte[] expected,byte[] actual)
         {

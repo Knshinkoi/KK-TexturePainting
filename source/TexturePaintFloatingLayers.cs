@@ -49,14 +49,12 @@ namespace ClothingFitPreview
                 layersFloating = true;
                 layersFloatMinimized = false;
                 if (layersFloatWidth < FloatingMinWidth) layersFloatWidth = Mathf.Max(FloatingMinWidth, mainWidth);
-                if (layersFloatX < 0 || layersFloatY < 0)
-                {
-                    // Beside the main window on the other side from the Paint tools window when there is room.
-                    float width = layersFloatWidth * layersFloatScale, left = mainX - width - 6f, right = mainX + mainWidth + 6f;
-                    bool toolsRight = toolsFloating && floatingX >= mainX + mainWidth;
-                    layersFloatX = (!toolsRight && right + width <= Screen.width) ? right : left >= 0 ? left : Mathf.Max(0f, Screen.width - width);
-                    layersFloatY = mainY;
-                }
+                // By Claude (0.50.227): every undock opens right beside the main window, on the other side from the
+                // floating Paint tools window when there is room, never where it was before it was docked (user
+                // request). Size and scale are still remembered.
+                bool toolsRight = toolsFloating && floatingX >= mainX + mainWidth;
+                layersFloatX = BesideMainWindowX(mainX, mainWidth, layersFloatWidth * layersFloatScale, Screen.width, toolsRight);
+                layersFloatY = mainY;
                 layersFloatDirty = true;
             }
             else if (request == FloatingWindowRequest.Dock)
@@ -279,7 +277,7 @@ namespace ClothingFitPreview
         {
             bool before = GUI.enabled; GUI.enabled = true;
             if (GUILayout.Button(new GUIContent("Detach as a window",
-                    "Move the Layers section into its own window, so the layers stay in view next to the model. Drag its title to move it, and use the corner grip to resize it or scale the controls together. Use the title bar’s minimize button to tuck it away. Dock back puts the layers here again."),
+                    "Move the Layers section into its own window, so the layers stay in view next to the model. It opens right beside this window each time. Drag its title to move it, and use the corner grip to resize it or scale the controls together. Use the title bar’s minimize button to tuck it away. Dock back puts the layers here again."),
                 theme.WrappedButton, GUILayout.Height(30)))
                 layersFloatRequest = FloatingWindowRequest.Detach;
             GUI.enabled = before;

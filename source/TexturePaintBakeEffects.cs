@@ -309,7 +309,8 @@ namespace ClothingFitPreview
             new GUIContent("Pattern border", "A repeating ornament band (scrollwork, Greek key, rope, your own pictures) along an edge, a selection outline, the UV seams or a drawn path. It follows the cloth across seams and around corners."),
             new GUIContent("Bake relief", "Make the edge of a painted or selected shape catch the light. Save the raised or sunken edge on a normal map."),
             new GUIContent("Noise", "Add a layer of grain to the open texture. You can cover the mesh, a selection, or just the paint on a layer."),
-            new GUIContent("Project body normals", "Transfer surface detail from the body beneath the selected garment to a new normal-map layer.")
+            new GUIContent("Project body normals", "Transfer surface detail from the body beneath the selected garment to a new normal-map layer."),
+            new GUIContent("Grid", "Lay an even square, hexagon, triangle or brick grid over the garment: lines, filled cells or a checker. On normal maps, raised or recessed lines.") // By Claude (0.50.213)
         };
         private static readonly int[] AoRays = { 32, 64, 128 };
         private static readonly GUIContent[] AoQualityContent = {
@@ -321,6 +322,7 @@ namespace ClothingFitPreview
         // The Eyedropper also sets the color of the chosen bake effect.
         private void UseBakeColor(Color selected)
         {
+            if (bakeEffect == BakeGridTile) { selected.a = 1; GridColor = selected; return; } // By Claude (0.50.213)
             if (bakeEffect >= BakeReliefTile) return;
             selected.a = 1;
             int effect = Mathf.Clamp(bakeEffect, 0, bakeColors.Length - 1);
@@ -363,6 +365,7 @@ namespace ClothingFitPreview
                 {
                     if (bakeEffect == BakeBodyNormalsTile) DrawBodyNormalsBake(theme);
                     else if (bakeEffect == BakeReliefTile) DrawLayerRelief(theme);
+                    else if (bakeEffect == BakeGridTile) DrawGridBake(theme); // By Claude (0.50.213)
                     else DrawNoiseBake(theme);
                 }
                 finally { UiExplanations.BakeControls=false; GUI.enabled=before; }
@@ -491,6 +494,7 @@ namespace ClothingFitPreview
         // By Claude (0.43.92): effects in two rows, ordered by use.
         private const int BakeCavity = 3, BakeTopLight = 4, BakeGlow = 5, BakeHem = 6, BakeOmbre = 7, BakeDust = 8, BakeWet = 9, BakeGloss = 10;
         private const int BakeReliefTile = 12, BakeNoiseTile = 13, BakeBodyNormalsTile = 14;
+        private const int BakeGridTile = 15; // By Claude (0.50.213)
         // A deferred request belongs to the effect that queued it.
         private bool CanStartBakeTile(int tile)
         {
@@ -507,7 +511,7 @@ namespace ClothingFitPreview
             bakeStatusText=text;
             Message(text);
         }
-        private static readonly int[][] BakeRows = { new[] { BakeShading, BakeEdges, BakeCavity, BakeTopLight, BakeGlow, BakeGloss, BakeReliefTile }, new[] { BakeStitches, BakeHem, BakeOmbre, BakeDust, BakeWet, BakePattern, BakeNoiseTile }, new[] { BakeBodyNormalsTile } };
+        private static readonly int[][] BakeRows = { new[] { BakeShading, BakeEdges, BakeCavity, BakeTopLight, BakeGlow, BakeGloss, BakeReliefTile }, new[] { BakeStitches, BakeHem, BakeOmbre, BakeDust, BakeWet, BakePattern, BakeNoiseTile }, new[] { BakeBodyNormalsTile, BakeGridTile } }; // By Claude (0.50.213): + Grid
         private bool bakeAsSelection;
         private float dirtWidthMm = 4f, dirtStrength = 100f, dirtSoften = 1f;
         private float lightAround = 0f, lightHeight = 50f, lightStrength = 60f, lightSoften = 2f;

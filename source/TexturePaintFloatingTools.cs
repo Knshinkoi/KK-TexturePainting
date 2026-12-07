@@ -60,13 +60,12 @@ namespace ClothingFitPreview
                 floatingMinimized = false;
                 if (toolbarDetached) toolbarRequest = 2; // one place for the tools at a time
                 if (floatingWidth < FloatingMinWidth) floatingWidth = Mathf.Max(FloatingMinWidth, mainWidth);
-                if (floatingX < 0 || floatingY < 0)
-                {
-                    // Beside the main window when there is room, otherwise over its left edge.
-                    float right = mainX + mainWidth + 6f, width = floatingWidth * floatingScale;
-                    floatingX = right + width <= Screen.width ? right : Mathf.Max(0f, mainX - width - 6f);
-                    floatingY = mainY;
-                }
+                // By Claude (0.50.227): every undock opens right beside the main window (the right side unless the
+                // floating Layers window is there), never where it was before it was docked, so it can't get lost
+                // (user request). Size and scale are still remembered.
+                bool layersRight = layersFloating && layersFloatX >= mainX + mainWidth;
+                floatingX = BesideMainWindowX(mainX, mainWidth, floatingWidth * floatingScale, Screen.width, layersRight);
+                floatingY = mainY;
                 floatingDirty = true;
             }
             else if (request == FloatingWindowRequest.Dock)
@@ -120,6 +119,18 @@ namespace ClothingFitPreview
             x = Mathf.Clamp(x, 0f, Mathf.Max(0f, screen.x - width));
             y = Mathf.Clamp(y, 0f, Mathf.Max(0f, screen.y - height));
             return new Rect(x, y, width, height);
+        }
+
+        // By Claude (0.50.227): left edge for a window of `width` right beside the main window: on its right
+        // when that fits and is free, else on its left, else whichever side fits, else at the screen's right edge.
+        internal static float BesideMainWindowX(float mainX, float mainWidth, float width, float screenWidth, bool rightTaken)
+        {
+            const float gap = 6f;
+            float right = mainX + mainWidth + gap, left = mainX - width - gap;
+            bool rightFits = right + width <= screenWidth, leftFits = left >= 0f;
+            if (rightFits && (!rightTaken || !leftFits)) return right;
+            if (leftFits) return left;
+            return Mathf.Max(0f, screenWidth - width);
         }
 
         internal static Rect FitFloatingMinimizedRect(Rect expanded)
@@ -394,7 +405,7 @@ namespace ClothingFitPreview
         {
             bool before = GUI.enabled; GUI.enabled = true;
             if (GUILayout.Button(new GUIContent("Detach as a window",
-                    "Move this section into its own window. Drag its title to move it, and use the corner grip to resize it or scale the controls together. Use the title bar’s minimize button to tuck it away. Dock back puts the tools here again."),
+                    "Move this section into its own window. It opens right beside this window each time. Drag its title to move it, and use the corner grip to resize it or scale the controls together. Use the title bar’s minimize button to tuck it away. Dock back puts the tools here again."),
                 theme.WrappedButton, GUILayout.Height(30)))
                 floatingRequest = FloatingWindowRequest.Detach;
             GUI.enabled = before;

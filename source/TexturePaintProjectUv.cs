@@ -28,6 +28,7 @@ namespace ClothingFitPreview
 
         private sealed class ProjectUvLayouts
         {
+            internal bool Reloading;
             private TextureProject toRead;
             private TextureProjectUvEdits edits;
             private string error;

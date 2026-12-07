@@ -210,7 +210,7 @@ namespace ClothingFitPreview
                 "Undo or redo UV changes, turn the selection by quarter turns (Rotate tool) or spread a collapsed island.");
             GUILayout.BeginHorizontal(); GUI.enabled=previous&&!UvSpreadActive&&uvMouseId==0;
             GUI.enabled=GUI.enabled&&uvUndo.Count!=0;
-            if(GUILayout.Button(new GUIContent("Undo   Ctrl+Z",theme.CardUndoIcon,"Undo one UV change in this editing session. After Copy texture to moved UVs, the first Undo removes the copied texture from every texture it went to (the island stays moved); the next one undoes the move."),theme.CardButton))ApplyUvHistory(uvUndo,uvRedo);
+            if(GUILayout.Button(new GUIContent("Undo   " + PaintUndoShortcut.Label,theme.CardUndoIcon,"Undo one UV change in this editing session. After Copy texture to moved UVs, the first Undo removes the copied texture from every texture it went to (the island stays moved); the next one undoes the move."),theme.CardButton))ApplyUvHistory(uvUndo,uvRedo);
             GUI.enabled=previous&&!UvSpreadActive&&uvMouseId==0&&uvRedo.Count!=0;
             if(GUILayout.Button(new GUIContent("Redo   Ctrl+Y",theme.CardRedoIcon,"Restore the last UV change or texture copy you undid."),theme.CardButton))ApplyUvHistory(uvRedo,uvUndo);
             GUI.enabled=previous; GUILayout.EndHorizontal();
@@ -416,12 +416,12 @@ namespace ClothingFitPreview
             { FinishUvDrag(); if(e.type!=EventType.Ignore)e.Use(); return; }
             if (uvMouseId!=0 && GUIUtility.hotControl!=uvMouseId) FinishUvDrag();
             if (uvBoxHeld) { ContinueUvBox(viewport,image,e); return; }
-            if(GUI.enabled&&uvMouseId==0&&e.type==EventType.KeyDown&&e.control&&!e.shift&&!e.alt&&!e.command&&!TextureTextFocused() &&
-                (e.keyCode==KeyCode.Z||e.keyCode==KeyCode.Y))
+            if(GUI.enabled && uvMouseId==0 && !TextureTextFocused())
             {
-                bool undo=e.keyCode==KeyCode.Z;var from=undo?uvUndo:uvRedo;
-                if(from.Count>0)ApplyUvHistory(from,undo?uvRedo:uvUndo);
-                e.Use();return;
+                if(PaintUndoShortcut.Take(e))
+                { if(uvUndo.Count>0)ApplyUvHistory(uvUndo,uvRedo); return; }
+                if(e.type==EventType.KeyDown && e.control && !e.shift && !e.alt && !e.command && e.keyCode==KeyCode.Y)
+                { if(uvRedo.Count>0)ApplyUvHistory(uvRedo,uvUndo); e.Use(); return; }
             }
             bool release=e.rawType==EventType.MouseUp && e.button==0;
             if(uvMouseId!=0 && (e.type==EventType.MouseDrag || release))

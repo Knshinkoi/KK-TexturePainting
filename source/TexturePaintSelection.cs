@@ -8,7 +8,10 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private const int UvIslandSelectionMethod = 3;
-        private static readonly int[] SelectionMethodOrder = { 0, 1, UvIslandSelectionMethod, 2 };
+        // By Claude (0.50.211): display order Brush, Select by color, Face, UV island (user's order).
+        // The method numbers stay the same; only the row changes.
+        private static readonly int[] SelectionMethodOrder = { 0, 2, 1, UvIslandSelectionMethod };
+        private static readonly int[] SelectionMethodOrderNoColor = { 0, 1, UvIslandSelectionMethod };
         private int selectionMethod;
         private bool SelectingUvIslands { get { return selectionMethod == UvIslandSelectionMethod; } }
         private bool SelectingFacesOrIslands { get { return selectionMethod == 1 || SelectingUvIslands; } }
@@ -51,10 +54,10 @@ namespace ClothingFitPreview
             SelectionMethodsHeld(out byBrush, out byFaces, out byIslands, out byColor);
             DrawSelectionMethods(new[] {
                 SelectionMethodButton("Brush selection", "Brush", "Brush a pixel selection or drag a box on the model or in the 2D texture. Painting and Fill stay inside it." + HeldMethodHint, byBrush),
+                SelectionMethodButton("Select by color", "By color", "Click directly on the visible mesh or in the 2D view, then adjust tolerance. Select connected pixels or matching colors throughout the texture. Paint, Eraser, Smear and Fill can be restricted to those pixels." + HeldMethodHint, byColor),
                 SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face, or drag a box over faces. Turn on X-ray to include faces behind other surfaces. Ctrl adds and Shift removes. Painting and Fill stay on the selected faces." + HeldMethodHint, byFaces),
-                UvIslandSelectionButton(byIslands),
-                SelectionMethodButton("Select by color", "By color", "Click directly on the visible mesh or in the 2D view, then adjust tolerance. Select connected pixels or matching colors throughout the texture. Paint, Eraser, Smear and Fill can be restricted to those pixels." + HeldMethodHint, byColor) },
-                theme, new[] { byBrush, byFaces, byIslands, byColor });
+                UvIslandSelectionButton(byIslands) },
+                theme, new[] { byBrush, byColor, byFaces, byIslands }, SelectionMethodOrder); // By Claude (0.50.211)
             if (selectionMethod == 0)
             {
                 DrawBrushSelectionControls(theme);
@@ -118,13 +121,15 @@ namespace ClothingFitPreview
             ApplyFaceSelectionHits(meshes, hits, !selectionAdd && !selectionRemove, selectionRemove);
             CancelFaceSelection();
         }
-        private void DrawSelectionMethods(GUIContent[] methods, UiTheme theme = null, bool[] held = null)
+        // By Claude (0.50.211): the row's order is passed in, because multimesh normal maps leave
+        // Select by color out of it; colors follow the method, not its place in the row.
+        private void DrawSelectionMethods(GUIContent[] methods, UiTheme theme, bool[] held, int[] order)
         {
-            int current = Array.IndexOf(SelectionMethodOrder, selectionMethod);
+            int current = Array.IndexOf(order, selectionMethod);
             int shown = current < 0 || current >= methods.Length ? 0 : current;
             int chosen = GUILayout.Toolbar(shown, methods);
-            DrawCategoryToolbarColors(methods, shown, theme, held);
-            if (!gesture && chosen >= 0 && chosen < methods.Length) selectionMethod = SelectionMethodOrder[chosen];
+            DrawCategoryToolbarColors(methods, shown, theme, held, order);
+            if (!gesture && chosen >= 0 && chosen < methods.Length) selectionMethod = order[chosen];
             if (picker.IsOpen && (SelectingFacesOrIslands
                 ? picker.OpenId == SelectionOutlineColorId || picker.OpenId == SelectionGridColorPreference
                 : picker.OpenId == SelectedEdgeColorId || picker.OpenId == UnselectedEdgeColorId))

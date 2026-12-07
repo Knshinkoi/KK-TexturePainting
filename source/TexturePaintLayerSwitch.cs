@@ -12,6 +12,8 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private string layerToastName, layerToastDetail;
+        private bool successToast;
+        private static readonly Color SuccessToastColor = new Color(.50f, .88f, .65f, 1f);
         private float layerToastTime = -100f;
         private GUIStyle layerToastTitle, layerToastSmall;
         private const float LayerToastHold = 1.6f, LayerToastFade = .4f;
@@ -145,9 +147,23 @@ namespace ClothingFitPreview
 
         private void ShowLayerToast(string name, string detail)
         {
+            successToast = false;
             layerToastName = string.IsNullOrEmpty(name) ? "Layer" : name;
             layerToastDetail = detail;
             layerToastTime = Time.realtimeSinceStartup;
+        }
+
+        private void ClearSuccessToast()
+        {
+            if (!successToast) return;
+            layerToastName = null;
+            successToast = false;
+        }
+
+        private void ShowSuccessToast(string detail)
+        {
+            ShowLayerToast("Success", detail);
+            successToast = true;
         }
 
         // Drawn by the plugin after its windows, in screen coordinates.
@@ -160,7 +176,6 @@ namespace ClothingFitPreview
             if (layerToastTitle == null)
             {
                 layerToastTitle = new GUIStyle(theme.Skin.label) { fontSize = 20, alignment = TextAnchor.MiddleCenter, wordWrap = false, clipping = TextClipping.Clip };
-                layerToastTitle.normal.textColor = Color.white;
                 layerToastSmall = new GUIStyle(theme.Skin.label) { fontSize = 12, alignment = TextAnchor.MiddleCenter, wordWrap = false, clipping = TextClipping.Clip };
                 layerToastSmall.normal.textColor = new Color(.62f, .69f, .80f, 1f);
             }
@@ -172,9 +187,10 @@ namespace ClothingFitPreview
             Color before = GUI.color;
             GUI.color = new Color(.04f, .07f, .11f, .92f * alpha);
             GUI.DrawTexture(box, Texture2D.whiteTexture);
-            Color accent = theme.Accent; accent.a = alpha;
+            Color accent = successToast ? SuccessToastColor : theme.Accent; accent.a = alpha;
             DrawFrame(box, 1f, accent);
             GUI.color = new Color(1f, 1f, 1f, alpha);
+            layerToastTitle.normal.textColor = successToast ? SuccessToastColor : Color.white;
             GUI.Label(new Rect(box.x + 12f, box.y + 6f, box.width - 24f, 30f), title, layerToastTitle);
             if (!string.IsNullOrEmpty(layerToastDetail))
                 GUI.Label(new Rect(box.x + 12f, box.y + 36f, box.width - 24f, 18f), small, layerToastSmall);

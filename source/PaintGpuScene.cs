@@ -4,6 +4,34 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
+    // By Claude (0.50.220): the GPU mask buffer is full. Its own type so the panel can name the meshes
+    // whose see-through maps take the space (user request).
+    internal sealed class GpuMaskLimitException : NotSupportedException
+    {
+        internal static int Limit { get { return PaintMemoryPreferences.MaskLimitMiB * 1024 * 1024; } }
+        internal static void Check(long bytes, IList<BrushSurface> surfaces = null)
+        {
+            int limit = Limit;
+            if (bytes <= limit) return;
+
+            // During packing, bytes is only the subtotal at the first overflow.
+            // Count the remaining distinct maps before recommending a preset.
+            if (surfaces != null)
+            {
+                var seen = new HashSet<byte[]>();
+                bytes = 0;
+                foreach (var surface in surfaces)
+                {
+                    var mask = surface.Cutout;
+                    if (mask != null && seen.Add(mask.Coverage))
+                        bytes += GpuMaskSpace.Rounded(mask.Coverage.LongLength);
+                }
+            }
+            throw new GpuMaskLimitException(bytes, limit);
+        }
+        private GpuMaskLimitException(long bytes, long limit) : base(GpuMaskSpace.LimitMessage(bytes, limit)) { }
+    }
+
     // Mask UVs are independent of the UVs of the texture being painted.
     // Face indices must follow the original scene order, including opaque slots.
     internal struct PaintGpuScene
@@ -69,7 +97,7 @@ namespace ClothingFitPreview
             {
                 offsets.Add(image, bytes);
                 bytes = checked(bytes + ((image.Length + 3) & ~3));
-                if (bytes > 128 * 1024 * 1024) throw new NotSupportedException("The clothing alpha masks exceed the GPU mask buffer limit.");
+                GpuMaskLimitException.Check(bytes, surfaces);
             }
             var maps = new List<TexturePaintGpuNative.AlphaMap>();
             var seen = new HashSet<PaintCutout>();
@@ -162,8 +190,7 @@ namespace ClothingFitPreview
                             pixelOffset = bytes;
                             // Keep the last partial uint readable for byte-addressed GPU samples.
                             bytes = checked(bytes + ((mask.Coverage.Length + 3) & ~3));
-                            if (bytes > 128 * 1024 * 1024)
-                                throw new NotSupportedException("The clothing alpha masks exceed the GPU mask buffer limit.");
+                            GpuMaskLimitException.Check(bytes, surfaces);
                             offsets.Add(mask.Coverage,pixelOffset);
                         }
                         maps.Add(new TexturePaintGpuNative.AlphaMap {

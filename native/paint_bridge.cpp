@@ -51,6 +51,7 @@ static_assert(sizeof(CfmpLookupFace)==72 && sizeof(CfmpLookupWord)==8 && sizeof(
 static_assert(sizeof(CfmpAlphaFace)==28 && sizeof(CfmpAlphaMap)==20,"Alpha geometry ABI");
 namespace {
 constexpr int MaxQueue=256,MaxDimension=4096,TileBytes=8192;
+constexpr int MaxAlphaMaskBytes=512*1024*1024;
 // Bound transient queue and GPU scratch memory independently of document size.
 constexpr int MaxSmearTaps=4*1024*1024, MaxQueuedSmearTaps=2*MaxSmearTaps;
 size_t queuedSmearTaps=0;
@@ -906,7 +907,7 @@ CFMP_API int __cdecl CFMP_SetAlphaGeometry(int id,const CfmpSurfaceTriangle* tri
  std::lock_guard<std::mutex> lock(queueMutex);auto record=FindLocked(id);
  if(!record||record->released)return -1;
  if(queue.size()>=MaxQueue)return -2;
- if(!triangles||!faces||!maps||!coverage||count<1||count>2000000||mapCount<1||mapCount>4096||byteCount<1||byteCount>128*1024*1024)
+ if(!triangles||!faces||!maps||!coverage||count<1||count>2000000||mapCount<1||mapCount>4096||byteCount<1||byteCount>MaxAlphaMaskBytes)
   throw std::invalid_argument("Alpha-mask geometry or sampling data exceeds the supported limits.");
  for(int i=0;i<mapCount;i++){
   const auto& map=maps[i];
@@ -931,7 +932,7 @@ CFMP_API int __cdecl CFMP_RefitAlphaGeometry(int id,const CfmpSurfaceTriangle* t
  std::lock_guard<std::mutex> lock(queueMutex);auto record=FindLocked(id);
  if(!record||record->released)return -1;
  if(queue.size()>=MaxQueue)return -2;
- if(!triangles||!faces||!maps||count<1||count>2000000||mapCount<1||mapCount>4096||byteCount<0||byteCount>128*1024*1024||(byteCount&&!coverage))
+ if(!triangles||!faces||!maps||count<1||count>2000000||mapCount<1||mapCount>4096||byteCount<0||byteCount>MaxAlphaMaskBytes||(byteCount&&!coverage))
   throw std::invalid_argument("Alpha-mask geometry or sampling data exceeds the supported limits.");
  for(int i=0;i<mapCount;i++){
   const auto& map=maps[i];

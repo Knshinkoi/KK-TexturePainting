@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using UnityEngine;
 using GUILayout = ClothingFitPreview.ExplainedGUILayout;
@@ -14,6 +14,7 @@ namespace ClothingFitPreview
             internal int Slot;
             internal Mesh Mesh;
             internal int[] Faces;
+            internal int[] SelectedFaces;
             internal readonly List<RoomMap> Maps = new List<RoomMap>();
         }
 
@@ -36,6 +37,7 @@ namespace ClothingFitPreview
 
         private sealed class RoomMesh
         {
+            internal int Channel;
             internal Renderer Piece;
             internal Mesh Original;
             internal Vector2[] Before, After;
@@ -54,7 +56,7 @@ namespace ClothingFitPreview
             internal readonly List<RoomMesh> Meshes = new List<RoomMesh>();
         }
 
-        private sealed class RoomStep { internal object Token; }
+        private sealed class RoomStep { internal object Token; internal TexturePaintDocument TokenOwner; internal Vector2[] CopyFromBefore; }
         private UvRoomPlan uvRoomReview;
         private RoomStep uvRoomStepPending;
         private int uvRoomRestoreVertex = -1;
@@ -184,52 +186,7 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("The island's mesh changed. Reopen the UV editor and select the island again.");
             var plan = new UvRoomPlan { Project=activeProject, Focus=target, IslandOwner=part.Renderer, Slot=slot, Mode=mode, Island=uvIsland,
                 Selected=Array.ConvertAll(selected, vertex => vertex-part.Offset), Viewed=document, Width=document.Width, Height=document.Height };
-            var slots = new List<RoomSlot>();
-            var roots=new HashSet<Transform>{item.Root};
-            // Nested garment pieces can share one Maker mask. Existing project
-            // aliases may also point at an owner outside the focused garment.
-            foreach(var saved in namedTextures.Values) AddRoomOwner(roots,saved.Edit.Renderer);
-            foreach(var opened in documents.Values) AddRoomOwner(roots,opened.Renderer);
-            foreach(var alias in multiAliases.Values) AddRoomOwner(roots,alias.Entry.Renderer);
-            foreach(var paused in uvGroupSlots) AddRoomOwner(roots,paused.Renderer);
-            AddRoomOwner(roots,target);
-            AddRoomOwner(roots,plan.IslandOwner);
-            var visited=new HashSet<Renderer>();
-            foreach(var root in roots)
-            foreach (var piece in root.GetComponentsInChildren<Renderer>(true))
-            {
-                if (!piece || !visited.Add(piece) || !OwnsPaintTransform(piece.transform)) continue;
-                var mesh = ClothingUvController.MeshForRenderer(piece);
-                if (!mesh) continue;
-                int materialCount = piece.sharedMaterials.Length;
-                int previousSubmesh=-1;
-                int[] previousFaces=null;
-                for (int index=0; index<materialCount; index++)
-                {
-                    var material=MultiOriginalMaterial(piece,index);
-                    if (!material) continue;
-                    var member=new RoomSlot { Piece=piece, Slot=index, Mesh=mesh, Material=material };
-                    // Additional passes share the UV geometry but each owns its material maps.
-                    int sub=PaintingMeshIdentity.SubmeshForMaterial(mesh,index);
-                    if (sub!=previousSubmesh)
-                    {
-                        previousSubmesh=sub;
-                        previousFaces=sub>=0 && mesh.isReadable && mesh.GetTopology(sub)==MeshTopology.Triangles ? mesh.GetTriangles(sub) : null;
-                    }
-                    member.Faces=previousFaces;
-                    DescribeRoomMaps(member);
-                    slots.Add(member);
-                }
-            }
-            var first=slots.Find(s=>s.Piece==target && s.Slot==slot);
-            if (first==null) throw new InvalidOperationException("The selected material is no longer on this garment.");
-            var owners=new List<RoomSlot>{first};
-            var seen=new HashSet<RoomSlot>{first};
-            // A shared image or a shared vertex ties a slot to this layout, even if its
-            // checkbox is off. Follow those ties until all affected slots are represented.
-            for (int at=0;at<owners.Count;at++)
-                foreach (var candidate in slots)
-                    if (!seen.Contains(candidate) && RoomSlotsConnected(owners[at],candidate)) { seen.Add(candidate); owners.Add(candidate); }
+            var owners = ConnectedRoomSlots(plan.IslandOwner);
             var occupied=new List<UvIslandRoomLayout.Surface>();
             var chosen=new HashSet<int>(plan.Selected);
             var selectedTriangles=new List<int>();
@@ -265,6 +222,7 @@ namespace ClothingFitPreview
                         if(count==3) {local.Add(a);local.Add(b);local.Add(c);}
                     }
                 if(newFaces) selectedTriangles.AddRange(local);
+                owner.SelectedFaces=local.ToArray();
                 foreach (var map in owner.Maps)
                 {
                     var image=plan.Images.Find(i=>RoomMapsShare(i.First,map));
@@ -287,7 +245,7 @@ namespace ClothingFitPreview
             foreach(var image in plan.Images)
             {
                 foreach(var map in image.Owners)
-                    CheckRoomMapping(map,plan.Meshes.Find(mesh=>mesh.Piece==map.Owner.Piece).Before,map.Owner.Faces);
+                    CheckRoomMapping(map);
                 gw=RoomGcd(gw,image.First.Width); gh=RoomGcd(gh,image.First.Height);
                 largestWidth=Math.Max(largestWidth,image.First.Width);
             }
@@ -325,7 +283,74 @@ namespace ClothingFitPreview
                         if(!moves) mapped.y=mesh.Before[vertex].y;
                         mesh.After[vertex]=mapped;
                     }
+            foreach(var image in plan.Images)
+                foreach(var map in image.Owners)
+                {
+                    if(map.Mask==null) continue;
+                    var mesh=plan.Meshes.Find(m=>m.Piece==map.Owner.Piece);
+                    // Widening preserves stationary texels in the original horizontal
+                    // range and leaves their vertical UVs alone. With identity mappings
+                    // a stationary island beyond the top/bottom is still sampling them.
+                    bool checkWholeSlot=plan.Layout.Expands &&
+                        (map.Owner.Material.GetTextureScale("_MainTex")!=Vector2.one ||
+                         map.Owner.Material.GetTextureOffset("_MainTex")!=Vector2.zero ||
+                         map.Mask.Scale!=Vector2.one || map.Mask.Offset!=Vector2.zero ||
+                         Array.Exists(map.Owner.Faces,v=>mesh.Before[v].x<0f || mesh.Before[v].x>1f));
+                    int[] affected=checkWholeSlot ? map.Owner.Faces : map.Owner.SelectedFaces;
+                    map.Mask.CheckUvMove(map.Owner.Material,mesh.Before,mesh.After,affected);
+                }
             return plan;
+        }
+
+        private List<RoomSlot> ConnectedRoomSlots(Renderer islandOwner)
+        {
+            var slots = new List<RoomSlot>();
+            var roots=new HashSet<Transform>{ProjectOwner(target).Root};
+            // Nested garment pieces can share one Maker mask. Existing project
+            // aliases may also point at an owner outside the focused garment.
+            foreach(var saved in namedTextures.Values) AddRoomOwner(roots,saved.Edit.Renderer);
+            foreach(var opened in documents.Values) AddRoomOwner(roots,opened.Renderer);
+            foreach(var alias in multiAliases.Values) AddRoomOwner(roots,alias.Entry.Renderer);
+            foreach(var paused in uvGroupSlots) AddRoomOwner(roots,paused.Renderer);
+            AddRoomOwner(roots,target);
+            AddRoomOwner(roots,islandOwner);
+            var visited=new HashSet<Renderer>();
+            foreach(var root in roots)
+            foreach (var piece in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (!piece || !visited.Add(piece) || !OwnsPaintTransform(piece.transform)) continue;
+                var mesh = ClothingUvController.MeshForRenderer(piece);
+                if (!mesh) continue;
+                int materialCount = piece.sharedMaterials.Length;
+                int previousSubmesh=-1;
+                int[] previousFaces=null;
+                for (int index=0; index<materialCount; index++)
+                {
+                    var material=MultiOriginalMaterial(piece,index);
+                    if (!material) continue;
+                    var member=new RoomSlot { Piece=piece, Slot=index, Mesh=mesh, Material=material };
+                    // Additional passes share the UV geometry but each owns its material maps.
+                    int sub=PaintingMeshIdentity.SubmeshForMaterial(mesh,index);
+                    if (sub!=previousSubmesh)
+                    {
+                        previousSubmesh=sub;
+                        previousFaces=sub>=0 && mesh.isReadable && mesh.GetTopology(sub)==MeshTopology.Triangles ? mesh.GetTriangles(sub) : null;
+                    }
+                    member.Faces=previousFaces;
+                    DescribeRoomMaps(member);
+                    slots.Add(member);
+                }
+            }
+            var first=slots.Find(s=>s.Piece==target && s.Slot==slot);
+            if (first==null) throw new InvalidOperationException("The selected material is no longer on this garment.");
+            var owners=new List<RoomSlot>{first};
+            var seen=new HashSet<RoomSlot>{first};
+            // A shared image or a shared vertex ties a slot to this layout, even if its
+            // checkbox is off. Follow those ties until all affected slots are represented.
+            for (int at=0;at<owners.Count;at++)
+                foreach (var candidate in slots)
+                    if (!seen.Contains(candidate) && RoomSlotsConnected(owners[at],candidate)) { seen.Add(candidate); owners.Add(candidate); }
+            return owners;
         }
 
         private void AddRoomOwner(HashSet<Transform> roots,Renderer piece)
@@ -422,11 +447,11 @@ namespace ClothingFitPreview
             }
         }
 
-        private void CheckRoomMapping(RoomMap map,Vector2[] uv,int[] triangles)
+        private void CheckRoomMapping(RoomMap map)
         {
             if (map.Mode >= FirstCustomTextureMode) CheckUvCustomMap(map.Owner.Material, map.Owner.Piece, map.Owner.Slot, map.Mode);
             Vector2 scale,offset;
-            if(map.Mask!=null)map.Mask.MeshToMask(map.Owner.Material,out scale,out offset,uv,triangles);
+            if(map.Mask!=null)map.Mask.MeshToMask(map.Owner.Material,out scale,out offset);
             else {scale=map.Owner.Material.GetTextureScale(Properties[map.Mode]);offset=map.Owner.Material.GetTextureOffset(Properties[map.Mode]);}
             if(!scale.Equals(Vector2.one) || !offset.Equals(Vector2.zero))
                 throw new InvalidOperationException(Modes[map.Mode]+" on "+map.Owner.Piece.name+" uses texture tiling or an offset. Its layout cannot be moved automatically.");

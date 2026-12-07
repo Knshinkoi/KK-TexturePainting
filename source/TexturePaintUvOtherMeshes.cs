@@ -160,6 +160,7 @@ namespace ClothingFitPreview
         // mesh is always first, so index < uvMainCount means "selected mesh".
         private sealed class UvEditPart
         {
+            internal string ResetKey;
             internal Renderer Renderer; internal Mesh Mesh; internal int Offset, Count;
             // One material binding per triangle set. An extra render pass shares the same editable UVs.
             internal readonly List<int> Slots = new List<int>();

@@ -163,6 +163,7 @@ namespace ClothingFitPreview
 
         private void SaveFromButton()
         {
+            if (sendOnSave) ClearSuccessToast();
             SaveCurrentProject();
             if (!sendOnSave) return;
             if (!HasMaterialEditorApi) { Message("Project saved. Material Editor can't receive textures, so nothing was sent."); return; }
@@ -318,6 +319,7 @@ namespace ClothingFitPreview
 
         private void RunExport()
         {
+            ClearSuccessToast();
             if (exportWhat == 1) { RunProjectCommand(RequestLayerOverlayExport); return; }
             if (exportWhich == 1)
             {

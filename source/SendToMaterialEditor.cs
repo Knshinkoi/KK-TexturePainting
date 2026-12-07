@@ -53,6 +53,8 @@ namespace ClothingFitPreview
         {
             internal readonly SortedDictionary<string,SendSlot> Slots=new SortedDictionary<string,SendSlot>(StringComparer.Ordinal);
             internal int Replaced,Missing,Maker;
+            internal bool WarnedAboutSkinLayers;
+            internal string PaddingWarning;
             internal int Scope=2; // By Claude (0.44.0): 0 selected meshes / this mesh, 1 changed since sent, 2 all edited
             internal TextureProject Project;
             internal int Coordinate;
@@ -89,6 +91,7 @@ namespace ClothingFitPreview
 
         private void ReviewMaterialEditorSend(int scope)
         {
+            ClearSuccessToast();
             CheckProjectIdle();
             SyncPreviewEditsBeforeHandoff();
             var plan=PlanMaterialEditorSend(scope); // By Claude (0.44.0): the chosen textures only
@@ -100,6 +103,7 @@ namespace ClothingFitPreview
             foreach(var group in plan.Slots.Values)if(group.RenameRenderer){separateNames=true;break;}
             bool mainOnly;
             bool skinArtwork=SendUsesSkinLayers(plan,out mainOnly);
+            plan.WarnedAboutSkinLayers=skinArtwork;
             string warning=skinArtwork
                 ? "if this texture edit was done with the purpose of producing an Overlay or underlay texture, it is highly recommended that you Export these layers as a PNG instead, otherwise these changes will become bounded to the main texture\n\n"+
                     "Choose Export PNG → Layers only with just the layers you want visible.\n\n"+
@@ -316,6 +320,7 @@ namespace ClothingFitPreview
                     {
                         int w,h;string note;
                         var pixels=ProjectExportPixels(row,out w,out h,out note);
+                        if(!string.IsNullOrEmpty(note)) plan.PaddingWarning=note;
                         digests.Add(row,hash=SentFingerprint(w,h,pixels));
                     }
                     return hash;
@@ -341,6 +346,7 @@ namespace ClothingFitPreview
                     {
                         int w,h;string note;
                         finished=ProjectExportPixels(member.Image,out w,out h,out note);
+                        if(!string.IsNullOrEmpty(note)) plan.PaddingWarning=note;
                         previous=member.Image;
                     }
                     var pixels=AtSendSize(member,finished,group.Width,group.Height);
@@ -362,6 +368,7 @@ namespace ClothingFitPreview
 
         private void ApplyMaterialEditorSend(SendPlan reviewed)
         {
+            ClearSuccessToast();
             CheckProjectIdle();
             SyncPreviewEditsBeforeHandoff();
             StopEditing();
@@ -378,9 +385,10 @@ namespace ClothingFitPreview
                 preflight=false;
                 foreach(var group in plan.Slots.Values)
                 {
-                    string note;
+                    string note=null;
                     byte[] png=group.MergedPixels==null?EncodeProjectPng(group.Members[0].Image,ref scratch,out note):
                         EncodeProjectPixels(group.MergedPixels,group.Width,group.Height,group.Members[0].Image.Label,ref scratch);
+                    if(!string.IsNullOrEmpty(note)) plan.PaddingWarning=note;
                     group.MergedPixels=null;
                     string prop=group.Property.Substring(1);
                     // Fetch the current real material again. Material Editor may instantiate
@@ -401,7 +409,7 @@ namespace ClothingFitPreview
                         return MaterialEditorApi.Get.Invoke(controller,arguments) as Texture;
                     },delegate(Texture applied) {
                         foreach(var m in group.Members)
-                            CheckSentDestination(m.Texture.Edit,group.Name,group.Property,prop,applied,scratch);
+                            CheckSentDestination(m,group,applied,scratch);
                     },ReadPaintPixels);
                     group.Applied=true;
                     string stamp=SentFingerprint(scratch.width,scratch.height,readback);
@@ -421,31 +429,41 @@ namespace ClothingFitPreview
                 try { RebindSentTargets(plan);TextureProjectStore.FlushSends(plan.Project); }
                 finally { ResetPaintSourceWatch(); }
             }
-            browserNote="Sent "+sent+" material properties to Material Editor."+SendSkipped(plan)+" Save your character card, outfit or Studio scene to keep these textures.";
+            browserNote="Sent "+sent+" material properties to Material Editor."+SendSkipped(plan)+
+                (plan.PaddingWarning==null?"":" Edge padding skipped. "+plan.PaddingWarning)+
+                " Save your character card, outfit or Studio scene to keep these textures.";
             Message(browserNote);
+            if(sent>0 && sent==plan.Slots.Count && plan.Missing==0 && plan.Maker==0 && plan.PaddingWarning==null && !reviewed.WarnedAboutSkinLayers)
+                ShowSuccessToast("Sent to Material Editor");
         }
 
-        // By Claude (0.43.18): Material Editor can keep its own texture object
-        // while the renderer shows a different object with the same picture.
-        // This happens on the body when its slot already held a Material Editor
-        // texture. Accept the send when the pixels the renderer shows match.
-        private static void CheckSentDestination(DocumentEntry entry,string group,string property,string prop,Texture applied,Texture2D expected)
+        private void CheckSentDestination(SendMember member,SendSlot send,Texture applied,Texture2D expected)
         {
+            var entry=member.Texture.Edit;
             var live=entry.Renderer.sharedMaterials;
-            Texture shown=entry.Slot<live.Length && live[entry.Slot] ? live[entry.Slot].GetTexture(property) : null;
-            if(shown==applied)return;
+            var material=entry.Slot<live.Length ? live[entry.Slot] : null;
+            Texture assigned=material && material.HasProperty(send.Property) ? material.GetTexture(send.Property) : null;
+            bool packedNormal=send.Property=="_NormalMap" && material && material.shader && material.shader.name=="Shader Forge/main_opaque";
             string place=entry.Renderer.name+" slot "+(entry.Slot+1);
-            if(shown && expected && shown.width==expected.width && shown.height==expected.height &&
-                MaterialEditorImageTransfer.SamePixels(expected.GetRawTextureData(),ReadPaintPixels(shown)))
+            CheckSentTexture(send,place,assigned,applied,expected,packedNormal);
+            if(packedNormal)
             {
-                MaterialLog.LogInfo("Send check (By Claude): "+group+" / "+prop+" on "+place+" shows a different texture object ("+shown.name+
-                    ") than Material Editor returned ("+applied.name+"), but its pixels match what was sent. Counted as sent.");
-                return;
+                var block=new MaterialPropertyBlock();
+                entry.Renderer.GetPropertyBlock(block);
+                var overrideTexture=block.isEmpty ? null : block.GetTexture(send.Property);
+                if(overrideTexture && overrideTexture!=assigned)
+                    CheckSentTexture(send,place+" (renderer override)",overrideTexture,applied,expected,true);
             }
+        }
+
+        private static void CheckSentTexture(SendSlot send,string place,Texture shown,Texture applied,Texture2D expected,bool packedNormal)
+        {
+            if(shown==applied)return;
+            if(shown && shown.width==expected.width && shown.height==expected.height &&
+                MaterialEditorImageTransfer.RendererPixelsMatch(expected.GetRawTextureData(),ReadPaintPixels(shown),packedNormal))
+                return;
             string detail=shown ? "a different texture ("+shown.name+", "+shown.width+" × "+shown.height+")" : "no texture";
-            MaterialLog.LogWarning("Send check (By Claude): "+group+" / "+prop+" on "+place+" shows "+detail+
-                "; Material Editor returned "+applied.name+" ("+applied.width+" × "+applied.height+"). Material: "+(entry.Slot<live.Length && live[entry.Slot]?live[entry.Slot].name:"none")+".");
-            throw new IOException("Material Editor recorded "+group+" / "+prop+" but "+place+" shows "+detail+" instead of the sent texture.");
+            throw new IOException("Material Editor recorded "+send.Name+" / "+send.Property.Substring(1)+" but "+place+" shows "+detail+" instead of the sent texture.");
         }
 
         private void RebindSentTargets(SendPlan plan)

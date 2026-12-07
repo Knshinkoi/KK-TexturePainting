@@ -36,12 +36,14 @@ namespace ClothingFitPreview
                         case LayerReliefEffect: return BakeReliefTile;
                         case NoiseEffect: return BakeNoiseTile;
                         case BodyNormalsEffect: return BakeBodyNormalsTile;
+                        case GridEffect: return BakeGridTile; // By Claude (0.50.213)
                         default: return bakePreview.Effect;
                     }
                 }
                 if (bakeJob != null && !bakeJob.AsSelection) return bakeJob.Effect;
                 if (reliefRequest != null || reliefWaitingForTarget != null || (reliefSource != null && Busy)) return BakeReliefTile;
                 if (noiseRequest != null || (noiseSource != null && Busy)) return BakeNoiseTile;
+                if (gridRequest != null || gridCapturing) return BakeGridTile; // By Claude (0.50.213)
                 if (BodyNormalsPending) return BakeBodyNormalsTile;
                 return -1;
             }
@@ -52,7 +54,7 @@ namespace ClothingFitPreview
 
         private long BakeWorkspaceBytes()
         {
-            long bytes = ReliefWorkspaceBytes + NoiseWorkspaceBytes + BodyNormalsWorkspaceBytes + (bakePreview == null ? 0 : bakePreview.ImageBytes);
+            long bytes = ReliefWorkspaceBytes + NoiseWorkspaceBytes + BodyNormalsWorkspaceBytes + GridWorkspaceBytes + (bakePreview == null ? 0 : bakePreview.ImageBytes); // By Claude (0.50.213): + Grid
             var job = bakeJob;
             return bytes + (job == null ? 0 : job.Done ? job.ImageBytes : job.WorkspaceBytes);
         }
@@ -67,6 +69,7 @@ namespace ClothingFitPreview
         private void ChangeBakeView()
         {
             glossPickTarget = null;
+            gridPickTarget = null; // By Claude (0.50.213)
             ResetOmbrePoints();
             if (bakePreview==null) bakeStatusText=null;
             reliefSource = null; reliefRequest = null;
@@ -88,6 +91,7 @@ namespace ClothingFitPreview
             bakeStatusText=null;
             EndReliefEffect();
             ResetNoiseBake();
+            ResetGridBake(); // By Claude (0.50.213)
             ClearBodyNormalsBake();
             reliefSource = null; reliefRequest = null;
             ReleaseBakeImages();
@@ -323,6 +327,7 @@ namespace ClothingFitPreview
         {
             if (ReliefPreview) ReportBakeStatus(BakeReliefTile,text);
             else if (NoisePreview) ReportBakeStatus(BakeNoiseTile,text);
+            else if (GridPreview) ReportBakeStatus(BakeGridTile,text); // By Claude (0.50.213)
             else if (BodyNormalsPreview) ReportBakeStatus(BakeBodyNormalsTile,text);
             else Message(text);
         }

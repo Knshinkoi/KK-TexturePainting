@@ -46,10 +46,13 @@ namespace ClothingFitPreview
             }
             DrawProjectWorkBar(theme, interactionAllowed, windowWidth);
             if(!InProjectWork)return;
+            DrawStudioPinBar(theme); // By Claude (0.50.226)
             GUILayout.Label(studioItem != null ? "Close this project to paint a different Studio item." : "Save your project before changing Uniform Type.",theme.TargetLabel);
             bool before = GUI.enabled;
             GUI.enabled = before && interactionAllowed && !Busy && !gesture && !HasPendingConfirmation;
-            if (!PaintRoot) { DrawBakeDecisionWithoutTarget(theme); GUILayout.Label(studioItem != null ? "This Studio item was removed. Save your project to keep its layers, then close it." : "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
+            if (!PaintRoot) { DrawBakeDecisionWithoutTarget(theme); GUILayout.Label(studioItem != null ? "This Studio item was removed. Save your project to keep its layers, then close it." :
+                characterLostHeld ? (projectCharacterNameSeen ?? "This project's character") + " was removed from the scene. Save your project to keep its layers, then close it." : // By Claude (0.50.226)
+                "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
             workChooserWidth=windowWidth;
             DrawWorkMultiToggle(theme);
             DrawWorkWardrobe(theme);
@@ -101,11 +104,11 @@ namespace ClothingFitPreview
                 GUILayout.BeginHorizontal();
                 bool actions = GUI.enabled;
                 GUI.enabled = actions && CanMultiUndo;
-                if (GUILayout.Button("Undo   Ctrl+Z")) Attempt(MultiUndo);
+                if (GUILayout.Button("Undo   " + PaintUndoShortcut.Label)) Attempt(MultiUndo);
                 GUI.enabled = actions && CanMultiRedo;
                 if (GUILayout.Button("Redo   Ctrl+Y")) Attempt(MultiRedo);
                 GUI.enabled = actions;
-                DrawHoldOriginal(new GUIContent("Hold to show original"));
+                PaintUndoShortcut.Alternative = GUILayout.Toggle(PaintUndoShortcut.Alternative, PaintUndoShortcut.Option);
                 GUILayout.EndHorizontal();
             }
 
@@ -826,7 +829,7 @@ namespace ClothingFitPreview
                     var keepBounds = new Rect(bounds.x + 16, body.yMax + 12, width - 32, 36);
                     var discardBounds = new Rect(bounds.x + 16, keepBounds.yMax + 8, width - 32, 36);
                     if (GUI.Button(keepBounds, new GUIContent("Keep editing", confirmationUvReset ? "Keep this UV layout and return to editing it." : "Keep all unsaved changes and return to your texture."), theme.PendingWrappedButton)) confirmationChoice = 1;
-                    if (GUI.Button(discardBounds, new GUIContent(confirmationUvReset ? "Reset UVs" : "Discard edits", confirmationUvReset ? "Restore this mesh and UV set to the loaded layout. Undo UV restores the layout you have now." : "Discard the unsaved changes for this texture. Saved files are kept."), theme.DangerWrappedButton)) confirmationChoice = 2;
+                    if (GUI.Button(discardBounds, new GUIContent(confirmationUvReset ? "Reset UVs" : "Discard edits", confirmationUvReset ? "Apply the reset described above. Undo UV restores the previous state." : "Discard the unsaved changes for this texture. Saved files are kept."), theme.DangerWrappedButton)) confirmationChoice = 2;
                     Event e = Event.current;
                     if (e != null && e.type == EventType.KeyDown && ((e.keyCode == KeyCode.Backspace && GUIUtility.keyboardControl == 0) || e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)) // By Claude (0.43.68): Backspace, not Escape
                     { confirmationChoice = 1; e.Use(); }

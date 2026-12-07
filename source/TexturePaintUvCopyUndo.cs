@@ -18,11 +18,19 @@ namespace ClothingFitPreview
         }
 
         private List<object> uvUndoStash;
+        private bool uvStashPickIsland;
         private UvCopyStep uvCopyStepPending;
         private Renderer uvStashRenderer; private int uvStashSlot = -1, uvStashChannel = -1;
 
         private void StashUvHistory()
         {
+            uvStashPickIsland=uvPickIsland;
+            if(uvPickIsland && uvIsland>=0 && uvIsland<uvIslands.Vertices.Length && uvIslands.Vertices[uvIsland].Length>0)
+            {
+                int vertex=uvIslands.Vertices[uvIsland][0];
+                var part=uvParts.Find(p=>vertex>=p.Offset && vertex<p.Offset+p.Count);
+                if(part!=null) { uvRoomRestoreOwner=part.Renderer; uvRoomRestoreVertex=vertex-part.Offset; }
+            }
             uvUndoStash = new List<object>(uvUndo);
             uvStashRenderer = uvEditRenderer; uvStashSlot = uvEditSlot; uvStashChannel = uvEditChannel;
         }
@@ -36,6 +44,7 @@ namespace ClothingFitPreview
             { DropUvHistoryStash(); return; }
             uvUndo.Clear(); uvRedo.Clear();
             if (stash != null) uvUndo.AddRange(stash);
+            uvPickIsland=uvStashPickIsland;
             if (uvRoomRestoreRedo != null) { uvRedo.AddRange(uvRoomRestoreRedo); uvRoomRestoreRedo=null; }
             if (uvRoomStepPending != null)
             {

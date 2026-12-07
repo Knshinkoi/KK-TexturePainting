@@ -416,7 +416,7 @@ namespace ClothingFitPreview
                 }
             };
             string verb = mode == 0 ? "Loaded" : mode == 1 ? "Added" : "Subtracted";
-            string note = verb + " “" + saved.Name + "”" + (applied < total ? " (" + applied + " of " + total + " parts applied)" : "") + ". Ctrl+Z undoes it.";
+            string note = verb + " “" + saved.Name + "”" + (applied < total ? " (" + applied + " of " + total + " parts applied)" : "") + ". " + PaintUndoShortcut.Label + " undoes it.";
             if (PaintAcrossCheckedMeshes) MultiSelectionAction(change, note);
             else
             {
@@ -539,9 +539,9 @@ namespace ClothingFitPreview
                 string newName = GUILayout.TextField(saved.Name ?? "", 40, GUILayout.MinWidth(90));
                 if (newName != saved.Name) { saved.Name = newName; selectionSlotsDirty = true; }
                 GUI.enabled = before && idle && fits > 0;
-                if (GUILayout.Button(new GUIContent("Load", "Replace the selection on matching textures and meshes. Selected areas follow the mesh onto other texture maps of the same material. Undo with Ctrl+Z."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 0); });
-                if (GUILayout.Button(new GUIContent("Add", "Add this selection on matching textures and meshes. Undo with Ctrl+Z."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 1); });
-                if (GUILayout.Button(new GUIContent("Subtract", "Remove the saved areas and faces from the selection on matching textures and meshes. Undo with Ctrl+Z."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 2); });
+                if (GUILayout.Button(new GUIContent("Load", "Replace the selection on matching textures and meshes. Selected areas follow the mesh onto other texture maps of the same material. Undo with " + PaintUndoShortcut.Label + "."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 0); });
+                if (GUILayout.Button(new GUIContent("Add", "Add this selection on matching textures and meshes. Undo with " + PaintUndoShortcut.Label + "."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 1); });
+                if (GUILayout.Button(new GUIContent("Subtract", "Remove the saved areas and faces from the selection on matching textures and meshes. Undo with " + PaintUndoShortcut.Label + "."), GUILayout.ExpandWidth(false))) Attempt(delegate { LoadSelectionSlot(saved, 2); });
                 GUI.enabled = before;
                 if (GUILayout.Button(new GUIContent(theme.SlotTrash, "Delete this saved selection (the selection on the model is not changed). This can't be undone."), theme.DangerWrappedButton, GUILayout.Width(32), GUILayout.Height(24)))
                     pendingSlotDelete = saved;

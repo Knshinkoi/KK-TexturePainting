@@ -12,6 +12,71 @@ namespace ClothingFitPreview
 
         private bool HideEverythingElse { get; set; }
 
+        private bool skinIsolation, skinIsolationMulti;
+        private Renderer skinIsolationMesh, skinIsolationTarget;
+        private float nextSkinVisibilityCheck;
+        private readonly HashSet<Renderer> skinIsolationKept=new HashSet<Renderer>();
+
+        private static bool IsSkinBrowserItem(WorkGarment item)
+        {
+            return item!=null && (item.Category=="Body" || item.Category=="Face");
+        }
+
+        private void CollectSkinIsolationMeshes(Renderer browsed)
+        {
+            skinIsolationKept.Clear();
+            if(!MultiMeshPainting)
+            {
+                if(RendererVisibleWithoutEditingFocus(browsed)) skinIsolationKept.Add(browsed);
+                return;
+            }
+            foreach(var row in EquippedChecklistRows())
+                if(row.Checked && RendererVisibleWithoutEditingFocus(row.Renderer)) skinIsolationKept.Add(row.Renderer);
+            foreach(var item in multiTargets)
+                if(RendererVisibleWithoutEditingFocus(item.Renderer)) skinIsolationKept.Add(item.Renderer);
+        }
+
+        private void SetSkinIsolation(bool isolate,Renderer browsed)
+        {
+            if(Busy || gesture || !character) return;
+            CollectSkinIsolationMeshes(browsed);
+            skinIsolation=isolate && skinIsolationKept.Count>0;
+            skinIsolationMesh=skinIsolation ? browsed : null;
+            skinIsolationTarget=target;
+            skinIsolationMulti=MultiMeshPainting;
+            nextSkinVisibilityCheck=Time.realtimeSinceStartup+.45f;
+            ApplyEditingRendererVisibility();
+        }
+
+        private void FollowSkinIsolationBrowser(WorkGarment item)
+        {
+            if(!skinIsolation) return;
+            if(!IsSkinBrowserItem(item)) { SetSkinIsolation(false,null); return; }
+            if(MultiMeshPainting) return;
+            LastWorkView last;
+            Renderer mesh=lastViewedByItem.TryGetValue(item.Key,out last) ? last.Renderer : null;
+            if(!RendererVisibleWithoutEditingFocus(mesh) || !item.Targets.Exists(row=>row.Renderer==mesh))
+            {
+                var first=item.Targets.Find(row=>RendererVisibleWithoutEditingFocus(row.Renderer));
+                mesh=first==null ? null : first.Renderer;
+            }
+            SetSkinIsolation(true,mesh);
+        }
+
+        private void RefreshSkinIsolation()
+        {
+            if(!skinIsolation) return;
+            bool changed=skinIsolationTarget!=target || skinIsolationMulti!=MultiMeshPainting;
+            if(!changed && Time.realtimeSinceStartup<nextSkinVisibilityCheck) return;
+            Renderer browsed=skinIsolationMesh;
+            if(!MultiMeshPainting && changed && target)
+            {
+                if(!IsSkinBrowserItem(WorkItemFor(target))) { SetSkinIsolation(false,null); return; }
+                browsed=target;
+            }
+            SetSkinIsolation(true,browsed);
+        }
+
         private bool CanHideEverythingElse
         {
             get { return character && (AccessoryIsolationActive || GarmentIsolationActive); }
@@ -28,7 +93,7 @@ namespace ClothingFitPreview
         {
             // Work also owns the scope picked while garment isolation is off.
             get { return HasAccessoryVisibilityOverrides || GarmentIsolationActive || GarmentIsolationMeshesOnly ||
-                         HideEverythingElse || hiddenEditingRenderers.Count > 0; }
+                         HideEverythingElse || skinIsolation || hiddenEditingRenderers.Count > 0; }
         }
 
         private bool RendererVisibleWithoutEditingFocus(Renderer renderer)
@@ -41,11 +106,15 @@ namespace ClothingFitPreview
         {
             RefreshEditingAccessoryVisibility();
             RefreshEditingGarmentVisibility();
+            RefreshSkinIsolation();
         }
 
         private void RestoreEditingVisibility()
         {
             HideEverythingElse = false;
+            skinIsolation=false;
+            skinIsolationMesh=skinIsolationTarget=null;
+            skinIsolationKept.Clear();
             ClearEditingAccessoryVisibility();
             ClearEditingGarmentVisibility();
             GarmentIsolationMeshesOnly = false;
@@ -73,7 +142,7 @@ namespace ClothingFitPreview
             }
             editingRendererRelease.Clear();
 
-            if (HideEverythingElse) changed |= HideEditingRenderers(fullIsolationRenderersToHide);
+            if (HideEverythingElse || skinIsolation) changed |= HideEditingRenderers(fullIsolationRenderersToHide);
             else
             {
                 changed |= HideEditingRenderers(accessoryRenderersToHide);
@@ -92,7 +161,7 @@ namespace ClothingFitPreview
 
         private bool ShouldHideEditingRenderer(Renderer renderer)
         {
-            return HideEverythingElse ? fullIsolationRenderersToHide.Contains(renderer) :
+            return HideEverythingElse || skinIsolation ? fullIsolationRenderersToHide.Contains(renderer) :
                 accessoryRenderersToHide.Contains(renderer) || garmentRenderersToHide.Contains(renderer);
         }
 
@@ -104,15 +173,20 @@ namespace ClothingFitPreview
         private void CollectFullIsolationRenderers()
         {
             fullIsolationRenderersToHide.Clear();
-            if (!HideEverythingElse) return;
+            if (!HideEverythingElse && !skinIsolation) return;
 
-            ReadAccessoryVisibilityRoots();
+            if(!skinIsolation) ReadAccessoryVisibilityRoots();
             Transform characterRoot = character.transform;
             characterRoot.GetComponentsInChildren<Renderer>(false, fullIsolationRendererScratch);
             foreach (var renderer in fullIsolationRendererScratch)
             {
                 if (!RendererVisibleWithoutEditingFocus(renderer) || IsProjectGuide(renderer, characterRoot) ||
                     !EditingCharacterOwnsRenderer(renderer)) continue;
+                if(skinIsolation)
+                {
+                    if(!skinIsolationKept.Contains(renderer)) fullIsolationRenderersToHide.Add(renderer);
+                    continue;
+                }
                 var accessoryRoot = AccessoryVisibilitySlotFor(renderer.transform, true);
                 bool keep = accessoryRoot
                     ? !AccessoryHiddenByFullIsolation(accessoryRoot) && !IsAccessoryHiddenInScopedView(accessoryRoot)

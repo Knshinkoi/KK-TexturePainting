@@ -197,6 +197,7 @@ namespace ClothingFitPreview
 
         private void RenderMultiSelection(Camera camera)
         {
+            if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
             bool relief=reliefOverlay && reliefShowArea && ReliefPanelActive;
             if (disposed || !active || !PaintAcrossCheckedMeshes || (!relief && (!enabled || !showColorSelection || tool==3)) ||
                 multiGridFailed || originalShown || !camera || camera != Camera.main) return;

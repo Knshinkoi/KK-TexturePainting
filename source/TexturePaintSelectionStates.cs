@@ -195,7 +195,7 @@ namespace ClothingFitPreview
 
         // The native toolbar handles input and draws the open method in pink.
         // A held method is green, or gets a green underline if it is also open.
-        private void DrawCategoryToolbarColors(GUIContent[] methods, int shown, UiTheme theme, bool[] held = null)
+        private void DrawCategoryToolbarColors(GUIContent[] methods, int shown, UiTheme theme, bool[] held = null, int[] order = null)
         {
             if (theme == null || Event.current.type != EventType.Repaint) return;
             Rect row = GUILayout.GetLastRect();
@@ -220,7 +220,10 @@ namespace ClothingFitPreview
                 }
                 else
                 {
-                    GUIStyle button = isHeld ? theme.SelectionHeldButton : theme.SelectionCategoryButton(i);
+                    // By Claude (0.50.211): with an order, the color belongs to the method (Brush and Select
+                    // by color yellow, Face and UV island purple); other rows keep their place colors.
+                    GUIStyle button = isHeld ? theme.SelectionHeldButton
+                        : order != null && i < order.Length ? theme.SelectionMethodButton(order[i]) : theme.SelectionCategoryButton(i);
                     bool hover = r.Contains(mouse);
                     button.Draw(r, methods[i], hover, hover && GUIUtility.hotControl != 0 && Input.GetMouseButton(0), false, false);
                 }

@@ -355,6 +355,7 @@ namespace ClothingFitPreview
             bool overUi = PointerOverPaintUi(e.mousePosition);
             bool text = TextureTextFocused();
             if (placement == null && HandleGlossPick(e, overUi)) return;
+            if (placement == null && HandleGridPick(e, overUi)) return; // By Claude (0.50.213)
             // Bake point pickers have first use of a model click. An ordinary paint
             // or selection press must never start a stroke on the temporary layer.
             if (BakeDecisionPending && !overUi && e.type == EventType.MouseDown && e.button == 0 &&
@@ -375,12 +376,12 @@ namespace ClothingFitPreview
                 { tool = 2; e.Use(); return; }
                 if (tool != 2 || e.type == EventType.KeyDown) return;
             }
-            if (e.type == EventType.KeyDown && !text && !Busy && !gesture && (!overUi || inputWindow.Contains(e.mousePosition) || ToolbarContains(e.mousePosition)))
+            if ((e.type == EventType.KeyDown || PaintUndoShortcut.Pending(e)) && !text && !Busy && !gesture && (!overUi || inputWindow.Contains(e.mousePosition) || ToolbarContains(e.mousePosition)))
             {
                 // By Claude (0.43.65): with the Path tool, Ctrl+Z / Ctrl+Y also undo and redo path changes.
                 // By Claude (0.46.0): with the Normals tool, Ctrl+Z / Ctrl+Y undo and redo normal strokes.
-                if (tool == NormalsTool && e.control && !e.shift && !e.command && (e.keyCode == KeyCode.Z || e.keyCode == KeyCode.Y)) { if (e.keyCode == KeyCode.Z) Attempt(UndoNormals); else Attempt(RedoNormals); e.Use(); return; }
-                if (e.control && !e.shift && !e.command && e.keyCode == KeyCode.Z) { if(PathUndoReady)UndoPathEdit(); else if(CanMultiUndo){Attempt(MultiUndo);AfterPaintUndo();} e.Use(); return; }
+                if (tool == NormalsTool && e.control && !e.shift && !e.command && e.keyCode == KeyCode.Y) { Attempt(RedoNormals); e.Use(); return; }
+                if (PaintUndoShortcut.Take(e)) { if(tool == NormalsTool) Attempt(UndoNormals); else if(PathUndoReady)UndoPathEdit(); else if(CanMultiUndo){Attempt(MultiUndo);AfterPaintUndo();} return; }
                 if (e.control && !e.shift && !e.command && e.keyCode == KeyCode.Y) { if(PathRedoReady)RedoPathEdit(); else if(CanMultiRedo){Attempt(MultiRedo);AfterPaintRedo();} e.Use(); return; }
                 // By Claude (0.43.62): Backspace removes the Path tool's last point.
                 if (tool == PathTool && !e.control && !e.command && e.keyCode == KeyCode.Backspace) { RemoveLastPathPoint(); e.Use(); return; }
@@ -712,6 +713,7 @@ namespace ClothingFitPreview
             if (DrawProjectionHandles(camera, mouse)) { hasHover = hasMirroredHover = false; return; } // By Claude (0.50.167)
             if (DrawOmbrePoints(camera, mouse)) { hasHover = hasMirroredHover = false; return; }
             if (DrawGlossPlacementCursor(window, camera, mouse)) { hasHover = hasMirroredHover = false; return; }
+            if (DrawGridPlacementCursor(window, camera, mouse)) { hasHover = hasMirroredHover = false; return; } // By Claude (0.50.213)
             bool pointSelection = tool == 2 && (SelectingFacesOrIslands || PickingSelectionColor);
             bool canHover = tool != 3 && (!BakeDecisionPending || tool == PathTool || PickingReliefColor) &&
                 !UsingBrushBox && !inputSuspended && !TextureTextFocused() &&

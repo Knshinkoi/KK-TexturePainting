@@ -46,7 +46,7 @@ namespace ClothingFitPreview
             if (count == 0) return IsPlain(main);
             // Ctrl+Z and Ctrl+Y are Undo and Redo.
             if (count == 1 && (modifiers[0] == KeyCode.LeftControl || modifiers[0] == KeyCode.RightControl))
-                return main == KeyCode.Z || main == KeyCode.Y;
+                return (main == KeyCode.Z && !PaintUndoShortcut.Alternative) || main == KeyCode.Y;
             return false;
         }
 
@@ -63,7 +63,7 @@ namespace ClothingFitPreview
             {
                 int count = keys.Length - 1;
                 if (count == 0) return IsPlain(main);
-                if (count == 1 && (keys[1] == KeyCode.LeftControl || keys[1] == KeyCode.RightControl)) return main == KeyCode.Z || main == KeyCode.Y;
+                if (count == 1 && (keys[1] == KeyCode.LeftControl || keys[1] == KeyCode.RightControl)) return (main == KeyCode.Z && !PaintUndoShortcut.Alternative) || main == KeyCode.Y;
                 return false;
             }
             var modifiers = new System.Collections.Generic.List<KeyCode>(shortcut.Modifiers);

@@ -241,6 +241,7 @@ namespace ClothingFitPreview
             if (placement == null) return;
             EndImageProjection(); // By Claude (0.50.167)
             var ended = placement; placement = null; placementDrag = 0;
+            if (picker != null && picker.OpenId == PlacementGridColorId) picker.Close(); // By Claude (0.50.219)
             if (ended.TransformLayer != null && ended.Document != null) ended.Document.ShowAfterTransform(); // By Claude (0.43.15)
             if (placementControl != 0 && GUIUtility.hotControl == placementControl) GUIUtility.hotControl = 0;
             placementControl = 0;
@@ -279,6 +280,7 @@ namespace ClothingFitPreview
             CancelNormalBrushImport();
             ResetNormalPlacement();
             DisposeProjectionOverlay(); // By Claude (0.50.167)
+            ReleasePlacementGrid3D(); // By Claude (0.50.219)
             if (placement != null) { placement.Dispose(); placement = null; }
             ReleasePlacementTextures();
             if (placementBlend) UnityEngine.Object.Destroy(placementBlend);
@@ -1049,6 +1051,7 @@ namespace ClothingFitPreview
             GUILayout.EndHorizontal();
             float fade = GUILayout.HorizontalSlider(placementSeeThrough * 100f, 0f, 90f);
             if (Mathf.Abs(fade - placementSeeThrough * 100f) > .01f) placementSeeThrough = Mathf.Clamp(fade, 0f, 90f) / 100f;
+            DrawPlacementGridOptions(theme); // By Claude (0.50.219)
             if (ViewingOverlay) GUILayout.Label("The skin overlay on the model refreshes a few times per second while you adjust the image.", theme.MeshDetail);
             GUILayout.EndVertical();
 

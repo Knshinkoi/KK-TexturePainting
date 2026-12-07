@@ -19,7 +19,7 @@ namespace ClothingFitPreview
         private static bool bodyReady, faceReady;
         private const BindingFlags Methods = BindingFlags.Static | BindingFlags.NonPublic;
 
-        private StudioSkinInputs(ChaControl character, bool body, Material material, Texture source)
+        private StudioSkinInputs(ChaControl character, bool body, Material material, Texture source, bool fromCard)
         {
             generator = new CustomTextureControl(character.transform);
             typeof(CustomTextureCreate).GetProperty("CreateInitEnd").GetSetMethod(true).Invoke(generator, new object[] { true });
@@ -31,19 +31,29 @@ namespace ClothingFitPreview
             // ReleaseBody/FaceCustomTexture clears material slots but retains texMain.
             // Keep the actual source, including custom skins supplied by other plugins.
             // Colors and layout also survive release, including changes by other skin mods.
-            for (int i = source ? 1 : 0; i < textureFlags.Length; ++i) textureFlags[i] = true;
+            for (int i = source && !fromCard ? 1 : 0; i < textureFlags.Length; ++i) textureFlags[i] = true;
+            if (fromCard)
+            {
+                for (int i = 0; i < colorFlags.Length; ++i) colorFlags[i] = true;
+                for (int i = 0; i < layoutFlags.Length; ++i) layoutFlags[i] = true;
+            }
         }
 
         internal static Texture Restore(ChaControl character, bool body, Material material, Texture source, FieldInfo sourceField)
         {
-            if (!character.releaseCustomInputTexture ||
-                (source && (!material.HasProperty("_ColorMask") || material.GetTexture("_ColorMask")))) return source;
+            return RestoreInputs(character, body, material, source, sourceField, false);
+        }
+
+        internal static Texture RestoreInputs(ChaControl character, bool body, Material material, Texture source, FieldInfo sourceField, bool fromCard)
+        {
+            if (!fromCard && (!character.releaseCustomInputTexture ||
+                (source && (!material.HasProperty("_ColorMask") || material.GetTexture("_ColorMask"))))) return source;
             if (current != null) throw new InvalidOperationException("The character skin inputs are already being prepared.");
             try
             {
                 if (body && !bodyReady) { PrepareMethod("CreateBodyTexture", "LoadBody"); bodyReady = true; }
                 if (!body && !faceReady) { PrepareMethod("CreateFaceTexture", "LoadFace"); faceReady = true; }
-                current = new StudioSkinInputs(character, body, material, source);
+                current = new StudioSkinInputs(character, body, material, source, fromCard);
                 bool ok = body ? LoadBody(character) : LoadFace(character);
                 var result = sourceField.GetValue(current.generator) as Texture;
                 if (!ok || !result) throw new InvalidOperationException("The skin textures could not be loaded.");

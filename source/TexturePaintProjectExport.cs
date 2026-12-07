@@ -143,7 +143,7 @@ namespace ClothingFitPreview
             finally {if(scratch)UnityEngine.Object.Destroy(scratch);}
             string summary="Exported "+paths.Length+(paths.Length==1?" PNG":" PNGs")+" to "+plan.Folder+".";
             if(notes.Count>0)summary+=" Edge padding skipped for "+notes.Count+(notes.Count==1?" image. ":" images. ")+notes[0];
-            FinishPngExport(paths[0],summary);
+            FinishPngExport(paths[0],summary,notes.Count==0);
         }
 
         private byte[] EncodeProjectPng(ProjectExportInventory.Row row,ref Texture2D scratch,out string note)

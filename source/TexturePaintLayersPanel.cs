@@ -331,7 +331,7 @@ namespace ClothingFitPreview
             {
                 if (bakeOpen) BeginReliefEffect(); else EndReliefEffect();
             }
-            if (!bakeOpen) { glossPickTarget = null; CancelOmbrePick(); }
+            if (!bakeOpen) { glossPickTarget = null; gridPickTarget = null; CancelOmbrePick(); } // By Claude (0.50.213): + grid start
             bool transfer = which == 3;
             if (transfer != layerTransferOpen)
             {

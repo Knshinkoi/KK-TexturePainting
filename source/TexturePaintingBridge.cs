@@ -22,6 +22,7 @@ namespace ClothingFitPreview
         private void DrawTexturePainting()
         {
             EnsureTexturePaintingPanel();
+            texturePainting.LeaveIdle(); // By Claude (0.50.228): opening the window starts everything again
             texturePainting.BeginWorkHoverRepaint();
             // Painting retains its own character, target and pending-job guards.
             // There is no other tool with a competing preview in this edition.
@@ -32,6 +33,9 @@ namespace ClothingFitPreview
         private void TickTexturePainting()
         {
             if (texturePainting == null) return;
+            // By Claude (0.50.228): closed (not minimized) and nothing needs the plugin: go idle until it opens again.
+            if (!visible && texturePainting.ReadyToIdle) { texturePainting.EnterIdle(); return; }
+            texturePainting.LeaveIdle();
             Studio.OCIItem item;
             texturePainting.Tick(PaintingSelection(out item), visible, item);
         }

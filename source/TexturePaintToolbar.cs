@@ -604,18 +604,14 @@ namespace ClothingFitPreview
             float y = rect.y + (rect.height - 30f) * .5f;
             bool actions = GUI.enabled;
             GUI.enabled = actions && CanMultiUndo;
-            if (ToolbarIconButton(new Rect(rect.x, y, 30f, 30f), ToolbarGlyph.Undo, "Undo the last change (Ctrl+Z), including selection changes.", false)) Attempt(MultiUndo);
+            if (ToolbarIconButton(new Rect(rect.x, y, 30f, 30f), ToolbarGlyph.Undo, "Undo the last change (" + PaintUndoShortcut.Label + "), including selection changes.", false)) Attempt(MultiUndo);
             GUI.enabled = actions && CanMultiRedo;
             if (ToolbarIconButton(new Rect(rect.x + 33f, y, 30f, 30f), ToolbarGlyph.Redo, "Redo the change you undid (Ctrl+Y).", false)) Attempt(MultiRedo);
             GUI.enabled = actions;
-            const string hold = "Hold the mouse button down to see the texture without your edits. Let go to see your edits again.";
-            Rect holdRect = new Rect(rect.x + 66f, y, rect.width - 66f, 30f);
-            if (toolbarCompact)
-            {
-                HoldOriginal(GUI.RepeatButton(holdRect, UiExplanations.Content(new GUIContent("", hold)), toolbarIconStyle));
-                if (Event.current.type == EventType.Repaint) ToolbarDrawIcon(new Rect(holdRect.center.x - 12f, holdRect.center.y - 12f, 24f, 24f), ToolbarGlyph.Original);
-            }
-            else HoldOriginal(GUI.RepeatButton(holdRect, UiExplanations.Content(new GUIContent("Hold to show original", hold)), toolbarTextButton));
+            Rect option = new Rect(rect.x + 66f, y, rect.width - 66f, 30f);
+            PaintUndoShortcut.Alternative = GUI.Toggle(option, PaintUndoShortcut.Alternative,
+                toolbarCompact ? new GUIContent("", PaintUndoShortcut.Option.text) : PaintUndoShortcut.Option);
+
         }
 
         private void DrawToolbarEditing(UiTheme theme, Rect rect)

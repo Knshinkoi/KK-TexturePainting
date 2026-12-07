@@ -320,6 +320,14 @@ namespace ClothingFitPreview
                 try
                 {
                     if (ProjectGeometry(mesh, saved.Slot) == saved.Geometry) { matches.Add(r); continue; }
+                    // A live project UV move can temporarily hide the exact mesh
+                    // layout on which the saved edition was painted.
+                    if(layouts!=null && layouts.Reloading)
+                    {
+                        Mesh original=ClothingUvController.OriginalMeshFor(character,r);
+                        if(original && original!=mesh && ProjectGeometry(original,saved.Slot)==saved.Geometry)
+                        { matches.Add(r); continue; }
+                    }
                     var uv = layouts == null ? null : layouts.For(UvController, r, mesh);
                     if (uv != null && (
                         HashProjectGeometry(mesh, saved.Slot, uv.SavedPrimary, uv.SavedSecondary) == saved.Geometry ||

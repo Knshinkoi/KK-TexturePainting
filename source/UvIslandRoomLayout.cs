@@ -14,6 +14,82 @@ namespace ClothingFitPreview
             internal Surface(Vector2[] uv, int[] triangles) { Uv = uv; Triangles = triangles; }
         }
 
+        // Project a triangle through the sampler's edge rule. Clipping before
+        // wrapping also keeps an edge at exactly 1 on the correct side.
+        internal static void ProjectTriangle(Vector2 a, Vector2 b, Vector2 c, bool repeat, Action<Vector2,Vector2,Vector2> emit)
+        {
+            float left=Math.Min(a.x,Math.Min(b.x,c.x)), right=Math.Max(a.x,Math.Max(b.x,c.x));
+            float low=Math.Min(a.y,Math.Min(b.y,c.y)), high=Math.Max(a.y,Math.Max(b.y,c.y));
+            if(left>=0 && low>=0 && right<=1 && high<=1) { emit(a,b,c); return; }
+            int x0=Mathf.FloorToInt(left), x1=Math.Max(x0,Mathf.CeilToInt(right)-1);
+            int y0=Mathf.FloorToInt(low), y1=Math.Max(y0,Mathf.CeilToInt(high)-1);
+            if(!repeat)
+            {
+                x0=Mathf.Clamp(x0,-1,1); x1=Mathf.Clamp(x1,-1,1);
+                y0=Mathf.Clamp(y0,-1,1); y1=Mathf.Clamp(y1,-1,1);
+            }
+            // Bound work on heavily tiled triangles. Conservatively reserve the tile.
+            if(((long)x1-x0+1)*((long)y1-y0+1)>64)
+            {
+                emit(Vector2.zero,Vector2.right,Vector2.one);
+                emit(Vector2.zero,Vector2.one,Vector2.up);
+                return;
+            }
+            var polygon=new List<Vector2>(8);
+            var scratch=new List<Vector2>(8);
+            for(int y=y0;y<=y1;y++)
+            for(int x=x0;x<=x1;x++)
+            {
+                polygon.Clear(); polygon.Add(a); polygon.Add(b); polygon.Add(c);
+                if(repeat || x>=0) ClipTileEdge(ref polygon,ref scratch,0,x,true);
+                if(repeat || x<=0) ClipTileEdge(ref polygon,ref scratch,0,x+1,false);
+                if(repeat || y>=0) ClipTileEdge(ref polygon,ref scratch,1,y,true);
+                if(repeat || y<=0) ClipTileEdge(ref polygon,ref scratch,1,y+1,false);
+                var shift=repeat ? new Vector2(x,y) : Vector2.zero;
+                for(int i=0;i<polygon.Count;i++)
+                {
+                    var p=polygon[i]-shift;
+                    polygon[i]=new Vector2(Mathf.Clamp01(p.x),Mathf.Clamp01(p.y));
+                }
+                for(int i=2;i<polygon.Count;i++) emit(polygon[0],polygon[i-1],polygon[i]);
+            }
+        }
+
+        private static void ClipTileEdge(ref List<Vector2> polygon,ref List<Vector2> scratch,int axis,float edge,bool lower)
+        {
+            if(polygon.Count==0) return;
+            scratch.Clear();
+            var prev=polygon[polygon.Count-1];
+            bool wasInside=lower ? prev[axis]>=edge : prev[axis]<=edge;
+            foreach(var p in polygon)
+            {
+                bool inside=lower ? p[axis]>=edge : p[axis]<=edge;
+                if(inside!=wasInside)
+                {
+                    var hit=prev+(p-prev)*((edge-prev[axis])/(p[axis]-prev[axis]));
+                    hit[axis]=edge;
+                    scratch.Add(hit);
+                }
+                if(inside) scratch.Add(p);
+                prev=p; wasInside=inside;
+            }
+            var swap=polygon; polygon=scratch; scratch=swap;
+        }
+
+        internal static Surface SampledSurface(Vector2[] uv,int[] faces,bool repeat)
+        {
+            var vertices=new List<Vector2>();
+            var indices=new List<int>();
+            Action<Vector2,Vector2,Vector2> add=delegate(Vector2 a,Vector2 b,Vector2 c)
+            {
+                vertices.Add(a); vertices.Add(b); vertices.Add(c);
+            };
+            for(int i=0;i<faces.Length;i+=3)
+                ProjectTriangle(uv[faces[i]],uv[faces[i+1]],uv[faces[i+2]],repeat,add);
+            for(int i=0;i<vertices.Count;i++) indices.Add(i);
+            return new Surface(vertices.ToArray(),indices.ToArray());
+        }
+
         internal sealed class Plan
         {
             internal readonly int Width, Height;
@@ -160,7 +236,7 @@ namespace ClothingFitPreview
             right = Math.Max(right, Math.Max(x0, x1));
         }
 
-        private sealed class Footprint
+        internal sealed class Footprint
         {
             internal int Left = int.MaxValue, Right = -1, Bottom = int.MaxValue, Top = -1;
             internal readonly int[] Min, Max;
@@ -177,7 +253,7 @@ namespace ClothingFitPreview
             }
         }
 
-        private sealed class Raster
+        internal sealed class Raster
         {
             internal readonly int Width, Height;
             private readonly int wordsPerRow;
@@ -198,6 +274,15 @@ namespace ClothingFitPreview
                 bits[start] |= first;
                 for (int i = start + 1; i < end; i++) bits[i] = uint.MaxValue;
                 bits[end] |= last;
+            }
+
+            internal bool Contains(int x,int y) { return (bits[y*wordsPerRow+(x>>5)] & (1u<<(x&31)))!=0; }
+
+            private readonly Surface singleTriangle=new Surface(new Vector2[3],new[]{0,1,2});
+            internal void MarkTriangle(Vector2 a,Vector2 b,Vector2 c)
+            {
+                singleTriangle.Uv[0]=a; singleTriangle.Uv[1]=b; singleTriangle.Uv[2]=c;
+                Rasterize(singleTriangle,this,null);
             }
 
             internal bool FindRectangle(Footprint shape, out int dx, out int dy)

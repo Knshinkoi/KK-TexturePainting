@@ -56,6 +56,13 @@ namespace ClothingFitPreview
                 sources = new int[count];
             }
 
+            internal bool Intersects(UvIslandRoomLayout.Raster raster)
+            {
+                for(int i=0;i<Count;i++)
+                    if(raster.Contains(destinations[i]%width,destinations[i]/width)) return true;
+                return false;
+            }
+
             internal void Add(int destination, PixelSample sample, Func<long,bool> allow, long workBytes)
             {
                 destinations[Count] = destination;

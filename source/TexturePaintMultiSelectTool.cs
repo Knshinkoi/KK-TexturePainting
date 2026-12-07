@@ -256,13 +256,15 @@ namespace ClothingFitPreview
             // By Claude (0.50.113): lit green (with ✓) while a method holds a selection on any checked mesh.
             bool byBrush, byFaces, byIslands, byColor;
             SelectionMethodsHeld(out byBrush, out byFaces, out byIslands, out byColor);
+            // By Claude (0.50.211): Brush, Select by color, Face, UV island; normal maps have no Select by color.
             var methods = new List<GUIContent> {
-                SelectionMethodButton("Brush selection", "Brush", "Brush a pixel selection or drag a box across the checked meshes. Each texture keeps its own selected area." + HeldMethodHint, byBrush),
-                SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face or drag a box on the checked meshes. Turn on X-ray to include faces behind other surfaces. Painting stays on the selected faces of each mesh." + HeldMethodHint, byFaces),
-                UvIslandSelectionButton(byIslands) };
-            var held = new List<bool> { byBrush, byFaces, byIslands };
+                SelectionMethodButton("Brush selection", "Brush", "Brush a pixel selection or drag a box across the checked meshes. Each texture keeps its own selected area." + HeldMethodHint, byBrush) };
+            var held = new List<bool> { byBrush };
             if (!IsNormalTarget) { methods.Add(SelectionMethodButton("Select by color", "By color", "Click in the 2D texture or on a visible checked mesh to select a color. Turn on All checked textures to match that color on the other checked textures too." + HeldMethodHint, byColor)); held.Add(byColor); }
-            DrawSelectionMethods(methods.ToArray(), theme, held.ToArray());
+            methods.Add(SelectionMethodButton("Face selection", "Faces", "Click directly on a visible face or drag a box on the checked meshes. Turn on X-ray to include faces behind other surfaces. Painting stays on the selected faces of each mesh." + HeldMethodHint, byFaces));
+            methods.Add(UvIslandSelectionButton(byIslands));
+            held.Add(byFaces); held.Add(byIslands);
+            DrawSelectionMethods(methods.ToArray(), theme, held.ToArray(), IsNormalTarget ? SelectionMethodOrderNoColor : SelectionMethodOrder);
             if (IsNormalTarget) GUILayout.Label("Normal maps: Select by color is not offered, because their colors are directions, not paint.", theme.MeshDetail);
             if (SelectingFacesOrIslands) { DrawMultiFaceOptions(theme); DrawMultiSelectionStatus(theme, accent); DrawSelectionCapture(theme); return; }
             if (selectionMethod == 0)

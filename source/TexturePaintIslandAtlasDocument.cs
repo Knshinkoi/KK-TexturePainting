@@ -42,7 +42,7 @@ namespace ClothingFitPreview
         internal Action PrepareLayeredIslandAtlasSize(int width, int height,
             Func<TexturePaintDocument, int, int, UvTextureCopy.PixelMap> mapFor, out long extraBytes,
             Func<TexturePaintDocument, bool> repeats = null, bool preserveCompanionCanvas = false,
-            string actionName = "Make room for selected island", Action<long> checkWorkspace = null)
+            string actionName = "Make room for selected island", Action<long> checkWorkspace = null, UvResetBatch reset = null)
         {
             if (mapFor == null || width < Width || height < Height || (width != Width && height != Height))
                 throw new ArgumentException("Choose existing space or expand one side of the canvas.");
@@ -66,6 +66,16 @@ namespace ClothingFitPreview
                 }
             }
             if (pending == null) return delegate {};
+            if (reset != null)
+            {
+                var backup = reset.Prepare(this);
+                if(pending.OldResolution==null) pending.OldResolution=RoomResolution();
+                if(pending.NewResolution==null) pending.NewResolution=RoomResolution();
+                pending.OldResolution.ChangeRoomBackup = pending.NewResolution.ChangeRoomBackup = true;
+                pending.OldResolution.Backup = roomBackup;
+                pending.NewResolution.Backup = backup;
+                if(roomBackup==null) { extraBytes += backup.Data.LongLength; pending.Bytes += backup.Data.LongLength; }
+            }
             check(extraBytes);
             var install = PrepareResizeInstallation(pending);
             var node = new LinkedListNode<Change>(pending);

@@ -846,7 +846,7 @@ namespace ClothingFitPreview
             writer.Write(bytes);
         }
 
-        private static TextureProject ReadIndex(string folder)
+        internal static TextureProject ReadIndex(string folder)
         {
             using (var r = new BinaryReader(new FileStream(Path.Combine(folder, IndexName), FileMode.Open,
                 FileAccess.Read, FileShare.Read | FileShare.Delete)))

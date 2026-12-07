@@ -15,6 +15,7 @@ namespace ClothingFitPreview
 
         private void RenderFaceSelectionEdges(Camera camera)
         {
+            if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
             if (disposed || !enabled || !textureGeometryReady || !CanEditTarget || originalShown ||
                 UvEditing || pickingScreenColor || picker.IsOpen || !camera || camera != Camera.main ||
                 faceEdgeDisplayFailed) return;

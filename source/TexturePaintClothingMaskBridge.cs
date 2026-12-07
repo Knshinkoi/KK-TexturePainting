@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Reflection;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace ClothingFitPreview
@@ -181,7 +182,54 @@ namespace ClothingFitPreview
         }
 
         // A direct mask uses its own ST. A generated one also inherits _MainTex_ST.
-        internal void MeshToMask(Material display, out Vector2 scale, out Vector2 offset, Vector2[] uvs = null, int[] triangles = null)
+        internal void CheckUvMove(Material display, Vector2[] before, Vector2[] after, int[] faces)
+        {
+            Vector2 scale, offset;
+            MeshToMask(display, out scale, out offset, before, faces, true);
+            MeshToMask(display, out scale, out offset, after, faces, true);
+        }
+
+        internal void CheckStationaryUvPixels(Material display, bool maskMap, Vector2[] uv, int[] faces, List<int> moved,
+            int width, int height, UvTextureCopy.PixelMap copy)
+        {
+            if(IsMaterialMask) return;
+            var main=display.GetTexture("_MainTex");
+            var mask=Mask;
+            if(!main || !mask) return;
+            var maskScale=Scale; var maskOffset=Offset;
+            if(main.wrapMode==mask.wrapMode && maskScale==Vector2.one && maskOffset==Vector2.zero) return;
+
+            var mainScale=display.GetTextureScale("_MainTex");
+            var mainOffset=display.GetTextureOffset("_MainTex");
+            var movedSet=new HashSet<int>(moved);
+            UvIslandRoomLayout.Raster occupied=null;
+            Action<Vector2,Vector2,Vector2> reserve=delegate(Vector2 a,Vector2 b,Vector2 c)
+            {
+                if(occupied==null) occupied=new UvIslandRoomLayout.Raster(width,height);
+                occupied.MarkTriangle(a,b,c);
+            };
+            Action<Vector2,Vector2,Vector2> project=reserve;
+            if(maskMap) project=delegate(Vector2 a,Vector2 b,Vector2 c)
+            {
+                UvIslandRoomLayout.ProjectTriangle(Vector2.Scale(a,maskScale)+maskOffset,
+                    Vector2.Scale(b,maskScale)+maskOffset,Vector2.Scale(c,maskScale)+maskOffset,Repeat,reserve);
+            };
+            for(int i=0;i<faces.Length;i+=3)
+            {
+                if(movedSet.Contains(i)) continue;
+                var a=Vector2.Scale(uv[faces[i]],mainScale)+mainOffset;
+                var b=Vector2.Scale(uv[faces[i+1]],mainScale)+mainOffset;
+                var c=Vector2.Scale(uv[faces[i+2]],mainScale)+mainOffset;
+                if(InTile(a) && InTile(b) && InTile(c)) continue;
+                UvIslandRoomLayout.ProjectTriangle(a,b,c,main.wrapMode==TextureWrapMode.Repeat,project);
+            }
+            if(occupied!=null && copy.Intersects(occupied))
+                throw new InvalidOperationException("The destination would overwrite pixels sampled by another island beyond the texture edge. Choose a different spot.");
+        }
+
+        private static bool InTile(Vector2 uv) { return uv.x>=0 && uv.x<=1 && uv.y>=0 && uv.y<=1; }
+
+        internal void MeshToMask(Material display, out Vector2 scale, out Vector2 offset, Vector2[] uvs = null, int[] triangles = null, bool uvMove = false)
         {
             if (IsMaterialMask) { scale = Scale; offset = Offset; return; }
             Vector2 maskScale = Scale, maskOffset = Offset;
@@ -198,7 +246,9 @@ namespace ClothingFitPreview
             {
                 Vector2 uv = Vector2.Scale(uvs[triangles[i]], mainScale) + mainOffset;
                 if (!ClothingMaskUvBounds.Inside(uv.x, uLimit) || !ClothingMaskUvBounds.Inside(uv.y, vLimit))
-                    throw new InvalidOperationException("This mesh extends beyond the image by a full pixel or more, and its mask uses different mapping. The brush cannot reliably reach the same spot on both images.");
+                    throw new InvalidOperationException(uvMove
+                        ? "An affected face extends past the main texture edge where the Color mask maps differently. Moving its pixels could change the garment's colors."
+                        : "This mesh extends beyond the image by a full pixel or more, and its mask uses different mapping. The brush cannot reliably reach the same spot on both images.");
             }
         }
 

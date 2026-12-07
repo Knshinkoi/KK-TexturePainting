@@ -15,6 +15,7 @@ namespace ClothingFitPreview
         internal bool Wrapped;
         internal bool Fabric;
         private Vector2 wrapCenter, wrapRadius, winding;
+        internal float WrapLength; // By Claude (0.50.213): once around the fitted belt, in metres
         internal Vector3 Right, Up;      // camera axes for FromView
         internal float Width, Height;    // size of one repeat on the character, in meters
         internal float Cos, Sin;         // pattern rotation
@@ -76,6 +77,7 @@ namespace ClothingFitPreview
             wrapRadius = (high-low)*.5f; wrapCenter = (high+low)*.5f;
             float aRadius = wrapRadius.x, bRadius = wrapRadius.y;
             float wrapLength = Mathf.PI * (3*(aRadius+bRadius) - Mathf.Sqrt((3*aRadius+bRadius)*(aRadius+3*bRadius)));
+            WrapLength = wrapLength; // By Claude (0.50.213)
             // A full turn must advance whole tiles on both axes, even with a
             // rotated or non-square stamp. The two sides of the closure then match.
             Vector2 ideal = Tile(wrapLength, 0);
@@ -86,6 +88,16 @@ namespace ClothingFitPreview
                 else winding.y = Mathf.Sign(ideal.y);
             }
             Wrapped = true;
+        }
+
+        // By Claude (0.50.213): the parts of WrapTile before repeats are applied: how far around the
+        // belt (-0.5 to 0.5 of a turn) and how far along an outstretched sleeve (metres).
+        internal void WrapParts(Vector3 point, out float turn, out float extension)
+        {
+            float dx = point.x-wrapCenter.x, x = dx/wrapRadius.x, z = (point.z-wrapCenter.y)/wrapRadius.y;
+            turn = Mathf.Atan2(x,-z) / (2f*Mathf.PI);
+            float reach = Mathf.Max(0, Mathf.Abs(dx) - 1.5f*wrapRadius.x);
+            extension = Mathf.Sign(dx) * reach*reach / (reach + .25f*wrapRadius.x);
         }
 
         internal Vector2 WrapTile(Vector3 point)

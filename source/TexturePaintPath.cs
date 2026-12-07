@@ -469,7 +469,7 @@ namespace ClothingFitPreview
             GUILayout.Label("Path: " + state, theme.MeshDetail);
             if (scrollToPathSettings && Event.current.type == EventType.Repaint)
             { GUI.ScrollTo(GUILayoutUtility.GetLastRect()); scrollToPathSettings = false; }
-            GUILayout.Label("Click the model to add points. The line shows the path on the fabric (dim where it runs around the far side). Drag a point or a diamond along the model to move it or bend its line. Click the first point to close the path. Shift+click a point to delete it, or a diamond to straighten its line. Backspace removes the last point. Ctrl+Z / Ctrl+Y undo and redo path changes (after a Stroke path, Ctrl+Z first undoes the stroke).", theme.MeshDetail);
+            GUILayout.Label("Click the model to add points. The line shows the path on the fabric (dim where it runs around the far side). Drag a point or a diamond along the model to move it or bend its line. Click the first point to close the path. Shift+click a point to delete it, or a diamond to straighten its line. Backspace removes the last point. " + PaintUndoShortcut.Label + " / Ctrl+Y undo and redo path changes (after a Stroke path, " + PaintUndoShortcut.Label + " first undoes the stroke).", theme.MeshDetail);
             int[] ids = { 0, 1, 5 };
             int chosen = Math.Max(0, Array.IndexOf(ids, pathStrokeTool));
             chosen = GUILayout.Toolbar(chosen, new[] {

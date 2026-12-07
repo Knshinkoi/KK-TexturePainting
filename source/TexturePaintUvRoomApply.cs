@@ -28,10 +28,12 @@ namespace ClothingFitPreview
             var geometry=new RoomGeometryHistory { Character=character, Project=activeProject };
             var restoreRegistrations = CaptureUvTextureRegistrations();
             bool committed=false;
+            var reset=new TexturePaintDocument.UvResetBatch();
             foreach(var mesh in plan.Meshes)
                 if(!SameValues(mesh.Before,mesh.After)) geometry.Meshes.Add(new RoomMesh {
                     Piece=mesh.Piece, Original=mesh.Original, Before=mesh.Before, After=mesh.After });
             StashUvHistory();
+            foreach(var mesh in geometry.Meshes) reset.Layouts.Add(ResetLayoutKey(mesh.Piece,0));
             uvRoomRestoreOwner=plan.IslandOwner;
             uvRoomRestoreVertex=plan.Selected[0];
             uvRoomRestoreRedo=new List<object>(uvRedo);
@@ -44,7 +46,7 @@ namespace ClothingFitPreview
                     // Prefer an already open copy so a saved edit can never be shadowed
                     // by a fresh base on another slot with the same output.
                     foreach(var candidate in image.Owners) if(candidate.Known!=null){map=candidate;break;}
-                    OpenRoomTexture(map.Owner.Piece,map.Owner.Slot,map.Mode);
+                    OpenRoomTexture(map.Owner.Piece,map.Owner.Slot,map.Mode,true);
                     if(HasPendingConfirmation) { ClearConfirmation(); throw new InvalidOperationException("Open and resolve the saved "+Modes[map.Mode]+" edit before making room."); }
                     if(document==null || target!=map.Owner.Piece || slot!=map.Owner.Slot || mode!=map.Mode || document.Property!=Properties[map.Mode] ||
                         (map.Known!=null && document!=map.Known) || document.Width!=map.Width || document.Height!=map.Height)
@@ -65,7 +67,7 @@ namespace ClothingFitPreview
                             bytes => AllowWorkspaceGrowth(reserved + bytes));
                         if (remap.Count == 0) throw new InvalidOperationException("The island did not cover any pixels on " + Modes[map.Mode] + ".");
                         return remap;
-                    }, out extra, child => map.Repeat, true, "Make room for selected island", bytes => EnsureWorkspaceGrowth(reserved + bytes));
+                    }, out extra, child => map.Repeat, true, "Make room for selected island", bytes => EnsureWorkspaceGrowth(reserved + bytes),reset);
                     reserved+=extra;
                     EnsureWorkspaceGrowth(reserved);
                     pixelGrowth+=(long)(plannedWidth-map.Width)*map.Height*8;
@@ -74,6 +76,7 @@ namespace ClothingFitPreview
                 }
                 if(docs.Count==0 || !RoomGeometryReady(geometry,true))
                     throw new InvalidOperationException("The selected mesh or a shared UV layout changed before the move.");
+                reset.Finish();
                 for(int i=0;i<docs.Count;i++)
                     if(docs[i].InStroke || docs[i].UndoToken!=before[i])throw new InvalidOperationException("A texture changed before the move.");
                 // Restore focus before committing, so a failed target switch cannot leave
@@ -98,7 +101,7 @@ namespace ClothingFitPreview
                     CommitRoomGeometry(geometry,false); RefreshRoomGeometry();
                     throw;
                 }
-                uvRoomStepPending=new RoomStep{Token=plan.Viewed.UndoToken};
+                uvRoomStepPending=new RoomStep{Token=docs[0].UndoToken,TokenOwner=docs[0]};
                 uvRoomRestoreRedo=null;
                 RefreshResizedPreviews();
                 RefreshRoomGeometry();
@@ -122,12 +125,12 @@ namespace ClothingFitPreview
             if(document!=null){SyncWorkBrowserTo2D(plan.Focus,plan.Slot);if(resume) ResumeSelectedMaterial();}
         }
 
-        private void OpenRoomTexture(Renderer piece,int index,int paintMode)
+        private void OpenRoomTexture(Renderer piece,int index,int paintMode,bool uvMaskMoveChecked=false)
         {
             // Switching maps for this UV0 operation should never create a
             // secondary-UV companion or add its link to an existing Undo stack.
             bool link=paintOvertex1;
-            try { paintOvertex1=false; ChooseTarget(piece,index,paintMode,true); }
+            try { paintOvertex1=false; ChooseTarget(piece,index,paintMode,true,uvMaskMoveChecked:uvMaskMoveChecked); }
             finally { paintOvertex1=link; }
         }
 
@@ -166,7 +169,7 @@ namespace ClothingFitPreview
             {
                 if(!mesh.Piece || !mesh.Original || ClothingUvController.OriginalMeshFor(character,mesh.Piece)!=mesh.Original)return false;
                 var current=ClothingUvController.MeshForRenderer(mesh.Piece);
-                if(!current || !current.isReadable || !SameValues(current.uv,forward?mesh.Before:mesh.After))return false;
+                if(!current || !current.isReadable || !SameValues(mesh.Channel==0?current.uv:current.uv2,forward?mesh.Before:mesh.After))return false;
             }
             return true;
         }
@@ -179,9 +182,9 @@ namespace ClothingFitPreview
             {
                 foreach(var mesh in history.Meshes)
                 {
-                    ClothingUvController.Commit(character,mesh.Piece,0,forward?mesh.After:mesh.Before);
+                    ClothingUvController.Commit(character,mesh.Piece,mesh.Channel,forward?mesh.After:mesh.Before);
                     applied++;
-                    NoteProjectUvEdit(mesh.Piece,0);
+                    NoteProjectUvEdit(mesh.Piece,mesh.Channel);
                 }
             }
             catch
@@ -189,8 +192,8 @@ namespace ClothingFitPreview
                 for(int i=applied-1;i>=0;i--)
                 {
                     var mesh=history.Meshes[i];
-                    ClothingUvController.Commit(character,mesh.Piece,0,forward?mesh.Before:mesh.After);
-                    NoteProjectUvEdit(mesh.Piece,0);
+                    ClothingUvController.Commit(character,mesh.Piece,mesh.Channel,forward?mesh.Before:mesh.After);
+                    NoteProjectUvEdit(mesh.Piece,mesh.Channel);
                 }
                 throw;
             }
@@ -220,11 +223,14 @@ namespace ClothingFitPreview
         private bool MoveRoomStep(RoomStep step,bool forward)
         {
             var doc=HistoryDocument;
-            if(doc==null || (forward?doc.RedoToken:doc.UndoToken)!=step.Token ||
+            var owner=step.TokenOwner??doc;
+            if(doc==null || (forward?owner.RedoToken:owner.UndoToken)!=step.Token ||
                 !(forward?multiHistory.CanRedo(doc):multiHistory.CanUndo(doc)))
             {Message("The UV move and its textures must be undone or redone together. Check for later edits.");return false;}
             MoveTextureHistory(forward);
-            return (forward?doc.UndoToken:doc.RedoToken)==step.Token;
+            if((forward?owner.UndoToken:owner.RedoToken)!=step.Token) return false;
+            if(!forward && step.CopyFromBefore!=null) { uvCopyFrom=step.CopyFromBefore; uvCopyCountedFor=null; }
+            return true;
         }
     }
 }

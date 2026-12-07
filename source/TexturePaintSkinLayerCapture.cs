@@ -7,7 +7,8 @@ namespace ClothingFitPreview
 {
     internal sealed class SkinCaptureMismatchException : InvalidOperationException
     {
-        internal SkinCaptureMismatchException(string message) : base(message) { }
+        internal readonly bool CanUseCardSkin;
+        internal SkinCaptureMismatchException(string message, bool canUseCardSkin = false) : base(message) { CanUseCardSkin = canUseCardSkin; }
     }
 
     internal sealed partial class TexturePaintingPanel
@@ -18,6 +19,20 @@ namespace ClothingFitPreview
         // Render into a private destination. Rebuilding the live skin would overwrite
         // other projects' previews and could change a renderer managed by Material Editor.
         private void CaptureSkinLayerStages(int part, int width, int height, bool hasUnder, bool hasOver,
+            out byte[] clean, out byte[] underOnly, out byte[] full, out byte[] overOnly)
+        {
+            try
+            {
+                CaptureSkinStages(part, width, height, hasUnder, hasOver, false, true, out clean, out underOnly, out full, out overOnly);
+            }
+            catch (SkinCaptureMismatchException ex)
+            {
+                if (!ex.CanUseCardSkin) throw;
+                CaptureSkinStages(part, width, height, hasUnder, hasOver, true, true, out clean, out underOnly, out full, out overOnly);
+            }
+        }
+
+        private void CaptureSkinStages(int part, int width, int height, bool hasUnder, bool hasOver, bool fromCard, bool verifyScene,
             out byte[] clean, out byte[] underOnly, out byte[] full, out byte[] overOnly)
         {
             if (!character || (part != 1 && part != 2)) throw new InvalidOperationException("Choose the character's body or face skin.");
@@ -50,7 +65,7 @@ namespace ClothingFitPreview
             try
             {
                 material = new Material(template) { hideFlags = HideFlags.HideAndDontSave };
-                source = StudioSkinInputs.Restore(character, part == 1, material, source, skinSourceField);
+                source = StudioSkinInputs.RestoreInputs(character, part == 1, material, source, skinSourceField, fromCard);
                 if (source.width > MaxImportSize || source.height > MaxImportSize)
                     throw new InvalidOperationException("The generated skin exceeds the supported texture size.");
                 EnsureWorkspaceGrowth((long)width * height * 4 * (stages + 1) + (long)live.width * live.height * 8 +
@@ -69,7 +84,7 @@ namespace ClothingFitPreview
                 overOnly = hasOver ? ReadSkinLayerStage(source, material, output, otherUnder, withOver, readback, readable) : clean;
                 full = hasUnder && hasOver ? ReadSkinLayerStage(source, material, output, withUnder, withOver, readback, readable) :
                     hasOver ? overOnly : underOnly;
-                if (hasUnder || hasOver)
+                if (verifyScene && (hasUnder || hasOver))
                 {
                     bool underVisible = hasUnder && SkinOverlayBridge.StoredShown(character, underType);
                     bool overVisible = hasOver && SkinOverlayBridge.StoredShown(character, overType);
@@ -77,7 +92,9 @@ namespace ClothingFitPreview
                     var shown = ReadSkinStagePixels(live, readback, readable);
                     for (int i = 0; i < expected.Length; i++)
                         if (Math.Abs(expected[i] - shown[i]) > 2)
-                            throw new SkinCaptureMismatchException("The generated skin includes a change that could not be separated from its artwork.");
+                            throw new SkinCaptureMismatchException(fromCard
+                                ? "The Studio skin differs from the card. Use the card’s skin as the base to edit its artwork separately, or keep the Studio base and add hidden layers."
+                                : "The generated skin includes a change that could not be separated from its artwork.", KKAPI.Studio.StudioAPI.InsideStudio);
                 }
             }
             finally

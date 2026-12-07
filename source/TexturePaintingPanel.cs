@@ -115,7 +115,7 @@ namespace ClothingFitPreview
 
         internal void SetWindowActive(bool value)
         {
-            if (active && !value) ReleaseModelTexturePreviews();
+            if (active && !value) { ReleaseModelTexturePreviews(); ReleasePlacementGrid3D(); }
             active = value;
             if (!active) CameraInputGuard.Release(this);
         }
@@ -145,7 +145,13 @@ namespace ClothingFitPreview
             // By Claude (0.50.49, audit #1): a Uniform Type change no longer drops unsaved painting. The project
             // is held (no painting, no wardrobe tracking) until the user saves or discards it, and is then
             // closed through the normal project-close cleanup. A new card or character still resets below.
-            bool reloaded = character != current || studioItem != selectedItem || characterReloadPending;
+            // By Claude (0.50.226): the project's Studio character was removed: hold the project (Save / Discard)
+            // instead of throwing its edits away. It stays attached to the removed character until then.
+            RememberProjectCharacterName();
+            bool lostCharacter = StudioProjectCharacterLost;
+            if (lostCharacter) { characterReloadPending = false; HoldProjectForLostCharacter(); }
+            else characterLostHeld = false;
+            bool reloaded = !lostCharacter && (character != current || studioItem != selectedItem || characterReloadPending);
             if (uniformChanged && !reloaded) HoldProjectForUniformChange();
             if (reloaded)
             {
@@ -232,6 +238,7 @@ namespace ClothingFitPreview
             TickBakeWorkspace();
             TickLayerRelief();
             TickNoiseBake();
+            TickGridBake(); // By Claude (0.50.213)
             TickBodyNormalsBake();
             PenPressure.SetListening(active && !disposed); PenPressure.SaveWhenIdle(); // By Claude (0.43.22)
             TickMemoryGuard(isActive);
@@ -269,13 +276,14 @@ namespace ClothingFitPreview
         }
         private void OnCamera(Camera camera)
         {
-            if (!camera) return;
+            if (!camera || paintIdle) return; // By Claude (0.50.228): idle while the window is closed
             if (camera != Camera.main)
             {
                 if (camera == rawCamera) ReleaseModelTexturePreviews();
+                if (camera == gridCamera) ReleasePlacementGrid3D(); // By Claude (0.50.219)
                 return;
             }
-            if (!CanEditTarget || !enabled) { ReleaseModelTexturePreviews(); return; }
+            if (!CanEditTarget || !enabled) { ReleaseModelTexturePreviews(); ReleasePlacementGrid3D(); return; }
             try
             {
                 if (character) RefreshAccessoryPhysicsRoots();
@@ -297,6 +305,7 @@ namespace ClothingFitPreview
                     textureGeometryReady = true;
                 }
                 RefreshRawTextureView(camera);
+                RefreshPlacementGrid3D(camera); // By Claude (0.50.219): after the raw texture and guide, so it draws on top
             }
             catch (Exception ex) { StopEditing(); Message("Texture editing paused: " + ex.Message); }
         }
@@ -313,6 +322,7 @@ namespace ClothingFitPreview
             lastEraserShortcut = -10f;
             pickingCloneSource = false;
             glossPickTarget = null;
+            gridPickTarget = null; // By Claude (0.50.213)
             if (retainProjectReferences) nextReferenceRefresh = 0;
             else ClearReferencePreviews();
             textureGeometryReady = false;
@@ -451,7 +461,9 @@ namespace ClothingFitPreview
             }
         }
 
-        private void CaptureSurface()
+        private void CaptureSurface() { CaptureSurface(false); }
+
+        private void CaptureSurface(bool uvMaskMoveChecked)
         {
             if (!target) return;
             if (enabled && dynamics != null) dynamics.Hold();
@@ -462,7 +474,7 @@ namespace ClothingFitPreview
             BindPaintFaceSelection(document, target, slot, material, surface);
             surface.Restrict = restrict;
             Vector2 scale, offset; Texture tex;
-            PaintTextureMapping(material, property, out scale, out offset, out tex);
+            PaintTextureMapping(material, property, out scale, out offset, out tex, uvMaskMoveChecked);
             surface.Scale = scale; surface.Offset = offset;
             surface.Repeat = !tex || tex.wrapMode == TextureWrapMode.Repeat;
             // Keep the editable mask and main alpha reachable even when they
@@ -568,21 +580,22 @@ namespace ClothingFitPreview
             DocumentEntry entry;
             return binding!=null && documents.TryGetValue(MaskDocumentKey(binding),out entry)?entry.Document:null;
         }
-        private void PaintTextureMapping(Material material,string property,out Vector2 scale,out Vector2 offset,out Texture texture)
+        private void PaintTextureMapping(Material material,string property,out Vector2 scale,out Vector2 offset,out Texture texture,
+            bool uvMaskMoveChecked = false)
         {
             if(property==ClothingMaskProperty)
             {
                 var binding=ResolveClothingMask();
                 if(binding==null || activeMaskBinding==null || binding.Key!=activeMaskBinding.Key || !binding.CanEdit)
                     throw new InvalidOperationException("The clothing piece or its color mask has changed. Choose the painting target again.");
-                binding.MeshToMask(material,out scale,out offset,surface==null?null:surface.UV,surface==null?null:surface.Triangles);
+                binding.MeshToMask(material,out scale,out offset,uvMaskMoveChecked || surface==null?null:surface.UV,surface==null?null:surface.Triangles);
                 texture=binding.Mask; return;
             }
             if(IsOverlayProperty(property))property="_MainTex"; // skin overlays share the skin's mapping
             scale=material.GetTextureScale(property); offset=material.GetTextureOffset(property); texture=material.GetTexture(property);
         }
         private void ChooseTarget(Renderer renderer, int selectedSlot, int selectedMode, bool retainMulti=false,
-            Action retry=null, bool retainProjectReferences=false)
+            Action retry=null, bool retainProjectReferences=false, bool uvMaskMoveChecked=false)
         {
             if (Busy) throw new InvalidOperationException("Let the current stroke finish before changing the painting target.");
             ChangeBakeView();
@@ -617,7 +630,7 @@ namespace ClothingFitPreview
             if(activeMaskBinding==null)input=CustomAlphaMaskFromSiblings(target,slot,material,property,input); // By Claude (0.50.174): never start from the game's undress mask
             if(activeMaskBinding!=null && !activeMaskBinding.IsMaterialMask && !input)
             { Message("The garment’s Maker color mask could not be loaded. Choose the painting target again."); return; }
-            if(activeMaskBinding!=null)CaptureSurface(); // Verify the garment's UV mapping before opening an edit.
+            if(activeMaskBinding!=null)CaptureSurface(uvMaskMoveChecked);
             BindReturningProjectTarget(renderer,slot,material,property,key,input);
             bool canonical=documents.TryGetValue(key,out saved);
             if(!canonical && MultiModeSupported(mode))saved=ExistingMultiEntry(key,input); // By Claude (0.43.5)

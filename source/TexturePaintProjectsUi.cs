@@ -91,10 +91,14 @@ namespace ClothingFitPreview
 
         private void InspectProject(TextureProject selected)
         {
+            InspectProjectTargets(selected,ReadProjectUvLayouts(selected));
+        }
+
+        private void InspectProjectTargets(TextureProject selected,ProjectUvLayouts layouts)
+        {
             // By Claude (0.50.45): unticked garments are kept while the same project is rechecked (Refresh, Open).
             if(!SameProject(selected,inspected)){excludedGarments.Clear();ReleaseProjectPreviews();}
             inspected=selected;
-            var layouts = ReadProjectUvLayouts(selected);
             InspectProjectUv(layouts);
             inventoryRemoval.Clear();
             candidateLabels.Clear(); HoveredProjectAccessory=null;
@@ -178,6 +182,41 @@ namespace ClothingFitPreview
         }
 
         private void RequestProjectClose() { AskAboutOpenOverlays(RequestProjectCloseAfterOverlays); }
+
+        private bool CanReloadProject
+        {
+            get { return ProjectOpen && activeProject.IsSaved && !ChangingCheckedTargetsBlocked && !BakeDecisionPending && !characterReloadPending; }
+        }
+
+        private void RequestProjectReload()
+        {
+            if(!CanReloadProject) return;
+            var current=activeProject;
+            Action reload=delegate
+            {
+                if(current!=activeProject || !CanReloadProject) return;
+                var saved=TextureProjectStore.ReadIndex(current.Folder);
+                var layouts=ReadProjectUvLayouts(saved);
+                layouts.Reloading=true;
+                if(layouts.Error!=null) throw new System.IO.IOException("Could not reload the saved UV edits. "+layouts.Error);
+                InspectProjectTargets(saved,layouts);
+                // Keep previously resolved accessory and character matches when
+                // the same saved slot still fits the equipped renderer.
+                foreach(var entry in saved.Entries)
+                {
+                    NamedTexture working;
+                    if(namedTextures.TryGetValue(entry.Key,out working) && working.Edit.Renderer &&
+                        inspectedMatches[entry.Key].Contains(working.Edit.Renderer))
+                        ChooseInspectedMatch(entry,working.Edit.Renderer);
+                }
+                OpenProjectFromDisk(saved,new Dictionary<string,Renderer>(chosenMatches),null,layouts);
+                EnterProjectWork(message);
+            };
+            if(ProjectDirty || OpenOverlayDocuments().Count!=0)
+                AskProject("Reload "+current.Name+"?", "Reload the last saved project and discard changes made since that save?",
+                    "Discard changes and reload",reload,null,null,true);
+            else reload();
+        }
         private void RequestProjectCloseAfterOverlays()
         {
             Action close=delegate {CloseNamedProject();ResetProjectBrowserContext();};
@@ -277,6 +316,9 @@ namespace ClothingFitPreview
             GUI.enabled=actionsEnabled && !BakeDecisionPending;
             if (GUILayout.Button(new GUIContent("Save project",BakeDecisionPending ? FinishBakeFirst : "Save every edited texture and its layers. Save before changing Uniform Type."),theme.ProjectAction,GUILayout.ExpandWidth(false)))
                 RunProjectCommand(SaveFromButton); // By Claude (0.44.0): can also send changed textures
+            GUI.enabled=actionsEnabled && CanReloadProject;
+            if (GUILayout.Button(new GUIContent("Reload",project.IsSaved ? "Reopen the last saved version of this project." : "Save this project once to enable Reload."),theme.WrappedButton,GUILayout.ExpandWidth(false)))
+                RunProjectCommand(RequestProjectReload);
             GUI.enabled=actionsEnabled;
             if (GUILayout.Button(new GUIContent("Close project","Close Work and free the loaded textures. You can save any pending changes first."),theme.WrappedButton,GUILayout.ExpandWidth(false)))
                 RunProjectCommand(RequestProjectClose);
@@ -326,6 +368,7 @@ namespace ClothingFitPreview
             GUILayout.Label(ProjectOpen ? "Currently open   ·   "+ActiveProjectName : "No project open",theme.ProjectTitle);
             if(ProjectOpen){GUILayout.FlexibleSpace();DrawSavedState(theme);}
             GUILayout.EndHorizontal();
+            DrawStudioPinBar(theme); // By Claude (0.50.226): projects here open on the open project's character
             DrawProjectFolders(theme);
             bool wide=width>=820;
             if(Event.current.type==EventType.Repaint)HoveredProjectAccessory=null;

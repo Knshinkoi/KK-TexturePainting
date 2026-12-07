@@ -115,9 +115,12 @@ namespace ClothingFitPreview
             // By Claude (0.43.73): Ctrl+Z / Ctrl+Y undo and redo brush edits (drawing, warp, clear,
             // image or text replacement), unless a text box is being typed in.
             Event key = Event.current;
-            if (key.type == EventType.KeyDown && key.control && !key.shift && !key.alt && !key.command && GUIUtility.keyboardControl == 0 &&
-                (key.keyCode == KeyCode.Z || key.keyCode == KeyCode.Y) && editorMouse == 0)
-            { brushEditor.Undo(key.keyCode == KeyCode.Y); key.Use(); }
+            if (GUIUtility.keyboardControl == 0 && editorMouse == 0)
+            {
+                if (PaintUndoShortcut.Take(key)) brushEditor.Undo(false);
+                else if (key.type == EventType.KeyDown && key.control && !key.shift && !key.alt && !key.command && key.keyCode == KeyCode.Y)
+                { brushEditor.Undo(true); key.Use(); }
+            }
             // By Claude (0.43.75): Shift + mouse wheel changes the draw / erase / warp size.
             if (key.type == EventType.ScrollWheel && key.shift && !key.control && !key.alt)
             {
@@ -189,7 +192,7 @@ namespace ClothingFitPreview
                 if (GUILayout.Button(new GUIContent("Reset curve", "Make the text straight again. Keeps your words, font and spacing.")))
                     editorCurve = 0;
                 GUILayout.Label(new GUIContent("The preview updates by itself as you type or change a setting.",
-                    "Your words, font, bold, italic, alignment, spacing and curve are applied to the brush right away (typing waits for a short pause). Earlier Warp edits are kept. Ctrl+Z, outside the text box, goes back one burst of typing at a time."), theme.MeshDetail);
+                    "Your words, font, bold, italic, alignment, spacing and curve are applied to the brush right away (typing waits for a short pause). Earlier Warp edits are kept. " + PaintUndoShortcut.Label + ", outside the text box, goes back one burst of typing at a time."), theme.MeshDetail);
                 FollowEditorText(); // By Claude (0.50.24): replaces the Update text preview button
             }
             else if (editorTab == 2)

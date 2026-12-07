@@ -12,7 +12,9 @@ namespace ClothingFitPreview
             var clampedSlots=new HashSet<RoomSlot>();
             foreach(var image in plan.Images)
                 foreach(var map in image.Owners)
-                    if(!map.Repeat) clampedSlots.Add(map.Owner);
+                    if(!map.Repeat || (map.Mask!=null && !map.Mask.IsMaterialMask &&
+                        map.Owner.Material.GetTexture("_MainTex") && map.Owner.Material.GetTexture("_MainTex").wrapMode!=TextureWrapMode.Repeat))
+                        clampedSlots.Add(map.Owner);
 
             var result=new Dictionary<RoomMesh,Vector2[]>();
             foreach(var mesh in plan.Meshes)
@@ -21,22 +23,25 @@ namespace ClothingFitPreview
                 var included=new HashSet<int[]>();
                 foreach(var slot in mesh.Slots) if(included.Add(slot.Faces)) triangles.AddRange(slot.Faces);
                 int[] faces=triangles.ToArray();
-                Vector2[] local=RoomCoordinatesInTile(mesh.Before,faces,mesh.Piece.name);
+                bool crosses=false;
+                Vector2[] local=RoomCoordinatesInTile(mesh.Before,faces,mesh.Piece.name,
+                    mesh.Piece==plan.IslandOwner ? new HashSet<int>(plan.Selected) : null,ref crosses);
                 result.Add(mesh,local);
-                occupied.Add(new UvIslandRoomLayout.Surface(local,faces));
+                occupied.Add(crosses ? UvIslandRoomLayout.SampledSurface(mesh.Before,faces,true) :
+                    new UvIslandRoomLayout.Surface(local,faces));
+                if(crosses)
+                    foreach(int vertex in faces)
+                        if(local[vertex].x<0f || local[vertex].x>1f) { wider=false; break; }
                 if(ReferenceEquals(local,mesh.Before)) continue;
 
                 // A clamped mask can share the layout with a repeating main texture.
                 // It reads edge pixels outside its canvas. Protect those too, and only
                 // expand along an axis on which its original UVs stay inside the image.
-                Vector2[] clamped=null;
                 included.Clear();
                 foreach(var slot in mesh.Slots)
                 {
                     if(!clampedSlots.Contains(slot) || !included.Add(slot.Faces)) continue;
-                    if(clamped==null) clamped=Array.ConvertAll(mesh.Before, uv =>
-                        new Vector2(Mathf.Clamp01(uv.x),Mathf.Clamp01(uv.y)));
-                    occupied.Add(new UvIslandRoomLayout.Surface(clamped,slot.Faces));
+                    occupied.Add(UvIslandRoomLayout.SampledSurface(mesh.Before,slot.Faces,false));
                     foreach(int vertex in slot.Faces)
                     {
                         Vector2 uv=mesh.Before[vertex];
@@ -47,7 +52,7 @@ namespace ClothingFitPreview
             return result;
         }
 
-        private static Vector2[] RoomCoordinatesInTile(Vector2[] uv,int[] faces,string meshName)
+        private static Vector2[] RoomCoordinatesInTile(Vector2[] uv,int[] faces,string meshName,HashSet<int> selected,ref bool crosses)
         {
             bool inside=true;
             foreach(int vertex in faces)
@@ -79,7 +84,12 @@ namespace ClothingFitPreview
                 if(min.x==1f && max.x==1f) tile.x=0;
                 if(min.y==1f && max.y==1f) tile.y=0;
                 if(max.x>tile.x+1f || max.y>tile.y+1f)
-                    throw new InvalidOperationException("An island on "+meshName+" crosses a texture repeat boundary. Automatic placement needs each island to fit within one tile.");
+                {
+                    if(selected!=null && selected.Overlaps(island))
+                        throw new InvalidOperationException("The selected island on "+meshName+" crosses a texture repeat boundary. Automatic placement needs it to fit within one tile.");
+                    crosses=true;
+                    continue;
+                }
                 foreach(int index in island) local[index]=uv[index]-tile;
             }
             return local;

@@ -10,6 +10,8 @@ namespace ClothingFitPreview
             internal int Width, Height;
             internal AtlasAxis AtlasX, AtlasY;
             internal bool AtlasRepeats;
+            internal bool ChangeRoomBackup;
+            internal RoomBackup Backup;
             internal bool? SeparatedSkinBase;
             internal byte[] Original, Selection, UvBaseCoverage;
         }
@@ -288,6 +290,7 @@ namespace ClothingFitPreview
             foreach(var layer in change.NewLayers)live.Add(layer.Copy());
             Action linked=change.Linked==null?null:Companion.PrepareResizeInstallation(change.Linked);
             return delegate {
+                if(change.RemovedCompanion!=null)Companion=null;
                 if(linked!=null)linked();
                 if(change.NewResolution!=null)ApplyResolution(change.NewResolution);
                 Layers.Clear();Layers.AddRange(live);ActiveLayer=change.NewActive;
@@ -337,6 +340,7 @@ namespace ClothingFitPreview
         private void ApplyResolution(ResolutionState state)
         {
             unchecked { ++ResolutionRevision; }
+            if (state.ChangeRoomBackup) roomBackup = state.Backup;
             Width = state.Width; Height = state.Height; Original = state.Original;
             UvBaseCoverage = state.UvBaseCoverage;
             if (state.SeparatedSkinBase.HasValue) HasSeparatedSkinBase = state.SeparatedSkinBase.Value;
