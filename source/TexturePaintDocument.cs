@@ -10,6 +10,7 @@ using System.Text;
 namespace ClothingFitPreview
 {
     internal enum SkinLayerSource : byte { None, Overlay, Underlay }
+    internal enum LayerSetting { Opacity, Saturation, Brightness, Contrast, Hue, Blend }
 
     // Sparse RGBA paint + independent per-channel coverage. Coverage is not
     // texture alpha: erasing RGB must never cut holes in the garment.
@@ -121,6 +122,30 @@ namespace ClothingFitPreview
         // By Claude (0.50.12): 'regionKnown' = the caller also marked every changed tile (DirtyTile/DirtyAll)
         // or changed no pixels. Any other change makes readers of the change log refresh everything.
         private void AdvanceGpuRevision(bool regionKnown) { unchecked { gpuRevision++; } if (!regionKnown) referenceOpenAll = true; }
+        // By Claude (0.50.237): the revisions that only changed layer settings (the layer sliders). The GPU
+        // preview of any revision in that run can take the new settings alone instead of every layer's pixels.
+        private long settingsOnlyFrom = -1, settingsOnlyTop = -1;
+        private void AdvanceLayerSettingsRevision()
+        {
+            long before = gpuRevision;
+            AdvanceGpuRevision(true);
+            if (settingsOnlyTop != before) settingsOnlyFrom = before;
+            settingsOnlyTop = gpuRevision;
+        }
+        internal bool OnlyLayerSettingsChangedSince(long revision)
+        {
+            return settingsOnlyTop == gpuRevision && revision != gpuRevision && revision >= settingsOnlyFrom && revision < gpuRevision;
+        }
+        internal GpuLayerInfo GpuLayerInfoOf(TexturePaintLayer layer)
+        {
+            return new GpuLayerInfo { Opacity = layer.Opacity, Saturation = layer.Saturation, Reserved1 = PackAdjustments(layer.Brightness, layer.Contrast), Visible = GpuVisibleBits(layer) };
+        }
+        internal GpuLayerInfo[] GpuLayerSettings()
+        {
+            var result = new GpuLayerInfo[Layers.Count];
+            for (int i = 0; i < result.Length; i++) result[i] = GpuLayerInfoOf(Layers[i]);
+            return result;
+        }
 
         // By Claude (0.50.12): where the picture changed, for readers other than the painter (the live view
         // of other meshes sharing this texture). The painter owns the dirty tiles; this log is separate, so
@@ -267,7 +292,7 @@ namespace ClothingFitPreview
             for (int index = 0; index < Layers.Count; index++)
             {
                 TexturePaintLayer layer = Layers[index];
-                snapshot.Layers[index] = new GpuLayerInfo { Opacity = layer.Opacity, Saturation = layer.Saturation, Reserved1 = PackAdjustments(layer.Brightness, layer.Contrast), Visible = GpuVisibleBits(layer) }; // By Claude (0.43.15): hidden while transformed; 0.50.109: masks and clipping (GpuVisibleBits)
+                snapshot.Layers[index] = GpuLayerInfoOf(layer); // By Claude (0.43.15): hidden while transformed; 0.50.109: masks and clipping (GpuVisibleBits)
                 foreach (var tile in layer.Tiles)
                 {
                     if (tile.Key < 0 || tile.Key >= tileCount || tile.Value == null || tile.Value.Length != TileBytes)
@@ -583,7 +608,7 @@ namespace ClothingFitPreview
             ApplySkinStrokeSeams();
             if (Companion != null) Companion.EndStroke();
             ClearSkinStrokeSeams();
-            Change done = stroke; stroke = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
+            Change done = stroke; stroke = null; CanvasStrokeMask = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
             if (done.Before.Count == 0 && (Companion == null || Companion.linkedChange == null)) return;
             foreach (var pair in done.Before)
             {
@@ -599,7 +624,7 @@ namespace ClothingFitPreview
             if (stroke == null) return;
             if (Companion != null) Companion.CancelStroke(recompose);
             ClearSkinStrokeSeams();
-            ApplyTiles(stroke.Before, stroke.Layer); stroke = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
+            ApplyTiles(stroke.Before, stroke.Layer); stroke = null; CanvasStrokeMask = null; KeepNormalSpare(); strokeAmounts.Clear(); strokeHeights.Clear(); ClearStrokeTile(); estimateDirty=true;
             // The in-game cancel button leaves display rebuilding to the
             // existing time-budgeted upload queue instead of blocking a frame.
             if (recompose) RecomposeDirty();
@@ -880,23 +905,15 @@ namespace ClothingFitPreview
             Structural(delegate { var layer = Active; Layers.RemoveAt(ActiveLayer); Layers.Insert(next, layer); ActiveLayer = next; if (Companion != null) Companion.MoveLayer(offset); });
         }
         internal void SetLayerVisible(int index, bool value) { if (Layers[index].Visible != value) Structural(delegate { Layers[index].Visible = value; if (Companion != null) Companion.SetLayerVisible(index, value); }); }
-        internal void SetLayerOpacity(float value)
-        {
-            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
-            if (float.IsNaN(value)) return; value = Clamp(value); if (Math.Abs(value - Active.Opacity) < .0001) return;
-            if (opacityChange == null) { EndStroke(); opacityChange = new Change { OldLayers = CopyLayers(), OldActive = ActiveLayer }; }
-            SyncCompanion(); if (Companion != null) Companion.SetLayerOpacity(value);
-            Active.Opacity = value; Modified = true; AdvanceGpuRevision(true); foreach (int key in Active.Tiles.Keys) DirtyTile(key);
-        }
+        internal void SetLayerOpacity(float value) { SetLayerSettingAt(ActiveLayer, LayerSetting.Opacity, value); }
         internal void RenameLayer(string name) { if (Active.IsOriginal) throw new InvalidOperationException("The Base texture layer keeps its name."); name = (name ?? "").Trim(); if (name.Length > 80) name = name.Substring(0,80); if (name.Length != 0 && name != Active.Name) Structural(delegate { Active.Name = name; if (Companion != null) Companion.RenameLayer(name); }, false); }
         // By Claude (0.43.80): lock or unlock any layer from its row in the list.
         internal void SetLayerLockedAt(int index, bool value) { if (index < 0 || index >= Layers.Count || Layers[index].Locked == value) return; Structural(delegate { Layers[index].Locked = value; if (Companion != null && index < Companion.Layers.Count) Companion.SetLayerLockedAt(index, value); }, false); }
         // By Claude (0.43.95): one Undo step; the linked overtex1 layer follows.
         internal void SetLayerBlend(int mode)
         {
-            if (mode < 0 || mode >= BlendNames.Length || Active.Blend == mode) return;
-            if (Active.IsOriginal) throw new InvalidOperationException("The Base texture layer always mixes normally.");
-            Structural(delegate { Active.Blend = mode; if (Companion != null && ActiveLayer < Companion.Layers.Count) Companion.Layers[ActiveLayer].Blend = mode; });
+            SetLayerSettingAt(ActiveLayer, LayerSetting.Blend, mode);
+            CommitOpacity();
         }
         internal static readonly string[] BlendNames = { "Normal", "Multiply", "Screen", "Overlay", "Soft light", "Darken", "Lighten", "Add" };
         // One color channel (0..255) of the layer 's' over 'b'; the GPU helper uses the same math.
@@ -967,15 +984,7 @@ namespace ClothingFitPreview
         {
             return (uint)(ushort)(short)Math.Round(Math.Max(-180,Math.Min(180,hue))*100) << 16;
         }
-        internal void SetLayerHue(float value)
-        {
-            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
-            if(float.IsNaN(value)||float.IsInfinity(value))return; value=QuantizedHue(value);
-            if(Math.Abs(value-Active.Hue)<.001)return;
-            if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
-            SyncCompanion();if(Companion!=null)Companion.SetLayerHue(value);
-            Active.Hue=value;Modified=true;AdvanceGpuRevision(true);foreach(int key in Active.Tiles.Keys)DirtyTile(key);
-        }
+        internal void SetLayerHue(float value) { SetLayerSettingAt(ActiveLayer, LayerSetting.Hue, value); }
         // By Claude (0.50.77): one Undo step; the linked overtex1 layer follows.
         internal void SetLayerLockTransparencyAt(int index, bool value)
         {
@@ -987,32 +996,51 @@ namespace ClothingFitPreview
             int b=(int)Math.Round(Math.Max(-1,Math.Min(1,brightness))*32767), c=(int)Math.Round(Math.Max(-1,Math.Min(1,contrast-1))*32767);
             return (uint)(ushort)(short)b | ((uint)(ushort)(short)c << 16);
         }
-        internal void SetLayerBrightness(float value)
+        internal void SetLayerBrightness(float value) { SetLayerSettingAt(ActiveLayer, LayerSetting.Brightness, value); }
+        internal void SetLayerContrast(float value) { SetLayerSettingAt(ActiveLayer, LayerSetting.Contrast, value); }
+        internal void SetLayerSaturation(float value) { SetLayerSettingAt(ActiveLayer, LayerSetting.Saturation, value); }
+
+        // A linked layer can be anywhere in a peer's stack. Leave its current paint target
+        // alone so the live preview and both sides of Undo keep the user's selection.
+        internal void SetLayerSettingAt(int index, LayerSetting setting, float value)
         {
-            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
-            if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(-1,Math.Min(1,value));
-            if(Math.Abs(value-Active.Brightness)<.0001)return;
-            if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
-            SyncCompanion();if(Companion!=null)Companion.SetLayerBrightness(value);
-            Active.Brightness=value;Modified=true;AdvanceGpuRevision(true);foreach(int key in Active.Tiles.Keys)DirtyTile(key);
-        }
-        internal void SetLayerContrast(float value)
-        {
-            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
-            if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(0,Math.Min(2,value));
-            if(Math.Abs(value-Active.Contrast)<.0001)return;
-            if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
-            SyncCompanion();if(Companion!=null)Companion.SetLayerContrast(value);
-            Active.Contrast=value;Modified=true;AdvanceGpuRevision(true);foreach(int key in Active.Tiles.Keys)DirtyTile(key);
-        }
-        internal void SetLayerSaturation(float value)
-        {
-            if (Active.IsMask) return; // By Claude (0.50.109): the card shows the mask's layer; its sliders never change the mask
-            if(float.IsNaN(value)||float.IsInfinity(value))return; value=Math.Max(0,Math.Min(2,value));
-            if(Math.Abs(value-Active.Saturation)<.0001)return;
-            if(opacityChange==null){EndStroke();opacityChange=new Change{OldLayers=CopyLayers(),OldActive=ActiveLayer};}
-            SyncCompanion();if(Companion!=null)Companion.SetLayerSaturation(value);
-            Active.Saturation=value;Modified=true;AdvanceGpuRevision(true);foreach(int key in Active.Tiles.Keys)DirtyTile(key);
+            var layer = Layers[index];
+            if (layer.IsMask || float.IsNaN(value) || float.IsInfinity(value)) return;
+            float previous;
+            switch (setting)
+            {
+                case LayerSetting.Opacity: previous = layer.Opacity; value = Clamp(value); break;
+                case LayerSetting.Brightness: previous = layer.Brightness; value = Math.Max(-1, Math.Min(1, value)); break;
+                case LayerSetting.Saturation: previous = layer.Saturation; value = Math.Max(0, Math.Min(2, value)); break;
+                case LayerSetting.Contrast: previous = layer.Contrast; value = Math.Max(0, Math.Min(2, value)); break;
+                case LayerSetting.Hue: previous = layer.Hue; value = QuantizedHue(value); break;
+                case LayerSetting.Blend:
+                    if (value < 0 || value >= BlendNames.Length || value != (int)value) return;
+                    if (layer.IsOriginal && value != 0) throw new InvalidOperationException("The Base texture layer always mixes normally.");
+                    previous = layer.Blend;
+                    break;
+                default: return;
+            }
+            if (Math.Abs(value - previous) < (setting == LayerSetting.Hue ? .001 : .0001)) return;
+            if (opacityChange == null)
+            {
+                EndStroke();
+                opacityChange = new Change { OldLayers = CopyLayers(), OldActive = ActiveLayer };
+            }
+            SyncCompanion();
+            if (Companion != null) Companion.SetLayerSettingAt(index, setting, value);
+            switch (setting)
+            {
+                case LayerSetting.Opacity: layer.Opacity = value; break;
+                case LayerSetting.Brightness: layer.Brightness = value; break;
+                case LayerSetting.Saturation: layer.Saturation = value; break;
+                case LayerSetting.Contrast: layer.Contrast = value; break;
+                case LayerSetting.Hue: layer.Hue = value; break;
+                case LayerSetting.Blend: layer.Blend = (int)value; break;
+            }
+            Modified = true;
+            AdvanceLayerSettingsRevision();
+            foreach (int key in layer.Tiles.Keys) DirtyTile(key);
         }
         internal void CommitOpacity() { if (opacityChange == null) return; if (Companion != null) Companion.CommitOpacity(); var change = opacityChange; opacityChange = null; change.NewLayers = CopyLayers(); change.NewActive = ActiveLayer; change.Bytes = LayerBytes(change.OldLayers) + LayerBytes(change.NewLayers) + 4096; Push(change); }
         private void Structural(Action action, bool appearance = true)

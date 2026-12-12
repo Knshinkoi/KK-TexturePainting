@@ -54,14 +54,18 @@ namespace BodyNormalBaker
         public static Rgba SampleRaw(NormalMapInput input, V2 uv)
         {
             if (input == null || input.Image == null) throw new ArgumentException("A source texture is required.");
+            return SampleMappedRaw(input, new V2(uv.X * input.Scale.X + input.Offset.X, uv.Y * input.Scale.Y + input.Offset.Y));
+        }
+
+        internal static Rgba SampleMappedRaw(NormalMapInput input, V2 mapped)
+        {
             ImageData image = input.Image;
             long pixelCount = (long)image.Width * image.Height;
             bool validBuffer = image.RgbaBytes != null ? image.RgbaBytes.Length == pixelCount * 4
                 : image.Pixels != null && image.Pixels.Length == pixelCount;
             if (image.Width <= 0 || image.Height <= 0 || !validBuffer)
                 throw new ArgumentException("Texture dimensions do not match its pixel buffer.");
-            float u = uv.X * input.Scale.X + input.Offset.X;
-            float v = uv.Y * input.Scale.Y + input.Offset.Y;
+            float u = mapped.X, v = mapped.Y;
             if (!Finite(u) || !Finite(v))
                 throw new ArgumentException("Texture coordinates must be finite.");
             // Normalize before converting to int, including for large repeated UVs.
@@ -191,7 +195,7 @@ namespace BodyNormalBaker
         private static byte Channel(float signed) { return (byte)Math.Floor((Clamp(signed, -1, 1) * 0.5f + 0.5f) * 255f + 0.5f); }
         private static float Clamp(float value, float low, float high) { return Math.Max(low, Math.Min(high, value)); }
         internal static Rgba Mix(Rgba a, Rgba b, float f) { return new Rgba(a.R + (b.R - a.R) * f, a.G + (b.G - a.G) * f, a.B + (b.B - a.B) * f, a.A + (b.A - a.A) * f); }
-        private static Rgba Pixel(ImageData image, int x, int y, bool repeat)
+        internal static Rgba Pixel(ImageData image, int x, int y, bool repeat)
         {
             if (repeat) { x = (x % image.Width + image.Width) % image.Width; y = (y % image.Height + image.Height) % image.Height; }
             else { x = Math.Max(0, Math.Min(image.Width - 1, x)); y = Math.Max(0, Math.Min(image.Height - 1, y)); }

@@ -31,6 +31,7 @@ namespace ClothingFitPreview
             ClearPaintCutouts();
             companionCache=null;
             primaryCanvasLayout=new CanvasLayoutCache();linkedCanvasLayout=new CanvasLayoutCache();
+            canvasLimitCache=null;
             CancelFaceSelection();ClearFaceEdgeMeshes();
             directWrapPreview.Surface=mirrorWrapPreview.Surface=null;
             directWrapPreview.Shape=mirrorWrapPreview.Shape=null;
@@ -79,6 +80,14 @@ namespace ClothingFitPreview
         private void DrawSelectedFaceEdgeColor(UiTheme theme)
         {
             selectedEdgeColor = picker.Draw(SelectedEdgeColorId, "Selected edges", selectedEdgeColor, theme, "Display color");
+            int current = Mathf.RoundToInt(selectedEdgeColor.a * 100f);
+            int opacityPercent = Mathf.RoundToInt(PaintSlider("Selected edge opacity", current, 0, 100, "%",
+                "Fade the selected face and UV island edges in 2D and 3D. At 0% the edges are hidden and the selection stays active.", theme, false));
+            if (opacityPercent != current)
+            {
+                selectedEdgeColor.a = opacityPercent / 100f;
+                ColorPreferences.Set(SelectedEdgeColorId, selectedEdgeColor);
+            }
         }
 
         private void BeginFaceSelection(Vector2 mouse,bool add,bool remove)

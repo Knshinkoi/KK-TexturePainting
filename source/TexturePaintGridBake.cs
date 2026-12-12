@@ -67,6 +67,12 @@ namespace ClothingFitPreview
 
         private NoiseArea gridArea;
         private bool gridViewedOnly, gridTransparency, gridRecessed, gridMirror = true;
+        private int gridLineDirection; // By Claude (0.50.243): Square + Lines: 0 both, 1 vertical only, 2 horizontal only
+        private static readonly GUIContent[] GridLineDirections = {
+            new GUIContent("Both directions", "Lines both ways, as a grid."),
+            new GUIContent("Vertical lines", "Only the up-and-down lines: stripes. Cell size sets the gap between them; Angle turns them (diagonal stripes)."),
+            new GUIContent("Horizontal lines", "Only the side-to-side lines: stripes. Cell size sets the gap between them; Angle turns them (diagonal stripes).") };
+        private int GridShapeForLook { get { return gridShape == TextureGridBake.Square && gridDraw == TextureGridBake.Lines && gridLineDirection != 0 ? (gridLineDirection == 1 ? TextureGridBake.VerticalLines : TextureGridBake.HorizontalLines) : Mathf.Clamp(gridShape, 0, 3); } }
         private int gridShape, gridDraw, gridLayout = GridFabric, gridChannel, gridSwatch = 1, gridSettingsMode = -1;
         private float gridCellMm = 20, gridLineMm = 1, gridSoftMm, gridCellPx = 32, gridLinePx = 2, gridSoftPx, gridAngle;
         private float gridOpacity = 100, gridDepth = 50;
@@ -171,6 +177,8 @@ namespace ClothingFitPreview
             else if (mode == ClothingMaskMode) gridSwatch = GUILayout.Toolbar(Mathf.Clamp(gridSwatch, 0, 3), GridSwatches, theme.BakeSetting);
             gridShape = GUILayout.Toolbar(gridShape, GridShapeOptions, theme.BakeSetting);
             gridDraw = GUILayout.Toolbar(gridDraw, GridDrawOptions, theme.BakeSetting);
+            if (gridShape == TextureGridBake.Square && gridDraw == TextureGridBake.Lines) // By Claude (0.50.243)
+                gridLineDirection = GUILayout.Toolbar(Mathf.Clamp(gridLineDirection, 0, 2), GridLineDirections, theme.BakeSetting);
             gridLayout = GUILayout.Toolbar(gridLayout, GridLayoutOptions, theme.BakeSetting);
 
             bool flat = gridLayout == GridFlat, lines = gridDraw == TextureGridBake.Lines;
@@ -318,7 +326,7 @@ namespace ClothingFitPreview
             unchecked
             {
                 Color32 c = GridColor;
-                int h = gridShape;
+                int h = GridShapeForLook; // By Claude (0.50.243): the line direction too
                 h = h * 31 + gridDraw;
                 h = h * 31 + Mathf.RoundToInt((gridLayout == GridFlat ? gridCellPx : gridCellMm) * 100);
                 h = h * 31 + Mathf.RoundToInt((gridLayout == GridFlat ? gridLinePx : gridLineMm) * 100);
@@ -446,7 +454,7 @@ namespace ClothingFitPreview
             bool flat = capture.Layout == GridFlat;
             var look = new GridLook
             {
-                Shape = Mathf.Clamp(gridShape, 0, 3), Draw = Mathf.Clamp(gridDraw, 0, 2),
+                Shape = GridShapeForLook, Draw = Mathf.Clamp(gridDraw, 0, 2),
                 Cell = flat ? gridCellPx : gridCellMm / 1000.0,
                 Wrapped = capture.Layout == GridWrap && !capture.WrapFlat,
                 Color = GridColor, Channels = 7, Kind = TextureNoiseBake.Ink.Channels,

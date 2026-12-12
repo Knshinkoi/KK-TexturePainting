@@ -21,6 +21,10 @@ cbuffer Parameters : register(b0) {
     uint4 FlatRect; // inclusive min/max of this canvas dab in destination pixels
     uint OwnerBase; // beginning of this dab's exclusive ownership range
     uint ModelDirtyBit; // 2 while a native-size channel is requested, otherwise 0
+    uint2 DrawingAlignment;
+    float2 DrawingEnd,DrawingBend;
+    float DrawingKind,DrawingFilled,PenRadius,UnitsPerPixel;
+    float StampStep,StampAngle,ProjectionDepth,PenAspect;
 };
 StructuredBuffer<Triangle> Triangles:register(t0);
 StructuredBuffer<uint2> Before:register(t1);
@@ -727,6 +731,105 @@ float StableRoundCoverage(Triangle tri,float3 centerBary,float2 uv,float3 center
     float coverage=StableRoundSample(tri,centerBary+baryDx*offset.x+baryDy*offset.y,wrap,surfaceGate,metricRound,distance);
     return min(1.f/16.f,3.141592653589793f*Radius*Radius/area)*saturate(1.f-distance)*coverage;
 }
+// All shape measurements use the same local plane as the brush, in pointer pixels.
+// The bend is the midpoint on the curve, so its handle stays under the cursor.
+float2 DrawingPoint(float t) {
+    return DrawingEnd*t + (DrawingBend-.5f*DrawingEnd)*(4*t*(1-t));
+}
+float2 NearestStroke(float2 p, out float signedDistance) {
+    signedDistance=0;
+    float2 center=.5f*DrawingEnd, ext=max(abs(center),.001f);
+    float2 q=p-center;
+    float2 nearest=0;
+    if(DrawingKind>=3 && all(abs(DrawingEnd)>.01f)) {
+        if(DrawingKind==3) {
+            float2 d=abs(q)-ext;
+            signedDistance=length(max(d,0))+min(max(d.x,d.y),0);
+            nearest=clamp(q,-ext,ext);
+            if(all(d<0)) {
+                if(d.x>d.y)nearest.x=q.x<0?-ext.x:ext.x;
+                else nearest.y=q.y<0?-ext.y:ext.y;
+            }
+            if(StampStep>0) {
+                if(d.x>d.y)nearest.y=clamp(round((nearest.y+ext.y)/StampStep)*StampStep-ext.y,-ext.y,ext.y);
+                else nearest.x=clamp(round((nearest.x+ext.x)/StampStep)*StampStep-ext.x,-ext.x,ext.x);
+            }
+        } else {
+            // Refine the closest point on an ellipse in its first quadrant.
+            float2 a=abs(q);
+            float angle=atan2(max(a.y*ext.x,.000001f),max(a.x*ext.y,.000001f));
+            [unroll]for(int k=0;k<4;k++) {
+                float2 unit=float2(cos(angle),sin(angle));
+                float2 tangent=ext*float2(-unit.y,unit.x);
+                angle=clamp(angle+dot(a-ext*unit,tangent)/max(dot(tangent,tangent),.000001f),0,1.57079633f);
+            }
+            if(StampStep>0) {
+                float step=1.57079633f/max(1,round(1.57079633f*length(ext)*.707107f/StampStep));
+                angle=round(angle/step)*step;
+            }
+            nearest=ext*float2(cos(angle),sin(angle))*float2(q.x<0?-1:1,q.y<0?-1:1);
+            signedDistance=length(q-nearest)*(dot(q/ext,q/ext)<1?-1:1);
+        }
+        return q-nearest;
+    }
+    float best=1e24f, along=0;
+    float2 startPoint=0;
+    int count=DrawingKind==2?24:1;
+    [loop]for(int i=1;i<=count;i++) {
+        float2 finish=DrawingKind==2?DrawingPoint((float)i/count):DrawingEnd;
+        float2 segment=finish-startPoint;
+        float len=max(length(segment),.00001f);
+        float offset=clamp(dot(p-startPoint,segment)/len,0,len);
+        if(StampStep>0)offset=round((along+offset)/StampStep)*StampStep-along;
+        float2 diff=p-(startPoint+segment*(offset/len));
+        float score=dot(diff,diff);
+        if(offset>=0 && offset<=len && score<best){best=score;nearest=diff;}
+        along+=len;
+        startPoint=finish;
+    }
+    signedDistance=sqrt(best);
+    return best>1e23f?float2(1e12f,1e12f):nearest;
+}
+float DrawingCoverage(float2 p,out float2 tip,float pixelSize) {
+    float2 axis=float2(cos(StampAngle),sin(StampAngle));
+    float2 up=float2(-axis.y,axis.x);
+    float edge, extent;
+    if(DrawingFilled>1.5f) {
+        // One impression, centered on the initial hit. The shape picker does
+        // not clip the artwork. Bend describes its unpadded part in a square mip.
+        float2 halfSize=max(abs(DrawingEnd),.5f);
+        float2 local=float2(dot(p,axis),dot(p,up))/halfSize;
+        tip=local*DrawingBend;
+        evaluatedDistance=saturate(max(abs(local.x),abs(local.y)));
+        if(StampStep>0)return all(abs(local)<=1)?1:0;
+        extent=min(halfSize.x,halfSize.y);
+        edge=(length(local)-1)*extent;
+    } else if(DrawingFilled>0) {
+        float2 halfSize=max(abs(DrawingEnd)*.5f,.5f);
+        float2 d=abs(p-DrawingEnd*.5f);
+        extent=min(halfSize.x,halfSize.y);
+        edge=DrawingKind==3?max(d.x-halfSize.x,d.y-halfSize.y):(length(d/halfSize)-1)*extent;
+        tip=p/PenRadius;
+    } else {
+        float sd;
+        float2 delta=NearestStroke(p,sd);
+        tip=float2(dot(delta,axis),dot(delta,up))/PenRadius;
+        tip*=float2(max(1,1/PenAspect),max(1,PenAspect));
+        extent=PenRadius;
+        edge=(length(tip)-1)*extent;
+        if(StampStep>0) {
+            evaluatedDistance=saturate(length(tip));
+            return all(abs(tip)<=1)?1:0;
+        }
+    }
+    evaluatedDistance=saturate(1+edge/extent);
+    float aa=pixelSize>0?saturate(.5f-edge/max(.00001f,pixelSize)):(edge<=0?1:0);
+    if(Softness<=.001f)return aa;
+    float fade=max(.001f,extent*(DrawingFilled==1?min(1,Softness):Softness));
+    float weight=1-smoothstep(-fade,0,edge-.5f*pixelSize);
+    if(DrawingFilled==1 && Softness>1)weight=pow(saturate(weight),Softness);
+    return min(weight,aa);
+}
 bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out float feather,out float3 worldPoint,out float2 brushLocal) {
     evaluatedCoverageLimit=1.f;
     pixel=0;feather=0;worldPoint=0;brushLocal=0;int span=tri.x1-tri.x0+1;int2 xy=int2(tri.x0+(int)(index%(uint)span),tri.y0+(int)(index/(uint)span));
@@ -791,6 +894,21 @@ bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out fl
     float2 rawLocal=local;
     if(flexible)local=FlexibleChart(rawLocal);
     if(Mode!=3) {
+#if !defined(CF_SMEAR_LOCATE) && !defined(CF_CLONE_PAINT) && !defined(CF_CLONE_LOCATE) && !defined(CF_SMEAR_APPLY)
+        if(DrawingKind>0) {
+            float2 pos=local/UnitsPerPixel;
+            if(ProjectionDepth>0) {
+                float z=dot(worldPoint-View,Normal);
+                if(z<=0)return false;
+                pos*=ProjectionDepth/z;
+            }
+            float pixelSize=(Flags&32768u)?TexelReach(tri,wrap)/UnitsPerPixel:0;
+            feather=DrawingCoverage(pos,brushLocal,pixelSize);
+            if(StampStep>0 && feather>0)feather*=SampleShape(brushLocal,tri.shapeLod-log2(PenRadius));
+            if((Flags&512u) && StampStep<=0)brushLocal=pos/PenRadius;
+        } else
+#endif
+        {
         bool surfaceGate=wrap&&(Flags&4096u)!=0;
         float texelSpan=0.f;
         float3 worldDx=0,worldDy=0;
@@ -842,6 +960,7 @@ bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out fl
         }
         brushLocal=local/Radius;
         if(shape){feather*=SampleShape(brushLocal,flexible?FlexibleLod(tri,rawLocal):tri.shapeLod);}
+        }
         if(feather<=0)return false;
         // By Claude (2026-11-15c): a wrapped dab follows its connected surface wherever
         // it reaches, in multi-mesh painting too. Other meshes (arms, hair, the body,
@@ -943,6 +1062,9 @@ uint DetailFillColor(uint color,uint backdrop,float strength) {
 // By Claude (2026-11-16a): key = the stroke's which-dab-wins value. Reserved3 bit 4 =
 // signed relief brush (brightness .5 is level): its key is the outline, not the height.
 float NormalHeight(float2 p,Triangle tri,bool key){
+#if !defined(CF_SMEAR_APPLY) && !defined(CF_CLONE_PAINT)
+ if(DrawingKind>0 && StampStep<=0){float2 tip;return DrawingCoverage(p*PenRadius,tip,0);}
+#endif
  float d=(Flags&2u)?max(abs(p.x),abs(p.y)):length(p);if(d>=1)return 0;
  float soft=max(.02f,Softness),v=saturate((d-(1-soft))/soft);
  float h=!(Flags&2u)&&((uint)Reserved3&1u)?sqrt(max(0,1-d*d)):1-v*v*(3-2*v);
@@ -999,17 +1121,20 @@ void ApplyBrushPixel(Triangle tri,uint pixel,float feather,float3 worldPoint,flo
         float3 bary=WorldBarycentric(tri,worldPoint);float2 raw=tri.pa*bary.x+tri.pb*bary.y+tri.pc*bary.z;
         tri.shapeLod=FlexibleLod(tri,raw);
     }
+    if(DrawingKind>0 && StampStep>0)tri.shapeLod-=log2(PenRadius);
     if(Mode==2){if(!SmearPixel(pixel,worldPoint,feather,result))return;if(keepShape)KeepShapeResult(result,SmearSource[pixel]);}
     else if(Mode==4){if(!BlurPixel(pixel,feather,result))return;if(keepShape)KeepShapeResult(result,SmearSource[pixel]);} // By Claude (2026-11-15d)
     else {
-        if(keepShape&&Mode==1)return; // Lock transparency: the eraser removes nothing
+        // Bucket uses the selected pixel mask (mode 3) for both tools.
+        bool erase=Mode==1 || (Mode==3 && (Flags&0x10000000u));
+        if(keepShape&&erase)return; // Lock transparency: the eraser removes nothing
         // By Claude (2026-11-14b): a Raise/Recess stroke keeps each texel's highest
         // bump. A lower bump from a later dab never overwrites a higher one, so the
         // relief no longer depends on the drawing direction. Matches the CPU path.
         bool bump=Mode==0&&(Flags&66048u)==66048u&&Reserved2<2;uint heightBits=0;precise float prior;
         if(bump){
             uint packed=Amounts[pixel];
-            float h=(Flags&2u)?NormalHeight(brushLocal,tri,true):NormalHeight(float2(evaluatedDistance,0),tri,true);
+            float h=(DrawingKind>0 || (Flags&2u))?NormalHeight(brushLocal,tri,true):NormalHeight(float2(evaluatedDistance,0),tri,true);
             heightBits=(uint)(saturate(h)*65535.f+.5f);
             if(heightBits<=(packed>>16))return;
             prior=(float)(packed&65535u)/65535.f;
@@ -1038,7 +1163,7 @@ void ApplyBrushPixel(Triangle tri,uint pixel,float feather,float3 worldPoint,flo
                 precise float was=(float)Byte(before.x,c)/255.f,ink=(float)Byte(fillColor,c)/255.f;
                 result.x=Put(result.x,c,Unit(was*(1-strength)+ink*strength));continue;
             }
-            if(Mode==1){result.y=Put(result.y,c,Unit(oldCoverage*(1-strength)));}
+            if(erase){result.y=Put(result.y,c,Unit(oldCoverage*(1-strength)));}
             else {
                 precise float oldValue=(float)Byte(before.x,c)/255.f;
                 precise float incoming=(float)Byte(fillColor,c)/255.f;
@@ -1107,7 +1232,15 @@ void PaintSample(Triangle tri,uint rank,uint index) {
     }
 }
 [numthreads(16,16,1)]void InitializeLayer(uint3 pos:SV_DispatchThreadID) {if(pos.x<Width&&pos.y<Height){uint pixel=pos.y*Width+pos.x;Active[pixel]=Sparse(ActiveLayer,pixel);}}
-[numthreads(16,16,1)]void Compose(uint3 pos:SV_DispatchThreadID) {if(pos.x<Width&&pos.y<Height)ComposePixel(pos.y*Width+pos.x);}
+[numthreads(16,16,1)]void Compose(uint3 pos:SV_DispatchThreadID) {
+    if(pos.x>=Width||pos.y>=Height)return;
+    uint pixel=pos.y*Width+pos.x;
+    if(DrawingKind<0) {
+        if(!(Dirty[TileKey(pixel)]&1u))return;
+        Active[pixel]=Before[pixel];
+    }
+    ComposePixel(pixel);
+}
 bool SeamPointTouched(uint pixel) {
     if(Flags&256u) {
         uint2 xy=uint2(pixel%Width,pixel/Width);

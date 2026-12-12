@@ -42,7 +42,7 @@ namespace ClothingFitPreview
             new GUIContent("On top", "Show the guide over the painted texture in 2D and on the model. Raise Guide strength to see more of the guide."),
             new GUIContent("Underneath", "Place the whole texture over the guide in 2D and 3D. Transparent areas reveal more of the guide. Raise Guide strength to fade the texture and see more of the reference."),
             // By Claude (0.43.66)
-            new GUIContent("Under layers", "Keep painted layers visible over the guide in 2D and 3D, even at 100% guide strength. The guide shows through soft edges. With GPU painting, new strokes update the coverage when you release the brush.")
+            new GUIContent("Under layers", "Keep painted layers visible over the guide as you brush in 2D and 3D, even at 100% guide strength. The guide shows through soft edges.")
         };
         private static readonly GUIContent GuideStrengthContent = new GUIContent("Guide strength",
             "Adjust the guide's visibility at its selected position. At 0% the guide is hidden. Under layers keeps your paint visible even at 100%.");

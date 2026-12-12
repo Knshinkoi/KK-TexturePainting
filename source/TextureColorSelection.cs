@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 
 namespace ClothingFitPreview
@@ -140,7 +140,14 @@ namespace ClothingFitPreview
             selectionDirtyX0 = selectionDirtyY0 = int.MaxValue; selectionDirtyX1 = selectionDirtyY1 = -1;
             return x1 >= 0;
         }
+        // Only the active 2D stroke sees the intersection. Selection controls,
+        // outlines, Undo and saved selections keep the user's original mask.
+        internal byte[] CanvasStrokeMask;
+        internal byte[] PaintPixelMask { get { return CanvasStrokeMask ?? (HasColorRestriction ? ColorSelectionMask : null); } }
         internal bool ColorAllowsPixel(int x, int y)
-        { return !HasColorRestriction || ColorSelectionMask[y * Width + x] != 0; }
+        {
+            var mask = PaintPixelMask;
+            return mask == null || mask[y * Width + x] != 0;
+        }
     }
 }

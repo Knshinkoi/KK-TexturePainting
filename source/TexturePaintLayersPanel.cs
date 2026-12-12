@@ -35,8 +35,8 @@ namespace ClothingFitPreview
                 bool supported = LinkControlsAvailable;
                 bool enabledBefore = GUI.enabled;
                 GUI.enabled = enabledBefore && supported;
-                bool value = GUILayout.Toggle(supported && linkMultiLayers, new GUIContent("Link layer creation and deletion", supported
-                    ? "Check two or more targets to add linked layers. Delete removes linked layers on checked meshes. Meshes that share a texture also share its layer."
+                bool value = GUILayout.Toggle(supported && linkMultiLayers, new GUIContent("Link layer creation, deletion and settings", supported
+                    ? "Add creates linked layers on checked textures. Their blend mode, sliders and Reset work together. Delete removes linked layers on checked meshes. Turn this off to adjust one texture at a time. Meshes sharing a texture always share its layer."
                     : "This texture type is edited on the current texture only."));
                 if (supported) linkMultiLayers = value;
                 GUI.enabled = enabledBefore;
@@ -67,7 +67,7 @@ namespace ClothingFitPreview
             GUI.enabled = canCombine;
             DrawLayerTransfer(theme, true);
             GUI.enabled = panelEnabled;
-            if (!decisionPending && Event.current.rawType == EventType.MouseUp) document.CommitOpacity();
+            if (!decisionPending && Event.current.rawType == EventType.MouseUp) CommitLayerSettings();
         }
 
         private static readonly GUIContent ImportedLayerBadge = new GUIContent("imported", "Artwork from an imported image or saved layer file.");
@@ -170,6 +170,9 @@ namespace ClothingFitPreview
             if (!rect.Contains(Event.current.mousePosition)) return;
             var members = LinkedLayerMembers(layer.LinkGroupId);
             string tip = label + " · " + PropertyLabel(document.Property);
+            tip += LinkLayerSettings(layer)
+                ? "\nBlend mode, sliders and Reset also affect this link on other checked textures."
+                : "\nBlend mode, sliders and Reset currently affect this texture only.";
             if (members.Count > 0) tip += "\n" + LinkedMemberNames(members);
             // Native tooltips respect the current window and scroll clip, including the compact toolbar popup.
             GUI.Label(rect, new GUIContent(string.Empty, tip), GUIStyle.none);
@@ -454,13 +457,9 @@ namespace ClothingFitPreview
                 bool saturationAllowed = mode == 0 && !mainTransparency || mode == OverlayMode;
                 bool adjustAllowed = !IsNormalTarget && !(mode == 0 && mainTransparency);
                 // By Claude (0.50.109): Lock transparency moved to the switch row below, beside Mask and Clip to layer below.
-                GUI.enabled = canCombine && !document.ActiveIsMask && (adjustAllowed && layer.HasAdjustments || saturationAllowed && (layer.Saturation != 1 || layer.Hue != 0));
-                if (GUILayout.Button(new GUIContent(" Reset", theme.IconReset, "Put this layer's hue back to 0°, saturation to 100%, brightness to 0% and contrast to 100% (opacity stays). Undo restores them."), theme.LayerTool))
-                {
-                    if (saturationAllowed) { document.SetLayerSaturation(1); document.SetLayerHue(0); }
-                    if (adjustAllowed) { document.SetLayerBrightness(0); document.SetLayerContrast(1); }
-                    document.CommitOpacity();
-                }
+                GUI.enabled = canCombine && !document.ActiveIsMask && CanResetLayerSettings(layer, saturationAllowed, adjustAllowed);
+                if (GUILayout.Button(new GUIContent(" Reset", theme.IconReset, "Reset hue, saturation, brightness and contrast where available. Opacity and blend mode stay as they are. Linked layers on checked textures follow when linking is on."), theme.LayerTool))
+                    Attempt(delegate { ResetLayerSettings(saturationAllowed, adjustAllowed); });
                 GUI.enabled = canCombine;
             }
             GUILayout.EndHorizontal();
@@ -482,28 +481,28 @@ namespace ClothingFitPreview
                     if (s == 0)
                     {
                         GUI.enabled = canCombine;
-                        document.SetLayerOpacity(LayerCardSlider(theme, "Opacity", "opacity", layer.Opacity, 0, 1, null));
+                        LayerCardSlider(theme, "Opacity", LayerSetting.Opacity, layer.Opacity, 0, 1, null);
                     }
                     else if (s == 1)
                     {
                         GUI.enabled = canCombine && saturationOk;
-                        document.SetLayerSaturation(LayerCardSlider(theme, "Saturation", "saturation", layer.Saturation, 0, 2, saturationOk
+                        LayerCardSlider(theme, "Saturation", LayerSetting.Saturation, layer.Saturation, 0, 2, saturationOk
                             ? "Adjust this layer's colors: 0% is grayscale, 100% unchanged, 200% stronger colors. Saved with your layers; Undo restores the previous setting. Transparency is unchanged."
-                            : "Saturation adjusts colors and is unavailable for masks, transparency and normal maps."));
+                            : "Saturation adjusts colors and is unavailable for masks, transparency and normal maps.");
                     }
                     else if (s == 2)
                     {
                         GUI.enabled = canCombine && adjustOk;
-                        document.SetLayerBrightness(LayerCardSlider(theme, "Brightness", "brightness", layer.Brightness, -1, 1, adjustOk
+                        LayerCardSlider(theme, "Brightness", LayerSetting.Brightness, layer.Brightness, -1, 1, adjustOk
                             ? "Make this layer's paint lighter or darker: 0% unchanged, -100% black, +100% white. Only the paint on this layer changes, never the texture under it. Saved with your layers; Undo restores the previous value."
-                            : "Brightness changes colors, so it is not available for normal maps or for the Main texture's transparency."));
+                            : "Brightness changes colors, so it is not available for normal maps or for the Main texture's transparency.");
                     }
                     else
                     {
                         GUI.enabled = canCombine && adjustOk;
-                        document.SetLayerContrast(LayerCardSlider(theme, "Contrast", "contrast", layer.Contrast, 0, 2, adjustOk
+                        LayerCardSlider(theme, "Contrast", LayerSetting.Contrast, layer.Contrast, 0, 2, adjustOk
                             ? "Spread this layer's light and dark parts apart or pull them together: 100% unchanged, 0% flat gray, 200% strong. Only the paint on this layer changes. Saved with your layers; Undo restores the previous value."
-                            : "Contrast changes colors, so it is not available for normal maps or for the Main texture's transparency."));
+                            : "Contrast changes colors, so it is not available for normal maps or for the Main texture's transparency.");
                     }
                     GUI.enabled = canCombine;
                     GUILayout.EndVertical();
@@ -542,7 +541,7 @@ namespace ClothingFitPreview
                 for (int i = 0; i < 4; i++) content[i] = LayerBlendContent[row * 4 + i];
                 int current = layer.Blend / 4 == row ? layer.Blend % 4 : -1;
                 int picked = GUILayout.Toolbar(current, content);
-                if (picked >= 0 && picked != current) { int mode = row * 4 + picked; Attempt(delegate { document.SetLayerBlend(mode); }); }
+                if (picked >= 0 && picked != current) { int mode = row * 4 + picked; Attempt(delegate { ChangeLayerSetting(LayerSetting.Blend, mode); }); }
             }
             GUI.enabled = before;
         }
@@ -557,15 +556,24 @@ namespace ClothingFitPreview
                 : "Hue changes colors and is unavailable for masks, transparency and normal maps.";
             GUILayout.Label(new GUIContent("Hue: " + (degrees > 0 ? "+" : "") + degrees + "°", tip), theme.LayerSliderLabel);
             float value = GUILayout.HorizontalSlider(layer.Hue, -180f, 180f);
-            if (allowed && Mathf.Abs(value - layer.Hue) > .001f) document.SetLayerHue(Mathf.Round(value));
+            if (allowed && Mathf.Abs(value - layer.Hue) > .001f) ChangeLayerSlider(LayerSetting.Hue, layer.Hue, Mathf.Round(value));
         }
 
-        private float LayerCardSlider(UiTheme theme, string label, string setting, float value, float minimum, float maximum, string explanation)
+        private void LayerCardSlider(UiTheme theme, string label, LayerSetting setting, float value, float minimum, float maximum, string explanation)
         {
             int percent = Mathf.RoundToInt(value * 100);
-            string tooltip = explanation ?? UiExplanations.Content("Layer " + setting + ": " + percent + "%").tooltip;
+            string tooltip = explanation ?? UiExplanations.Content("Layer opacity: " + percent + "%").tooltip;
             GUILayout.Label(new GUIContent(label + ": " + percent + "%", tooltip), theme.LayerSliderLabel);
-            return GUILayout.HorizontalSlider(value, minimum, maximum);
+            ChangeLayerSlider(setting, value, GUILayout.HorizontalSlider(value, minimum, maximum));
+        }
+
+        private void ChangeLayerSlider(LayerSetting setting, float previous, float value)
+        {
+            // Layout and repaint must never copy values across a group. Only the
+            // slider the user actually moved follows the link.
+            if (!GUI.enabled || Mathf.Abs(value - previous) < .0001f) return;
+            try { ChangeLayerSetting(setting, value); }
+            catch (InvalidOperationException ex) { Message("Layer settings: " + ex.Message); }
         }
     }
 }

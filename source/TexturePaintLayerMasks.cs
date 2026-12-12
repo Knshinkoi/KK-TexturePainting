@@ -193,7 +193,7 @@ namespace ClothingFitPreview
         {
             if (layer.IsMask) return 4u | (layer.Visible ? 1u : 0u) | (layer.MaskInverted ? 8u : 0u) | (layer.ShowTint && layer.Visible ? 16u : 0u);
             if (!layer.Visible || layer == TransformHidden) return layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u;
-            return 1u | (layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u) | (layer.UsesLinearSkinBlend ? 32u : 0u) |
+            return 1u | (layer.ClipToBelow && !layer.IsOriginal ? 2u : 0u) | (layer.UsesLinearSkinBlend ? 32u : 0u) | (layer.IsOriginal ? 64u : 0u) |
                 ((uint)Math.Max(0, Math.Min(255, layer.Blend)) << 8) | PackHue(layer.Hue);
         }
 

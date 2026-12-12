@@ -91,7 +91,12 @@ namespace ClothingFitPreview
         {
             // Seed the separate preference from the user's previous display
             // color. Rendering restores it even before the picker is opened.
-            get { return ColorPreferences.Get(SelectionGridColorPreference,ColorPreferences.Get(SelectedEdgeColorId,selectedEdgeColor)); }
+            get
+            {
+                Color seed = ColorPreferences.Get(SelectedEdgeColorId,selectedEdgeColor);
+                seed.a = 1f;
+                return ColorPreferences.Get(SelectionGridColorPreference,seed);
+            }
             set { ColorPreferences.Set(SelectionGridColorPreference,value); }
         }
         private void DrawColorSelectionControls(UiTheme theme)

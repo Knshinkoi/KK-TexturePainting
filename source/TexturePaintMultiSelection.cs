@@ -39,16 +39,20 @@ namespace ClothingFitPreview
             int textures, limited = MultiSelectionCount(out textures), meshes;
             int faces = MultiSelectedFaceCount(out meshes);
             if (limited == 0 && faces == 0) return;
-            if (faces > 0) GUILayout.Label(faces.ToString("N0") + " faces selected on " + meshes + (meshes == 1 ? " checked mesh" : " checked meshes") + ": painting stays on them there.", theme.MeshDetail);
+            if (faces > 0) GUILayout.Label(faces.ToString("N0") + " faces selected on " + meshes + (meshes == 1 ? " checked mesh." : " checked meshes.") +
+                " Checked meshes with no selection are protected.", theme.MeshDetail);
             if (limited == 0) return; // By Claude (0.50.115): Clear all selections replaces this status' Select none
             bool anyOn = false;
             foreach (var item in multiTargets) if (item.Document != null && item.Document.HasColorRestriction) anyOn = true;
             GUILayout.Label(limited + " of " + textures + (textures == 1 ? " checked texture has" : " checked textures have") + " a selected area." +
-                (anyOn ? " Painting stays inside it on " + (limited == 1 ? "that texture" : "those textures") + "; the others paint everywhere." : " It does not limit painting now."), theme.MeshDetail);
+                (anyOn ? " Painting stays inside the selection across all checked meshes." : " Selected areas are currently ignored."), theme.MeshDetail);
             GUILayout.BeginHorizontal();
-            bool only = Chip(anyOn, "Paint only inside the selected area", "Keep Paint, Eraser, Blur and the bakes inside the selected area on every checked texture that has one. Off: the selections are kept but painting reaches everywhere.", theme, accent);
+            bool only = Chip(anyOn, "Paint only inside the selected area", "Only selected parts of checked meshes can be painted or erased. Turn this off to keep the selected areas without limiting the brush. Selected faces and UV islands still apply.", theme, accent);
             if (only != anyOn)
+            {
                 foreach (var item in multiTargets) if (item.Document != null && item.Document.ColorSelectionMask != null) item.Document.ColorSelectionEnabled = only;
+                SyncMultiRestrictions();
+            }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             if (tool != 2) GUILayout.Label("To change the selections, use Select area (S). Clear all selections, at the top, removes them.", theme.MeshDetail);

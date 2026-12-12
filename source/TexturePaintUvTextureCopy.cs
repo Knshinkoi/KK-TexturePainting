@@ -323,7 +323,8 @@ namespace ClothingFitPreview
                 theme.CardPictureIcon, // By Claude (0.50.141)
                 "After moving an island, copy its artwork to the new spot on each affected texture of this material. " +
                 "Layers and masks stay editable. The old spot keeps its pixels for any island that still uses them. " +
-                "" + PaintUndoShortcut.Label + " undoes the copy across the textures and leaves the island where you moved it."),
+                "" + PaintUndoShortcut.Label + " undoes the copy across the textures and leaves the island where you moved it." +
+                UvCopyTargetsText()), // By Claude (0.50.234)
                 faces > 0 && GUI.enabled ? theme.CardLit : theme.CardImageButton)) // By Claude (0.50.141): lit while moves wait for a copy
                 RequestUvTextureCopy(false);
             GUI.enabled = previous;
@@ -376,13 +377,15 @@ namespace ClothingFitPreview
                     if (!IsClothingPaintTarget) continue;
                     var binding = ResolveClothingMask();
                     if (binding == null || !binding.CanEdit) continue;
-                    if (!binding.HasSource && !documents.ContainsKey(MaskDocumentKey(binding))) continue;
+                    if (!binding.HasSource && BlankUvCopySlot(MaskDocumentKey(binding))) continue; // By Claude (0.50.234)
                     list.Add(m); continue;
                 }
                 string property = Properties[m];
                 if (!SupportsPaintMode(material, piece, at, m)) continue;
                 // A texture slot with no image is left alone unless it already has edits.
-                if (AssignedPaintTexture(material, property) == null && !documents.ContainsKey(piece.GetInstanceID() + ":" + at + ":" + property)) continue;
+                // By Claude (0.50.234): real edits. A blank working texture made by opening an empty
+                // slot's tab (no image, untouched layers) has nothing to move, so it is left out too.
+                if (AssignedPaintTexture(material, property) == null && BlankUvCopySlot(piece.GetInstanceID() + ":" + at + ":" + property)) continue;
                 list.Add(m);
             }
             return list;
@@ -405,6 +408,7 @@ namespace ClothingFitPreview
 
             var viewed = document;
             var groupDocs = new List<TexturePaintDocument>();
+            var leftOut = new List<string>(); // By Claude (0.50.234): textures the new spot misses
             var tokens = new List<object>();
             var installs = new List<Action>();
             var restoreRegistrations = CaptureUvTextureRegistrations();
@@ -436,6 +440,11 @@ namespace ClothingFitPreview
                         if (document == null || target != piece || slot != at || mode != m || document.Property != Properties[m])
                             throw new InvalidOperationException("The selected texture could not be opened.");
                         if (groupDocs.Contains(document)) continue;
+                        // By Claude (0.50.234): a texture whose own tiling and offset put the moved island
+                        // completely outside its image (and that does not repeat) cannot show anything there.
+                        // Leave it out and copy the rest; the texture being edited still stops with an error.
+                        string miss = document != viewed ? MovedIslandMissesTexture(after, faces, moved) : null;
+                        if (miss != null) { leftOut.Add(Modes[m] + " (" + miss + ")"); continue; }
                         long extra;
                         installs.Add(PrepareMovedTexture(document, channel, before, after, faces, moved, reserved, out extra,reset));
                         groupDocs.Add(document);
@@ -446,6 +455,8 @@ namespace ClothingFitPreview
                     catch (Exception ex) { throw new InvalidOperationException(Modes[m] + ": " + ex.Message, ex); }
                 }
                 RestoreUvCopyFocus(piece, at, startMode, viewed, resume);
+                if (groupDocs.Count == 0) // By Claude (0.50.234)
+                    throw new InvalidOperationException("The moved UVs are outside every texture of this material. Left out: " + string.Join(", ", leftOut.ToArray()) + ".");
                 reset.Finish();
                 for (int i = 0; i < groupDocs.Count; i++)
                     if (groupDocs[i].InStroke || groupDocs[i].UndoToken != tokens[i])
@@ -491,6 +502,7 @@ namespace ClothingFitPreview
             }
             RefreshResizedPreviews();
             Message("Copied the island's artwork on " + groupDocs.Count + (groupDocs.Count == 1 ? " texture." : " textures.") +
+                (leftOut.Count == 0 ? "" : " Left out: " + string.Join(", ", leftOut.ToArray()) + ".") + // By Claude (0.50.234)
                 " Layers and masks are still editable. Save the project to keep your work.");
         }
 

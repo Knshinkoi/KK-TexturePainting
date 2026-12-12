@@ -339,7 +339,7 @@ namespace ClothingFitPreview
 
         private void ApplyResolution(ResolutionState state)
         {
-            unchecked { ++ResolutionRevision; }
+            unchecked { ++ResolutionRevision; ++SelectionLayoutRevision; } // By Claude (0.50.235): the master selection link no longer fits
             if (state.ChangeRoomBackup) roomBackup = state.Backup;
             Width = state.Width; Height = state.Height; Original = state.Original;
             UvBaseCoverage = state.UvBaseCoverage;

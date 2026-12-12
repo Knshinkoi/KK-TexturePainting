@@ -88,12 +88,13 @@ namespace ClothingFitPreview
         }
         private bool MultiPaintsMainColor { get { return multiMode == 0 && !mainTransparency; } }
         private TexturePaintDocument HistoryDocument { get { return MultiMeshPainting && Empty2DViewMessage!=null ? (multiTargets.Count>0?multiTargets[0].Document:null) : document; } }
-        private bool CanMultiUndo { get { return !BakeDecisionPending && multiHistory.CanUndo(HistoryDocument); } }
-        private bool CanMultiRedo { get { return !BakeDecisionPending && multiHistory.CanRedo(HistoryDocument); } }
+        private bool CanMultiUndo { get { return !BakeDecisionPending && (linkedSettings != null || multiHistory.CanUndo(HistoryDocument)); } }
+        private bool CanMultiRedo { get { return !BakeDecisionPending && linkedSettings == null && multiHistory.CanRedo(HistoryDocument); } }
         private void MultiUndo() { MoveTextureHistory(false); }
         private void MultiRedo() { MoveTextureHistory(true); }
         private void MoveTextureHistory(bool forward)
         {
+            if (linkedSettings != null) CommitLayerSettings();
             int before=TexturePaintDocument.ResolutionRevision;
             var viewedBase = document == null ? null : document.Original;
             var linkedBase = document == null || document.Companion == null ? null : document.Companion.Original;
@@ -256,6 +257,7 @@ namespace ClothingFitPreview
 
         private void LeaveMultiPainting()
         {
+            if (linkedSettings != null) CommitLayerSettings();
             if(!MultiMeshPainting)return;
             if(multiHistory.IsOpen)CancelJobs(false);
             StopEditing();
@@ -427,6 +429,7 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException(Modes[mode]+" can't be painted across meshes. Paint it in the 2D view, or turn off Paint across multiple meshes.");
             if(mode==6 || mode==7)ConfigureNormalDocument(); // By Claude (0.50.13): relief settings on every checked normal map
             if(mode!=multiMode)throw new InvalidOperationException("The checked meshes are still being prepared for "+Modes[mode]+". Try again in a moment.");
+            SyncMultiRestrictions();
             var touched=new HashSet<TexturePaintDocument>();
             AdoptCopiedMultiMaterials(); // By Claude (0.43.12)
             foreach(var item in multiTargets)
@@ -437,7 +440,7 @@ namespace ClothingFitPreview
                     throw new InvalidOperationException("Choose an unlocked, visible layer on each checked texture.");
                 // By Claude (0.50.109): one stroke paints either layers or masks, never a mix.
                 if(item.Document.ActiveIsMask!=document.ActiveIsMask)
-                    throw new InvalidOperationException(document.ActiveIsMask ? "Some checked textures are set to paint on their layer. Turn on Link layer creation and deletion, or choose Paint on: Mask on each checked texture."
+                    throw new InvalidOperationException(document.ActiveIsMask ? "Some checked textures are set to paint on their layer. Turn on Link layer creation, deletion and settings, or choose Paint on: Mask on each checked texture."
                         : "Some checked textures are set to paint on a mask. Choose Paint on: Layer on each of them first.");
                 touched.Add(item.Document);
             }
@@ -502,7 +505,7 @@ namespace ClothingFitPreview
                 SetMultiSurfaceMapping(item.Surface, item.Original, item.Property, item.Source, item.Mask);
                 BindPaintFaceSelection(item.Document, item.Renderer, item.Slot, item.Original, item.Surface);
             }
-            SyncMultiRestrictions(); // By Claude (0.43.89): each mesh limited to its own selected faces
+            SyncMultiRestrictions();
             try { ApplyCheckedAlphaCutouts(); }
             catch (Exception ex)
             {

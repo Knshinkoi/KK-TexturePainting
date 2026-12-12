@@ -22,6 +22,15 @@ namespace ClothingFitPreview
         // By Claude (0.43.63): which side of the face was clicked (+1 along the face's
         // winding normal, -1 against it): the outside of the fabric at this point.
         internal float Side = 1f;
+        // By Claude (0.50.238): a point of a path drawn in the 2D view: a spot on the texture (0-1 UV),
+        // not on the mesh. World is then (u, v, 0).
+        internal bool Flat;
+        internal Vector2 Uv;
+
+        internal static PaintPathPoint FromUv(Vector2 uv)
+        {
+            return new PaintPathPoint { Flat = true, Uv = new Vector2(Mathf.Clamp01(uv.x), Mathf.Clamp01(uv.y)) };
+        }
 
         internal static PaintPathPoint FromHit(TexturePaintSurface surface, TexturePaintSurface.Hit hit)
         {
@@ -38,6 +47,7 @@ namespace ClothingFitPreview
         {
             get
             {
+                if (Flat) return true;
                 var s = Surface;
                 if (s == null || s.Triangles == null || s.Positions == null || Face < 0 || Face * 3 + 2 >= s.Triangles.Length) return false;
                 return s.Triangles[Face * 3] == A && s.Triangles[Face * 3 + 1] == B && s.Triangles[Face * 3 + 2] == C &&
@@ -56,7 +66,7 @@ namespace ClothingFitPreview
         // Where the point is now: it follows the cloth as the surface is updated.
         internal Vector3 World
         {
-            get { var p = Surface.Positions; return p[A] * Bary.x + p[B] * Bary.y + p[C] * Bary.z; }
+            get { if (Flat) return new Vector3(Uv.x, Uv.y, 0); var p = Surface.Positions; return p[A] * Bary.x + p[B] * Bary.y + p[C] * Bary.z; }
         }
     }
 
@@ -74,6 +84,8 @@ namespace ClothingFitPreview
         // only used when the path is closed. Always one segment per point.
         internal readonly List<PaintPathSegment> Segments = new List<PaintPathSegment>();
         internal bool Closed;
+        // By Claude (0.50.238): drawn in the 2D view (there is only ever one path, on the model or in 2D).
+        internal bool Flat { get { return Points.Count > 0 && Points[0].Flat; } }
 
         internal int SegmentCount { get { return Points.Count < 2 ? 0 : Closed ? Points.Count : Points.Count - 1; } }
         internal void Clear() { Points.Clear(); Segments.Clear(); Closed = false; }
@@ -150,6 +162,16 @@ namespace ClothingFitPreview
 
     internal static class PaintPathCurve
     {
+        // By Claude (0.50.241): how close in front of a path handle something may be and still count as touching
+        // it (its own face and the neighbouring ones at grazing angles): half the face's average edge, at most 2%
+        // of the distance to the camera, so a real layer over the handle still hides it.
+        internal static float HandleAllowance(Vector3 a, Vector3 b, Vector3 c, float distance)
+        {
+            float edge = ((b - a).magnitude + (c - b).magnitude + (a - c).magnitude) / 3f;
+            if (float.IsNaN(edge) || float.IsInfinity(edge) || !(distance > 0)) return 0;
+            return Mathf.Min(edge * .5f, distance * .02f);
+        }
+
         internal static Vector3 Barycentric(Vector3 p, Vector3 a, Vector3 b, Vector3 c)
         {
             Vector3 ab = b - a, ac = c - a, ap = p - a;

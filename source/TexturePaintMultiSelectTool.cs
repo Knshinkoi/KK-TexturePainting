@@ -98,7 +98,7 @@ namespace ClothingFitPreview
                 samples.Add(sample);
                 // By Claude (0.50.2): the 3D mirror selects the other side too (on whichever checked mesh is there).
                 TexturePaintSurface.Hit mirror; TexturePaintSurface mirrorOwner;
-                if (showMirror && MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner))
+                if (showMirror && MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner, brushSource:ownerSurface))
                     samples.Add(new PaintSample { Hit = mirror, OwnerSurface = mirrorOwner, View = TexturePaintSurface.ReflectPoint(camera.transform.position, MirrorOrigin, MirrorNormal), Radius = worldRadius });
             }
             QueueMultiSelectionDabs(samples);

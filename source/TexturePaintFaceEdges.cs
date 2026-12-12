@@ -16,6 +16,7 @@ namespace ClothingFitPreview
         private void RenderFaceSelectionEdges(Camera camera)
         {
             if (paintIdle) return; // By Claude (0.50.228): the window is closed and nothing needs the plugin
+            if (showLiningPreview) RenderLiningPreview(camera);
             if (disposed || !enabled || !textureGeometryReady || !CanEditTarget || originalShown ||
                 UvEditing || pickingScreenColor || picker.IsOpen || !camera || camera != Camera.main ||
                 faceEdgeDisplayFailed) return;
@@ -24,6 +25,7 @@ namespace ClothingFitPreview
             {
                 visibleFaceEdgeMeshes.Clear();
                 bool showAll = tool == 2 && SelectingFacesOrIslands && alwaysShowEdges;
+                if (!showAll && selectedEdgeColor.a <= 0f) return;
                 if (showAll || tool == 2 || restrict) DrawEdgesFrom(surface, showAll);
                 if (PaintAcrossCheckedMeshes)
                 {
@@ -95,6 +97,7 @@ namespace ClothingFitPreview
         private void DrawFaceEdgePass(int submesh, Color color, float opacity, CompareFunction depth, Matrix4x4 offset)
         {
             color.a *= opacity;
+            if (color.a <= 0f) return;
             faceEdgeMaterial.SetColor("_Color", color);
             faceEdgeMaterial.SetFloat("unity_GUIZTestMode", (float)depth);
             if (!faceEdgeMaterial.SetPass(0)) return;

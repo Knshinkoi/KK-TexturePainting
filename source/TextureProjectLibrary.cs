@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 
@@ -95,7 +95,45 @@ namespace ClothingFitPreview
                 }
                 if (r.BaseStream.Position!=r.BaseStream.Length) throw new IOException("Invalid project folder catalog.");
             }
+            library.FollowRenamedProjects();
             return library;
+        }
+
+        // Explorer can rename a project while both hosts are closed. Prefer its recorded
+        // location when a user has made a copy, and only follow an unambiguous identity.
+        private void FollowRenamedProjects()
+        {
+            var missing = new Dictionary<Guid,string>();
+            foreach (var pair in placements)
+                if (ReadableIdentity(Path.Combine(Root, pair.Key)) != pair.Value.Identity)
+                    missing[pair.Value.Identity] = pair.Key;
+            if (missing.Count == 0) return;
+            var found = new Dictionary<Guid,string>();
+            foreach (string path in Directory.GetDirectories(Root))
+            {
+                if (!File.Exists(Path.Combine(path, "project.cfindex"))) continue;
+                Guid id = ReadableIdentity(path);
+                if (missing.ContainsKey(id))
+                    found[id] = found.ContainsKey(id) ? null : Path.GetFileName(path);
+            }
+            var moves = new Dictionary<string,Placement>(StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in found)
+                if (pair.Value != null) moves[pair.Value] = placements[missing[pair.Key]];
+            foreach (var pair in found)
+                if (pair.Value != null) placements.Remove(missing[pair.Key]);
+            foreach (var pair in moves) placements[pair.Key] = pair.Value;
+        }
+
+        private static Guid ReadableIdentity(string path)
+        {
+            try { return Identity(path, false); }
+            catch (IOException) { return Guid.Empty; }
+            catch (UnauthorizedAccessException) { return Guid.Empty; }
+        }
+
+        internal static IDisposable LockCatalog(string root)
+        {
+            return new FileStream(Path.Combine(root,Catalog+".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
 
         private static int ReadCount(BinaryReader r)
@@ -115,28 +153,47 @@ namespace ClothingFitPreview
         private TextureProjectLibrary Change(Action<TextureProjectLibrary> edit, bool checkRevision)
         {
             Directory.CreateDirectory(Root);
-            using (new FileStream(Path.Combine(Root,Catalog+".lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+            using (LockCatalog(Root))
             {
                 TextureProjectLibrary current=Load(Root);
                 if (checkRevision && current.revision != revision) throw new IOException("The project folders changed. Refresh the list and try again.");
                 edit(current);
-                current.revision=Guid.NewGuid();
-                string file=Path.Combine(Root,Catalog), temp=file+"."+current.revision.ToString("N")+".tmp";
-                try
-                {
-                    using (var w=new BinaryWriter(new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)))
-                    {
-                        if (current.folders.Count>MaxCount || current.placements.Count>MaxCount) throw new IOException("The project folder catalog is full.");
-                        w.Write(Magic); w.Write(current.revision.ToByteArray()); w.Write(current.folders.Count);
-                        foreach (Folder f in current.folders.Values) { w.Write(f.Id.ToByteArray()); w.Write(f.Parent.ToByteArray()); w.Write(f.Name); }
-                        w.Write(current.placements.Count);
-                        foreach (var p in current.placements) { w.Write(p.Key); w.Write(p.Value.Folder.ToByteArray()); w.Write(p.Value.Identity.ToByteArray()); }
-                    }
-                    if (File.Exists(file)) File.Replace(temp,file,null); else File.Move(temp,file);
-                }
-                finally { if (File.Exists(temp)) File.Delete(temp); }
+                current.WriteCatalog();
                 return current;
             }
+        }
+
+        // Called with the catalog lock held. If Windows refuses the directory move,
+        // discovery resolves the same identity back to its original path on refresh.
+        internal static void RecordRename(string root,string source,string name)
+        {
+            if (!File.Exists(Path.Combine(root,Catalog))) return;
+            TextureProjectLibrary library=Load(root);
+            string oldName=Path.GetFileName(source);
+            Placement place;
+            if (!library.placements.TryGetValue(oldName,out place) || place.Identity!=Identity(source,false)) return;
+            library.placements.Remove(oldName);
+            library.placements[name]=place;
+            library.WriteCatalog();
+        }
+
+        private void WriteCatalog()
+        {
+            revision=Guid.NewGuid();
+            string file=Path.Combine(Root,Catalog), temp=file+"."+revision.ToString("N")+".tmp";
+            try
+            {
+                using (var w=new BinaryWriter(new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)))
+                {
+                    if (folders.Count>MaxCount || placements.Count>MaxCount) throw new IOException("The project folder catalog is full.");
+                    w.Write(Magic); w.Write(revision.ToByteArray()); w.Write(folders.Count);
+                    foreach (Folder f in folders.Values) { w.Write(f.Id.ToByteArray()); w.Write(f.Parent.ToByteArray()); w.Write(f.Name); }
+                    w.Write(placements.Count);
+                    foreach (var p in placements) { w.Write(p.Key); w.Write(p.Value.Folder.ToByteArray()); w.Write(p.Value.Identity.ToByteArray()); }
+                }
+                if (File.Exists(file)) File.Replace(temp,file,null); else File.Move(temp,file);
+            }
+            finally { if (File.Exists(temp)) File.Delete(temp); }
         }
 
         private static bool ValidName(string name)
@@ -211,7 +268,7 @@ namespace ClothingFitPreview
             foreach (string key in remove) placements.Remove(key);
         }
 
-        private static Guid Identity(string folder,bool create)
+        internal static Guid Identity(string folder,bool create)
         {
             string marker=Path.Combine(folder,IdentityFile);
             if (File.Exists(marker))

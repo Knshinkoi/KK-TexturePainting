@@ -147,7 +147,8 @@ namespace ClothingFitPreview
         private TextureNoiseBake.Settings NoiseInk(int targetMode)
         {
             var ink=new TextureNoiseBake.Settings { UseGrainColor=noiseUseColor && CanChooseGrainColor(targetMode), GrainColor=noiseColor,
-                Seed=noiseSeed, Size=noiseSize, Stretch=noiseStretch, Angle=noiseAngle,
+                Seed=noiseSeed, Size=noisePattern==1 ? noiseCellSize : noiseSize, Stretch=noiseStretch, Angle=noiseAngle,
+                Pattern=noisePattern, CellDraw=noiseCellDraw, CellLine=noiseCellLine, Irregularity=noiseIrregular, // By Claude (0.50.245)
                 Strength=noiseStrength, Channels=7, Kind=TextureNoiseBake.Ink.Channels, Linear=QualitySettings.activeColorSpace==ColorSpace.Linear };
             if (NormalMode(targetMode)) ink.Kind=TextureNoiseBake.Ink.Normal;
             else if (targetMode==OverlayMode) ink.Kind=TextureNoiseBake.Ink.Overlay;

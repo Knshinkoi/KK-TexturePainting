@@ -143,17 +143,40 @@ namespace ClothingFitPreview
 
     internal sealed partial class TexturePaintingPanel
     {
-        private bool taperedInk;
+        private int dirtStyle;
+        private bool taperedInk { get { return dirtStyle == 1; } }
+        private bool CreaseShadows { get { return dirtStyle == 2; } }
+        private bool creaseMesh = true;
+        private float creaseRadiusMm = 8f, creaseThreshold = 6f;
+        private float creaseIgnoreDetailMm = 1f;
+        private bool CreaseUsesMaps { get { return bakeNormalMap[BakeCavity] || bakeDetailNormalMap[BakeCavity]; } }
+        private bool HasCreaseSource { get { return creaseMesh || bakeNormalMap[BakeCavity] || bakeDetailNormalMap[BakeCavity]; } }
         private float inkCreaseAngle = 28, inkTaperMm = 12;
 
         private static readonly GUIContent[] DirtStyle = {
             new GUIContent("Soft dirt", "Shade the hollows of folds with a soft band."),
-            new GUIContent("Tapered ink", "Draw a sharp line along strong creases. Open ends narrow into points; joined lines keep their width.")
+            new GUIContent("Tapered ink", "Draw a sharp line along strong creases. Open ends narrow into points; joined lines keep their width."),
+            new GUIContent("Crease shadows", "Paint sharp shadows where the surface bends inward, such as the grooves between muscles.")
         };
 
         private void DrawInkSettings(UiTheme theme)
         {
-            taperedInk = GUILayout.Toolbar(taperedInk ? 1 : 0, DirtStyle, theme.BakeSetting) == 1;
+            dirtStyle = GUILayout.Toolbar(dirtStyle, DirtStyle, theme.BakeSetting);
+            if (CreaseShadows)
+            {
+                GUILayout.BeginHorizontal();
+                creaseMesh = GUILayout.Toggle(creaseMesh, new GUIContent("Mesh shape", "Use folds in the shape of the selected mesh."));
+                bakeNormalMap[BakeCavity] = GUILayout.Toggle(bakeNormalMap[BakeCavity], new GUIContent("Normal map", "Include grooves in the material's normal map."));
+                bakeDetailNormalMap[BakeCavity] = GUILayout.Toggle(bakeDetailNormalMap[BakeCavity], new GUIContent("Detail normal map", "Include grooves in the material's detail normal map."));
+                GUILayout.EndHorizontal();
+                if (CreaseUsesMaps)
+                    creaseIgnoreDetailMm = PatternSlider("Ignore fine detail", creaseIgnoreDetailMm, 0f, 5f, .1f, Mm(creaseIgnoreDetailMm),
+                        "Average nearby normal-map directions before finding creases. Raise this to suppress fine hatching. Zero uses the original detail.", theme);
+                creaseRadiusMm = Mathf.Round(PaintSlider("Crease scale", creaseRadiusMm, 1, 30, " mm",
+                    "The distance used to measure a fold. Increase it to pick up broader grooves.", theme, false));
+                creaseThreshold = Mathf.Round(PaintSlider("Crease threshold", creaseThreshold, 1, 60, "°",
+                    "Raise this to leave paint only in the deepest corners. Lower it to include shallower folds.", theme, false));
+            }
             if (!taperedInk) return;
             inkCreaseAngle = Mathf.Round(PaintSlider("Minimum crease angle", inkCreaseAngle, 5, 120, "°",
                 "The tightness a fold needs before it gets a line. Raise this to ink only strong folds.", theme, false));

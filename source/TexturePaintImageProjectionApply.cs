@@ -25,6 +25,8 @@ namespace ClothingFitPreview
             internal ImagePlacement Placement;
             internal int Revision;
             internal ImageProjector.Frame Frame;
+            internal int SettingsKey;
+            internal ulong SelectionKey;
             internal int Bits;
             internal bool Single, Normal, OverAlpha, InSelection, Grouped;
             internal ModelBrushBox Box;
@@ -171,10 +173,10 @@ namespace ClothingFitPreview
             var run = projectionCommit;
             if (run == null) return false;
             if (placement != run.Placement || placement.Projector == null) { projectionCommit = null; return false; }
-            if (placement.Projector.Revision != run.Revision)
+            if (placement.Projector.Revision != run.Revision || run.SettingsKey != ProjectionSettingsKey() || !ProjectionSelectionCurrent(run))
             {
                 projectionCommit = null;
-                Message("The image moved while it was being projected, so nothing was placed. Press Place again.");
+                Message("The image or its settings changed. Nothing was placed. Press Place again.");
                 return false;
             }
             if (Busy || gesture || finishStroke || multiHistory.IsOpen) return false; // wait for the job queue to empty
@@ -191,8 +193,7 @@ namespace ClothingFitPreview
             if (Busy || gesture || finishStroke || multiHistory.IsOpen) throw new InvalidOperationException("Let the current paint operation finish before projecting the image.");
             if (placementInSelection && !ProjectionSelectionReady)
                 throw new InvalidOperationException("The selection is empty. Select faces, brush an area or select colors, or turn off Only inside the selection.");
-            if (projectionReview != null && projectionReview.Run.Revision == p.Projector.Revision &&
-                projectionReview.Run.Placement == p && projectionReviewRevision == ProjectionSettingsKey())
+            if (ProjectionReviewCurrent)
             { CommitProjection(projectionReview.Run); return; }
             projectionReview = null;
             Camera camera = Camera.main;
@@ -201,10 +202,13 @@ namespace ClothingFitPreview
             var view = ImageProjector.View(frame);
             bool grouped = PaintAcrossCheckedMeshes;
             // By Claude (0.50.171): a wrap already reaches every surface in its band, linings included.
+            bool only = ProjectionLiningApplies && LiningPreferences.Only;
+            if (only && p.Projector.Reach != ImageProjectionReach.Visible)
+                throw new InvalidOperationException("Lining only needs What the projector sees. Check the preview and press Place again.");
             float lining = ProjectionLiningApplies && LiningPreferences.Enabled && p.Projector.Reach != ImageProjectionReach.Wrap ? LiningPreferences.Millimeters * .001f : 0f;
             var b = new ModelBrushBox { Project = activeProject, Renderer = target, Material = SourceMaterial(), Slot = slot, Viewed = document, Camera = camera,
                 View = view, Footprint = view.Box, Grouped = grouped, Mirror = showMirror && PaintRoot,
-                Paint = new DragPaintSettings { LiningMaximum = lining } };
+                Paint = new DragPaintSettings { LiningMaximum = lining, LiningOnly = only } };
             if (b.Mirror)
             {
                 b.MirrorOrigin = MirrorOrigin; b.MirrorNormal = MirrorNormal;
@@ -225,10 +229,12 @@ namespace ClothingFitPreview
                 b.Blockers = new List<MultiBlocker>(singleBlockers);
             }
             if (b.Targets.Count == 0) throw new InvalidOperationException("No visible painting target can take the image.");
+            if (!PrepareBoxLining(b)) return;
             int bits = ChannelBits;
             var run = new ImageProjectionRun { Placement = p, Revision = p.Projector.Revision, Frame = frame, Bits = bits, Box = b, Grouped = grouped,
                 Single = SingleChannelBits(bits) && !p.NormalImage, Normal = p.NormalImage, OverAlpha = (bits & 8) != 0 && !SingleChannelBits(bits),
-                InSelection = placementInSelection };
+                InSelection = placementInSelection, SettingsKey = ProjectionSettingsKey(),
+                SelectionKey = placementInSelection ? ProjectionSelectionKey(ProjectionSurfaces()) : 0 };
             b.Projection = run;
             run.Reach = p.Projector.Reach; // By Claude (0.50.171)
             if (b.Mirror)
@@ -237,10 +243,16 @@ namespace ClothingFitPreview
                 run.MirrorSplit = true; run.MirrorOrigin = split.Origin; run.MirrorNormal = split.Normal; run.MirrorSide = split.Side;
             }
             long bytes = 0;
-            bool anySelected = false;
             foreach (var t in b.Targets)
             {
                 var doc = t.Doc;
+                // Keep all geometry for depth, lining and shared-UV checks, but don't
+                // allocate paint buffers or require spare layers on excluded textures.
+                if (run.InSelection && !HasProjectionSelection(t.Geometry, doc))
+                {
+                    run.Excluded.Add(t);
+                    continue;
+                }
                 if (doc.Layers.Count >= TexturePaintDocument.MaxLayers)
                     throw new InvalidOperationException(LinkedTargetName(doc) + " already has 16 layers. Free a layer or uncheck it first.");
                 if (doc.InStroke) throw new InvalidOperationException("Finish the current stroke first.");
@@ -251,23 +263,18 @@ namespace ClothingFitPreview
                     texture = new ProjectedTexture { Document = doc, Width = doc.Width, Height = doc.Height,
                         Columns = (doc.Width + TexturePaintDocument.TileSize - 1) / TexturePaintDocument.TileSize };
                     run.Textures.Add(doc, texture);
-                    bytes += (long)doc.Width * doc.Height * (placementInSelection ? 2 : 1);
+                    bytes += (long)doc.Width * doc.Height * (run.InSelection ? 2 : 1);
+                    if (run.InSelection) texture.Pixels = ProjectionPixels(doc);
                 }
                 if (!run.Normals.ContainsKey(t.Geometry.Surface))
                 {
                     run.Normals.Add(t.Geometry.Surface, BakeMore.PointNormals(t.Geometry.Positions, null, t.Geometry.Triangles));
                     bytes += t.Geometry.Positions.LongLength * 12;
                 }
-                if (!placementInSelection) continue;
-                // Only inside the selection: selected faces and/or the pixel selection, their overlap
-                // when both exist. A target with no selection at all is left out (as bakes do).
-                bool faces = t.Geometry.SelectedFaces.Count > 0;
-                bool pixels = doc.ColorSelectionEnabled && doc.ColorSelectionCount > 0 && doc.ColorSelectionMask != null;
-                if (faces) run.AllowedFaces[t] = new HashSet<int>(t.Geometry.SelectedFaces);
-                if (pixels) texture.Pixels = doc.ColorSelectionMask;
-                if (!faces && !pixels) run.Excluded.Add(t); else anySelected = true;
+                if (run.InSelection && t.Geometry.SelectedFaces.Count > 0)
+                    run.AllowedFaces[t] = new HashSet<int>(t.Geometry.SelectedFaces);
             }
-            if (placementInSelection && !anySelected) throw new InvalidOperationException("None of the checked painting targets has a selection.");
+            if (run.Textures.Count == 0) throw new InvalidOperationException("None of the checked painting targets has a selection.");
             EnsureWorkspaceGrowth(bytes);
             foreach (var texture in run.Textures.Values)
             {
@@ -285,7 +292,7 @@ namespace ClothingFitPreview
         private bool ProjectionRunCurrent(ImageProjectionRun run)
         {
             return projectionRun == run && placement == run.Placement && placement.Projector != null &&
-                placement.Projector.Revision == run.Revision && active && enabled;
+                placement.Projector.Revision == run.Revision && run.SettingsKey == ProjectionSettingsKey() && active && enabled;
         }
 
         private IEnumerable<int> RunImageProjection(ImageProjectionRun run)
@@ -313,8 +320,12 @@ namespace ClothingFitPreview
                         { if (!ProjectionRunCurrent(run)) yield break; yield return step; }
                     yield return 1;
                 }
-                var passes = new List<KeyValuePair<bool, bool>> { new KeyValuePair<bool, bool>(false, false) };
-                if (b.Mirror) passes.Add(new KeyValuePair<bool, bool>(true, false));
+                var passes = new List<KeyValuePair<bool, bool>>();
+                if (!b.LiningOnly)
+                {
+                    passes.Add(new KeyValuePair<bool, bool>(false, false));
+                    if (b.Mirror) passes.Add(new KeyValuePair<bool, bool>(true, false));
+                }
                 if (b.Paint.LiningMaximum > 0f)
                 {
                     passes.Add(new KeyValuePair<bool, bool>(false, true));
@@ -340,7 +351,7 @@ namespace ClothingFitPreview
                             }
                     }
                 b.Depth = null;
-                if (!ProjectionRunCurrent(run)) yield break;
+                if (!ProjectionRunCurrent(run) || !ProjectionSelectionCurrent(run)) yield break;
                 ProjectionReview review = null;
                 try { review = FindProjectionShares(run); }
                 catch (Exception ex) { Message("Could not check shared texture space: " + ex.Message); }
@@ -498,6 +509,12 @@ namespace ClothingFitPreview
             if (targetsWithLayers.Count == 0)
             {
                 projectionReview = null;
+                if (run.Box.LiningOnly)
+                {
+                    if (run.Box.Paint.LiningBlocked) NoteSharedLining();
+                    else NoteLiningMiss();
+                    return;
+                }
                 throw new InvalidOperationException(run.InSelection
                     ? "The image does not reach any selected part of the checked targets. Move it over the selection first."
                     : "The image does not reach any visible part of the painting targets. Move it onto the model first.");

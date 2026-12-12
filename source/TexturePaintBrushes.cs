@@ -26,9 +26,10 @@ namespace ClothingFitPreview
         private void DrawSettingsBrushPreview(Rect area, TextureBrushShape shape, string caption, UiTheme theme)
         {
             if (Event.current.type != EventType.Repaint) return;
+            float previewAspect = StretchDrawing ? 1f : brushAspect;
             bool original = tool == 0 && mode != ClothingMaskMode && (ChannelBits & 7) != 0 &&
                 (mode != 1 || unlockAlphaColors) && shape != null && shape.HasColors;
-            if (!settingsBrushPreview || settingsPreviewShape != shape || settingsPreviewSoftness != softness || settingsPreviewAspect != brushAspect || settingsPreviewOriginalColors != original || settingsPreviewFlipped != brushFlipped || (original && settingsPreviewSaturation != brushSaturation))
+            if (!settingsBrushPreview || settingsPreviewShape != shape || settingsPreviewSoftness != softness || settingsPreviewAspect != previewAspect || settingsPreviewOriginalColors != original || settingsPreviewFlipped != brushFlipped || (original && settingsPreviewSaturation != brushSaturation))
             {
                 if (!settingsBrushPreview)
                 {
@@ -37,10 +38,10 @@ namespace ClothingFitPreview
                     settingsBrushPreview.wrapMode = TextureWrapMode.Clamp;
                 }
                 var pixels = new Color32[128*128];
-                var filter = shape == null ? default(TextureBrushShape.Filter) : shape.PrepareFilter(Mathf.Max(shape.Width,shape.Height)/128f*Mathf.Max(brushAspect,1f/brushAspect));
+                var filter = shape == null ? default(TextureBrushShape.Filter) : shape.PrepareFilter(Mathf.Max(shape.Width,shape.Height)/128f*Mathf.Max(previewAspect,1f/previewAspect));
                 for (int y=0; y<128; y++) for (int x=0; x<128; x++)
                 {
-                    float u=((x+.5f)/64-1)/Mathf.Min(1f,brushAspect), v=((y+.5f)/64-1)/Mathf.Min(1f,1f/brushAspect);
+                    float u=((x+.5f)/64-1)/Mathf.Min(1f,previewAspect), v=((y+.5f)/64-1)/Mathf.Min(1f,1f/previewAspect);
                     if (brushFlipped) u=-u;
                     float distance=Mathf.Sqrt(u*u+v*v);
                     byte r=255, g=255, b=255;
@@ -50,7 +51,7 @@ namespace ClothingFitPreview
                     pixels[y*128+x]=new Color32(r,g,b,(byte)Mathf.RoundToInt(255*coverage));
                 }
                 settingsBrushPreview.SetPixels32(pixels); settingsBrushPreview.Apply(false,false);
-                settingsPreviewShape=shape; settingsPreviewSoftness=softness; settingsPreviewAspect=brushAspect; settingsPreviewOriginalColors=original; settingsPreviewSaturation=brushSaturation; settingsPreviewFlipped=brushFlipped;
+                settingsPreviewShape=shape; settingsPreviewSoftness=softness; settingsPreviewAspect=previewAspect; settingsPreviewOriginalColors=original; settingsPreviewSaturation=brushSaturation; settingsPreviewFlipped=brushFlipped;
             }
             GUI.BeginGroup(area);
             Matrix4x4 previous=GUI.matrix; Color previousColor=GUI.color;
@@ -82,20 +83,21 @@ namespace ClothingFitPreview
         private TextureBrushShape aspectShape, aspectSource;
         private float cachedAspect, cachedSoftness;
         private bool cachedFlip;
-        private TextureBrushShape StrokeShape(bool groupStroke=false)
+        private TextureBrushShape StrokeShape(bool groupStroke=false, bool originalAspect=false)
         {
-            bool naturalAspect = Mathf.Abs(brushAspect - 1f) < .001f;
+            float aspect = originalAspect ? 1f : brushAspect;
+            bool naturalAspect = Mathf.Abs(aspect - 1f) < .001f;
             // A circle is unchanged by flipping. Keep it on the distance-based
             // round path even when Flip remains selected from an image brush.
             if (brushShape == null && naturalAspect) return null;
             float saturation = (groupStroke ? GroupBrushHasColors : UsesOriginalBrushColors) ? brushSaturation : 1f;
             if (naturalAspect && saturation == 1f && !brushFlipped) return brushShape;
-            if (aspectShape != null && aspectSource == brushShape && cachedAspect == brushAspect && cachedSoftness == softness && cachedSaturation == saturation && cachedFlip == brushFlipped) return aspectShape;
+            if (aspectShape != null && aspectSource == brushShape && cachedAspect == aspect && cachedSoftness == softness && cachedSaturation == saturation && cachedFlip == brushFlipped) return aspectShape;
             // By Claude (0.43.74): the stroke copy is square (the footprint), so proportions stay.
             int width = brushShape == null ? 256 : brushShape.Side;
             int height = width;
             byte[] rgba = new byte[width * height * 4];
-            float xScale = Mathf.Min(1f, brushAspect), yScale = Mathf.Min(1f, 1f / brushAspect);
+            float xScale = Mathf.Min(1f, aspect), yScale = Mathf.Min(1f, 1f / aspect);
             bool original = brushShape != null && brushShape.HasColors;
             var filter = brushShape == null ? default(TextureBrushShape.Filter) : brushShape.PrepareFilter(Mathf.Max(1f / xScale, 1f / yScale));
             for (int y = 0; y < height; y++)
@@ -130,7 +132,7 @@ namespace ClothingFitPreview
                 }
             aspectShape = new TextureBrushShape(width, height, rgba, original);
             if (brushShape != null) { aspectShape.IsRelief = brushShape.IsRelief; aspectShape.SignedRelief = brushShape.SignedRelief; aspectShape.ReliefDepth = brushShape.ReliefDepth; } // By Claude (0.43.69)
-            aspectSource = brushShape; cachedAspect = brushAspect; cachedSoftness = softness; cachedSaturation = saturation; cachedFlip = brushFlipped;
+            aspectSource = brushShape; cachedAspect = aspect; cachedSoftness = softness; cachedSaturation = saturation; cachedFlip = brushFlipped;
             return aspectShape;
         }
         private float brushRotation,brushSpacing=.25f,imageSpacing=1.6f;
@@ -225,6 +227,12 @@ namespace ClothingFitPreview
         private void DrawBrushSettings(UiTheme theme, bool pathArtwork = false)
         {
             if(tool==2||tool==3)return;
+            if (StretchDrawing)
+            {
+                brushRotation = PaintSlider("Brush rotation", brushRotation, -180, 180, "°", "Rotate the stretched brush around its center.", theme);
+                if (GUILayout.Button(new GUIContent("Reset rotation", "Return the brush rotation to 0 degrees."), GUILayout.Width(125))) brushRotation = 0f;
+                return;
+            }
             if(toolbarFlow)
             {
                 // By Claude (0.43.30): in the toolbar each slider is followed by its own reset button.
@@ -246,21 +254,18 @@ namespace ClothingFitPreview
                 brushAspect = (float)Math.Pow(2, aspectPosition);
                 brushRotation=PaintSlider("Brush rotation",brushRotation,-180,180,"°","Rotate the current brush shape around its center. A circular round brush looks the same at every angle; changing its proportions makes the rotation visible.",theme);
             }
+            if (Spraying || (DrawingMode && brushShape == null)) return;
             if (pathArtwork)
                 pathRepeatSpacing = PaintSlider("Repeat spacing", pathRepeatSpacing * 100, 25, 500, "% of stamp size",
                     "Distance between stamp centers along the fabric. At 100% they are one stamp size apart.", theme) / 100;
             else if(brushShape!=null)
             {
-                bool spacingLive=GUI.enabled;GUI.enabled=spacingLive&&!Spraying; // By Claude (0.43.96): Spray places its own dots
-                imageSpacing=PaintSlider("Image spacing",imageSpacing*100,150,500,"% of image width","Distance between separate image impressions while dragging. Click once for one image; holding still adds no paint. The minimum leaves a gap.",theme)/100;
-                GUI.enabled=spacingLive;
-                GUILayout.Label(new GUIContent("Click once for one impression. Drag to repeat with gaps; holding still adds no paint.","Image spacing measures how far you move before another impression is placed. The minimum keeps separate images from becoming a continuous brush stroke."),theme.MeshDetail);
+                imageSpacing=PaintSlider("Image spacing",imageSpacing*100,150,500,"% of image width",DrawingMode ? "Distance between brush impressions along the stroke or outline." : "Distance between separate image impressions while dragging. Click once for one image. Holding still adds no paint.",theme)/100;
+                if (!DrawingMode) GUILayout.Label(new GUIContent("Click once for one impression. Drag to repeat with gaps; holding still adds no paint.","Image spacing measures how far you move before another impression is placed. The minimum keeps separate images from becoming a continuous brush stroke."),theme.MeshDetail);
             }
             else
             {
-                bool spacingLive=GUI.enabled;GUI.enabled=spacingLive&&!Spraying; // By Claude (0.43.96): Spray places its own dots
                 brushSpacing=PaintSlider("Brush spacing",brushSpacing*100,5,150,"% of brush radius","Distance between the small round marks that make up a stroke. Smaller spacing makes a more continuous line and requires more painting work.",theme)/100;
-                GUI.enabled=spacingLive;
                 // By Claude (0.43.34)
                 if(toolChips)return; // By Claude (0.43.84): a chip in the Paint tools card
                 bool smoothEdges=GUILayout.Toggle(PaintEdgePreferences.Smooth,new GUIContent("Smooth brush edges","Blend the edge of the round brush across about one texture pixel, the way drawing programs do. Small and hard brushes then paint clean, soft lines instead of jagged pixel steps. Turn off for a pixel-sharp edge. Works the same in 3D, in the 2D view and when painting several meshes."));

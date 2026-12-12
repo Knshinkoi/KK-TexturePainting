@@ -315,11 +315,21 @@ namespace ClothingFitPreview
             Vector2[] v=second!=null || (binding!=null && binding.Second!=null)?source.uv2:null, b=v;
             bool restoreNormals=third==null && binding!=null && (binding.Third!=null || binding.PreviewUntil>0);
             Vector3[] sourceNormals=third!=null || restoreNormals?source.normals:null, c=sourceNormals;
-            if ((first!=null && !ClothingUvPatch.TryApply(first,u,false,out a)) ||
-                (second!=null && !ClothingUvPatch.TryApply(second,v,false,out b)) ||
-                (third!=null && !ClothingNormalPatch.TryApply(third,sourceNormals,out c)))
+            // By Claude (0.50.233): each saved edit is checked on its own. One that no longer fits
+            // this mesh (Primary UVs, Secondary UVs or normals) is left off and reported, and the
+            // others still apply. Before, one misfit silently dropped all three (a moved UV island
+            // then read its old, padded spot), and editing showed "belong to a different layout".
+            bool fit0=first==null || ClothingUvPatch.TryApply(first,u,false,out a);
+            bool fit1=second==null || ClothingUvPatch.TryApply(second,v,false,out b);
+            bool fitN=third==null || ClothingNormalPatch.TryApply(third,sourceNormals,out c);
+            if(!fit0)a=u;
+            if(!fit1)b=v;
+            if(!fitN)c=sourceNormals;
+            if(!fit0 || !fit1 || !fitN)
+                ReportSavedEditMisfit(renderer,key,fit0?null:first,u,fit1?null:second,v,fitN?null:third,sourceNormals);
+            bool use0=first!=null && fit0, use1=second!=null && fit1, useN=third!=null && fitN;
+            if(!use0 && !use1 && !useN)
             {
-                if(force)throw new InvalidOperationException("The saved UVs or normals belong to a different layout.");
                 if(binding!=null)Release(renderer,binding);
                 return;
             }
@@ -328,7 +338,7 @@ namespace ClothingFitPreview
             if(newBinding || (morphs && !SameBytes(binding.Third,third)))
             {
                 if(newBinding) binding=new Binding{Renderer=renderer,Source=source};
-                ReplaceCopy(binding,first!=null?a:null,second!=null?b:null,sourceNormals,third!=null?c:null);
+                ReplaceCopy(binding,use0?a:null,use1?b:null,sourceNormals,useN?c:null);
                 if(newBinding) active.Add(renderer,binding);
             }
             else

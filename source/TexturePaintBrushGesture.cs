@@ -140,13 +140,13 @@ namespace ClothingFitPreview
                 opacity = Mathf.Clamp01(opacity + dx * BrushAdjustPerPixel);
                 brushAdjustShown = 0;
             }
-            else if (brushAdjustAxis == 2 && dy != 0)
+            else if (BrushUsesSoftness && brushAdjustAxis == 2 && dy != 0)
             {
                 softness = Mathf.Clamp(softness + dy * BrushAdjustPerPixel, 0f, 2f);
                 brushAdjustShown = 2;
             }
             float wheel = Input.mouseScrollDelta.y;
-            if (wheel != 0 && !DragPainting)
+            if (wheel != 0 && !SolidDrawing)
             {
                 if (tool != 4 && tool != 5)
                     flow = Mathf.Clamp(flow + Mathf.Sign(wheel) * BrushAdjustWheelStep, .01f, 1f);
@@ -159,7 +159,6 @@ namespace ClothingFitPreview
         {
             get
             {
-                if (DragPainting && PaintingMask) return 0;
                 if (tool == 5) return 4; // By Claude (0.43.57): middle-drag up/down changes Blur amount
                 if (IsNormalTarget)
                     return tool == 0 ? 1 : 0;

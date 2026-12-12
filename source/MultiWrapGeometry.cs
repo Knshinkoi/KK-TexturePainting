@@ -129,6 +129,8 @@ namespace ClothingFitPreview
         private readonly Dictionary<TexturePaintSurface,Part> lookup = new Dictionary<TexturePaintSurface,Part>();
         private readonly int[] faceParts, components;
         private readonly TexturePaintWrapTopology topology;
+        internal TexturePaintWrapTopology Topology { get { return topology; } }
+        internal int FirstFace(TexturePaintSurface source) { return parts.Find(p => p.Surface == source).FaceOffset; }
         private readonly float seamDistance, cornerLimit;
         private List<Blocker> blockers;
         private Dictionary<TexturePaintSurface,List<Bounds>> smearJoins;

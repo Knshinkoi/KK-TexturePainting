@@ -1290,6 +1290,11 @@ namespace ClothingFitPreview
         // Pass 1: the selection marks the stencil buffer (nothing is drawn).
         private void WritePlacementStencil()
         {
+            WriteImageStencil(placementMaskTexture);
+        }
+
+        private void WriteImageStencil(Texture mask)
+        {
             if (!placementMaskWriter)
             {
                 placementMaskWriter = UiMaterial("Clothing Fit placement selection writer");
@@ -1302,7 +1307,7 @@ namespace ClothingFitPreview
                 placementMaskWriter.EnableKeyword("UNITY_UI_ALPHACLIP");
             }
             GL.Clear(true, false, Color.clear);
-            placementMaskWriter.mainTexture = placementMaskTexture;
+            placementMaskWriter.mainTexture = mask;
             GL.PushMatrix();
             try
             {

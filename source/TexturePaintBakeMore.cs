@@ -194,12 +194,21 @@ namespace ClothingFitPreview
 
         // Wet: everything below 'height' meters above the lowest point (over all the meshes),
         // with a soft edge 'soft' meters wide.
-        internal static float[] Wet(Vector3[] positions, Vector3 up, float lowest, float height, float soft)
+        // By Claude (0.50.247): + a darker band at the hem (hemWidth, hemExtra; values above 1 darken more).
+        internal static float[] Wet(Vector3[] positions, Vector3 up, float lowest, float height, float soft, float hemWidth, float hemExtra)
         {
             var result = new float[positions.Length];
             for (int i = 0; i < positions.Length; i++)
-                result[i] = WetValue(Vector3.Dot(positions[i], up), lowest, height, soft);
+                result[i] = WetValue(Vector3.Dot(positions[i], up), lowest, height, soft, hemWidth, hemExtra);
             return result;
+        }
+
+        internal static float WetValue(float along, float lowest, float height, float soft, float hemWidth, float hemExtra)
+        {
+            float value = WetValue(along, lowest, height, soft);
+            if (hemExtra <= 0 || hemWidth <= 0) return value;
+            float t = Mathf.Clamp01((along - lowest) / hemWidth);
+            return value + hemExtra * (1 - t * t * (3 - 2 * t));
         }
 
         internal static float WetValue(float along, float lowest, float height, float soft)

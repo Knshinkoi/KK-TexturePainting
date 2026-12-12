@@ -58,7 +58,8 @@ namespace ClothingFitPreview
             var materials=body.sharedMaterials;
             int n=Math.Min(skinMesh.subMeshCount,materials.Length);
             long workBytes=(long)document.Width*document.Height*12 +
-                (long)garmentMesh.vertexCount*80+(long)garmentMesh.GetIndexCount(garmentSubmesh)*4;
+                (long)garmentMesh.vertexCount*80+(long)garmentMesh.GetIndexCount(garmentSubmesh)*4+
+                BodyNormalProjection.ReverseFaceBytes(garmentMesh.vertexCount,(int)garmentMesh.GetIndexCount(garmentSubmesh)/3);
             for (int i=0;i<n;i++)
                 if (skinMesh.GetTopology(i)==MeshTopology.Triangles && skinMesh.GetIndexCount(i)!=0)
                     workBytes+=(long)skinMesh.vertexCount*64+(long)skinMesh.GetIndexCount(i)*48;

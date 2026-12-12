@@ -28,6 +28,10 @@ namespace ClothingFitPreview
             internal int InspectMode=-1, SeamRevision=-1;
             internal int InspectSequence, RawInspectFrame = -10;
             internal bool InspectorReady;
+            internal Texture2D GuideMask;
+            internal bool GuideRequested;
+            internal float LastGuideUse = float.NegativeInfinity;
+            internal int GuideSequence, GuideContentSequence;
             internal long GroupSeamFingerprint;
             internal bool HasGroupSeams, LayerPriorityPadding;
             internal int ColorMaskPresentedSequence=-1;
@@ -78,9 +82,12 @@ namespace ClothingFitPreview
             get { return rawTextureOn3D && rawTextureOpacity > 0f && inspect >= 1 && inspect <= 4 &&
                 active && enabled && previewEnabled && !originalShown; }
         }
-        private long ModelChannelGpuBytes(TexturePaintDocument working)
+        private long GuideAndChannelGpuBytes(TexturePaintDocument working)
         {
-            return ModelChannelVisible ? 4L * working.Width * working.Height : 0L;
+            int images = ModelChannelVisible ? 1 : 0;
+            if (guideShown && guideUnderLayers && guideStrength > 0f && TexturePaintGpuNative.SupportsGuideVisibility &&
+                guideProperty != working.Property && (working == document || GarmentGuideWanted)) ++images;
+            return images * 4L * working.Width * working.Height;
         }
 
         private System.Collections.IEnumerator GpuRenderPump()
@@ -161,6 +168,7 @@ namespace ClothingFitPreview
                 UnityEngine.Object.Destroy(previous.SelectionPicture); colorDisplayDirty = true;
             }
             if (previous.Inspector) UnityEngine.Object.Destroy(previous.Inspector);
+            if (previous.GuideMask) UnityEngine.Object.Destroy(previous.GuideMask);
             int sequence = TexturePaintGpuNative.Check(previous.Id, TexturePaintGpuNative.Release(previous.Id));
             gpuRetirements.Add(new GpuRetirement { Target = previous, Sequence = sequence });
             GL.IssuePluginEvent(gpuRenderCallback, 1);
@@ -205,7 +213,7 @@ namespace ClothingFitPreview
                 long pixels = (long)document.Width * document.Height;
                 if (linked) pixels += (long)document.Companion.Width * document.Companion.Height;
                 long available = PaintMemoryPreferences.Bytes;
-                long required = pixels * (document.IsNormalMap?76:72) + ModelChannelGpuBytes(document);
+                long required = pixels * (document.IsNormalMap?76:72) + GuideAndChannelGpuBytes(document);
                 if (runningClone != null) required += CloneScratchBytes + (runningClone.Canvas ? 0 : (long)primary.Triangles.Length / 3 * 32);
                 if (required > available)
                     throw new NotSupportedException("These textures need approximately "+Math.Ceiling(required/1048576d)+" MiB; the GPU painting allowance is "+PaintMemoryPreferences.MiB+" MiB. CPU painting keeps their full resolution.");
@@ -312,7 +320,7 @@ namespace ClothingFitPreview
                 value.SceneLayout = pendingSceneLayout; value.SceneVersion = pendingSceneVersion;
                 value.AlphaStamp = scene.AlphaStamp; value.AlphaCoverage = scene.Coverage;
             }
-            byte[] selection=working.HasColorRestriction?working.ColorSelectionMask:null;
+            byte[] selection=working.PaintPixelMask;
             if(!preparingSelection && !object.ReferenceEquals(value.PixelSelection,selection)) // By Claude (0.48.0): a brush selection stroke keeps the painting limit as it is
             {
                 value.ReadySequence=TexturePaintGpuNative.Check(value.Id,TexturePaintGpuNative.SetPixelSelection(value.Id,selection));
@@ -444,7 +452,7 @@ namespace ClothingFitPreview
                 Width = (uint)item.Document.Width, Height = (uint)item.Document.Height, TriangleCount = (uint)triangleCount,
                 Channels = (uint)bits, Radius = sample.Radius, Flow = brushFlow, Opacity = brushOpacity, Softness = brushSoftness,
                 PackedColor = (uint)(rgba.r | rgba.g << 8 | rgba.b << 16 | rgba.a << 24), Mode = smear ? 2u : erase ? 1u : 0u,
-                Flags = extraFlags | (item.Document.IsNormalMap ? 512u : 0u) | (item.Document.IsNormalMap&&item.Document.NormalLinear?1024u:0u) | (wrap ? 1u : 0u) | (shape != null ? 2u : 0u) | (repeat ? 4u : 0u) | (item.Document.HasColorRestriction ? 16u : 0u) | (useOriginalColors || item.Document.IsNormalMap&&item.Document.ImageRelief&&shape!=null&&shape.HasColors ? 64u : 0u),
+                Flags = extraFlags | (item.Document.IsNormalMap ? 512u : 0u) | (item.Document.IsNormalMap&&item.Document.NormalLinear?1024u:0u) | (wrap ? 1u : 0u) | (shape != null ? 2u : 0u) | (repeat ? 4u : 0u) | (item.Document.PaintPixelMask != null ? 16u : 0u) | (useOriginalColors || item.Document.IsNormalMap&&item.Document.ImageRelief&&shape!=null&&shape.HasColors ? 64u : 0u),
                 Hit = sample.Hit.Point, Normal = sample.Hit.Normal, View = sample.View, SmearDelta = strokeDelta,
                 BrushRight = sample.Right, BrushUp = sample.Up, Reserved=item.Document.Relief,Reserved2=item.Document.NormalAction,Reserved3=(item.Document.RoundedRelief?1:0)+(item.Document.ImageRelief?2:0)+(item.Document.ImageRelief&&shape!=null&&shape.SignedRelief?4:0), // By Claude (0.43.69): 4 = signed relief (helper 2026-11-16a)
                 VisibilityTolerance = Mathf.Max(.000015f, sample.Radius * .001f), DepthLimit = sample.Radius * .45f,
@@ -491,13 +499,7 @@ namespace ClothingFitPreview
                 if (blurMask != null) p.Flags |= TexturePaintGpuNative.BlurMaskFlag;
             }
             if (sample.Lining != null)
-            {
-                var pair=sample.Lining;
-                p.Flags |= TexturePaintGpuNative.LiningFlag;
-                p.SmearDelta=pair.Outward; p.Reserved=pair.SignedMaximum;
-                int first=multiGpuBook==null ? 0 : multiGpuBook.StartFace(pair.Outer);
-                p.Reserved2=first; p.Reserved3=first+pair.Outer.Surface.FaceCount;
-            }
+                SetDrawingLining(ref p, sample.Lining, (p.Flags & 128u) != 0, false);
             int result;
             // Keep a bounded native queue. Yielding lets the UI remain responsive
             // and does not drop input or change stroke spacing.
@@ -518,7 +520,7 @@ namespace ClothingFitPreview
             Color32 rgba = paintColor;
             var p = new TexturePaintGpuNative.Parameters { Width = (uint)item.Document.Width, Height = (uint)item.Document.Height,
                 TriangleCount = (uint)triangles.Length, Channels = (uint)(item == gpuMain ? ChannelBits : 7), Flow = 1, Opacity = opacity,
-                PackedColor = (uint)(rgba.r | rgba.g << 8 | rgba.b << 16 | rgba.a << 24), Mode = 3, Reserved = FillDetailStrength, Flags = (geometry.Repeat ? 4u : 0u) | (item.Document.HasColorRestriction ? 16u : 0u) | (FillDetailStrength>0?32u:0u) };
+                PackedColor = (uint)(rgba.r | rgba.g << 8 | rgba.b << 16 | rgba.a << 24), Mode = 3, Reserved = FillDetailStrength, Flags = (geometry.Repeat ? 4u : 0u) | (item.Document.PaintPixelMask != null ? 16u : 0u) | (FillDetailStrength>0?32u:0u) };
             // By Claude (0.50.77): Fill recolors only existing paint on a layer with Lock transparency.
             if (item.Document.Active != null && item.Document.Active.LockTransparency)
             {
@@ -608,6 +610,7 @@ namespace ClothingFitPreview
             // their history gesture finishes rather than copying every layer
             // on every slider frame. Coalesce rapid Undo/Redo while a previous
             // refresh is queued, keeping the final document state authoritative.
+            if (SendGpuLayerSettings(item)) return; // By Claude (0.50.237)
             if (item.Document.HasPendingOpacity) return;
             TexturePaintGpuNative.StatusInfo state = TexturePaintGpuNative.Status(item.Id);
             if (state.Failed != 0) throw new InvalidOperationException(TexturePaintGpuNative.Error(item.Id));
@@ -632,6 +635,25 @@ namespace ClothingFitPreview
             item.Ready = false;
             GL.IssuePluginEvent(gpuRenderCallback, 1);
         }
+        // By Claude (0.50.237): user report "wave like update.mp4". While a layer slider (opacity, hue,
+        // saturation, brightness, contrast) moves, only the layer settings changed since the GPU preview was
+        // last made. The helper takes the new settings alone and recomposes the whole preview at once, so the
+        // model no longer shows the CPU redraw filling in, slice by slice. Older helpers keep the old update.
+        private bool SendGpuLayerSettings(GpuPaintTarget item)
+        {
+            if (!TexturePaintGpuNative.SupportsLayerSettings || item.PendingPreviewSnapshot != null ||
+                !item.Document.OnlyLayerSettingsChangedSince(item.Revision))
+                return false;
+            TexturePaintGpuNative.StatusInfo state = TexturePaintGpuNative.Status(item.Id);
+            if (state.Failed != 0) throw new InvalidOperationException(TexturePaintGpuNative.Error(item.Id));
+            if (state.StrokeOpen != 0) return false;
+            int sequence = TexturePaintGpuNative.SetLayerSettings(item.Id, item.Document.GpuLayerSettings());
+            if (sequence == -2) return true; // the helper's queue is full: send the newest settings next frame
+            if (sequence < 0) return false;
+            item.Revision = item.Document.GpuRevision;
+            GL.IssuePluginEvent(gpuRenderCallback, 1);
+            return true;
+        }
         private void UpdateGpuPreview(GpuPaintTarget item)
         {
             if (item == null) return;
@@ -639,6 +661,7 @@ namespace ClothingFitPreview
             if (state.Failed != 0) throw new InvalidOperationException(TexturePaintGpuNative.Error(item.Id));
             if (state.Ready == 0) return;
             item.Ready=state.CompletedSequence>=item.ReadySequence;
+            UpdateGpuGuideVisibility(item, state);
             if(item.Document.Property==ClothingMaskProperty && item.ColorMaskPresentedSequence!=state.CompletedSequence)
             {
                 item.ColorMaskPresentedSequence=state.CompletedSequence;
@@ -792,7 +815,7 @@ namespace ClothingFitPreview
                     GUILayout.Label("Last drag selection · " + lastBrushBoxEngine, theme.MeshDetail);
             }
             if (DragPainting && !string.IsNullOrEmpty(lastDragPaintEngine))
-                GUILayout.Label("Last 3D drag paint · " + lastDragPaintEngine, theme.MeshDetail);
+                GUILayout.Label("Last 3D drag fill · " + lastDragPaintEngine, theme.MeshDetail);
             if ((selected == 0) != preferGpu)
             {
                 ReleaseGpuTargets(); preferGpu = selected == 0; gpuFailed = false; gpuFallback = ""; gpuSelectionBroken = false; // By Claude (0.48.0)

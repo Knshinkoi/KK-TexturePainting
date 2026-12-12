@@ -104,6 +104,11 @@ namespace ClothingFitPreview
 
         private List<TexturePaintDocument> CheckedLayerDocuments(out int slots)
         {
+            return CollectLayerDocuments(out slots, false);
+        }
+
+        private List<TexturePaintDocument> CollectLayerDocuments(out int slots, bool skipUnchecked)
+        {
             if (Busy || gesture || multiHistory.IsOpen)
                 throw new InvalidOperationException("Finish the current stroke before changing linked layers.");
             var docs = new List<TexturePaintDocument>();
@@ -112,7 +117,9 @@ namespace ClothingFitPreview
             foreach (var item in multiTargets)
             {
                 if (item.Property != MultiProperty || item.Document == null || item.Document.Property != MultiProperty) continue;
-                if (!MultiTargetCurrent(item) || !WorkChecklistChecked(item.Renderer, item.Slot))
+                bool selected = WorkChecklistChecked(item.Renderer, item.Slot);
+                if (!selected && skipUnchecked) continue;
+                if (!selected || !MultiTargetCurrent(item))
                     throw new InvalidOperationException("The checked painting targets changed. Review the checklist and try again.");
                 slots++;
                 if (!docs.Contains(item.Document)) docs.Add(item.Document);
@@ -120,6 +127,125 @@ namespace ClothingFitPreview
             if (!docs.Contains(document))
                 throw new InvalidOperationException("Choose a checked texture in the 2D view first.");
             return docs;
+        }
+
+        // Resolve by the saved link ID once per drag. A peer may have a different active
+        // layer (even a mask), a different layer order, or several slots on the same texture.
+        private sealed class LinkedLayerSettings
+        {
+            internal TexturePaintDocument Source;
+            internal TexturePaintLayer Owner;
+            internal readonly List<TexturePaintDocument> Documents = new List<TexturePaintDocument>();
+            internal readonly List<int> Indices = new List<int>();
+            internal readonly List<object> Before = new List<object>();
+        }
+        private LinkedLayerSettings linkedSettings;
+
+        private bool LinkLayerSettings(TexturePaintLayer layer)
+        {
+            return !layer.IsMask && !layer.IsOriginal && !String.IsNullOrEmpty(layer.LinkGroupId) &&
+                PaintAcrossCheckedMeshes && LinkingCheckedLayers;
+        }
+
+        private static bool HasLayerSettingsToReset(TexturePaintLayer layer, bool color, bool tone)
+        {
+            return (tone && layer.HasAdjustments) || (color && (layer.Saturation != 1 || layer.Hue != 0));
+        }
+
+        private bool CanResetLayerSettings(TexturePaintLayer layer, bool color, bool tone)
+        {
+            if (HasLayerSettingsToReset(layer, color, tone)) return true;
+            if ((!color && !tone) || !LinkLayerSettings(layer)) return false;
+            // Older projects can have a neutral layer here but adjusted members elsewhere.
+            foreach (var item in multiTargets)
+            {
+                var doc = item.Document;
+                if (doc == null || doc == document || item.Property != MultiProperty || doc.Property != MultiProperty) continue;
+                foreach (var peer in doc.Layers)
+                    if (peer.LinkGroupId == layer.LinkGroupId && HasLayerSettingsToReset(peer, color, tone) &&
+                        WorkChecklistChecked(item.Renderer, item.Slot)) return true;
+            }
+            return false;
+        }
+
+        private LinkedLayerSettings BeginLinkedSettings(TexturePaintLayer owner)
+        {
+            var group = new LinkedLayerSettings { Source = document, Owner = owner };
+            int slots;
+            long extra = 0;
+            foreach (var doc in CollectLayerDocuments(out slots, true))
+            {
+                int index = doc == document ? doc.ActiveLayer : doc.LinkedLayerIndex(owner.LinkGroupId);
+                if (index < 0 || doc.Layers[index].IsMask || doc.Layers[index].IsOriginal) continue;
+                if (doc.InStroke || (doc.Companion != null && (doc.Companion.InStroke ||
+                    index >= doc.Companion.Layers.Count || doc.Companion.Layers[index].IsMask || doc.Companion.Layers[index].IsOriginal)))
+                    throw new InvalidOperationException("Finish painting and check the linked layers before adjusting them.");
+                group.Documents.Add(doc);
+                group.Indices.Add(index);
+                extra += 2 * doc.LinkedLayerSnapshotBytes();
+            }
+            if (group.Documents.Count < 2) return null;
+            FlushSelectionRecord();
+            EnsureWorkspaceGrowth(extra);
+            foreach (var doc in group.Documents)
+            {
+                doc.CommitOpacity();
+                group.Before.Add(doc.UndoToken);
+            }
+            return group;
+        }
+
+        private void ChangeLayerSetting(LayerSetting setting, float value)
+        {
+            if (document == null || document.ActiveIsMask) return;
+            var layer = document.Active;
+            bool linked = LinkLayerSettings(layer);
+            if (linkedSettings != null && (!linked || linkedSettings.Source != document || linkedSettings.Owner != layer))
+                CommitLayerSettings();
+            if (linked && linkedSettings == null) linkedSettings = BeginLinkedSettings(layer);
+            if (linkedSettings == null)
+                document.SetLayerSettingAt(document.ActiveLayer, setting, value);
+            else
+            {
+                for (int i = 0; i < linkedSettings.Documents.Count; i++)
+                    linkedSettings.Documents[i].SetLayerSettingAt(linkedSettings.Indices[i], setting, value);
+                nextUpload = 0;
+            }
+            if (setting == LayerSetting.Blend) CommitLayerSettings();
+        }
+
+        private void ResetLayerSettings(bool saturationAllowed, bool adjustAllowed)
+        {
+            if (saturationAllowed)
+            {
+                ChangeLayerSetting(LayerSetting.Saturation, 1);
+                ChangeLayerSetting(LayerSetting.Hue, 0);
+            }
+            if (adjustAllowed)
+            {
+                ChangeLayerSetting(LayerSetting.Brightness, 0);
+                ChangeLayerSetting(LayerSetting.Contrast, 1);
+            }
+            CommitLayerSettings();
+        }
+
+        private void CommitLayerSettings()
+        {
+            var group = linkedSettings;
+            if (group == null)
+            {
+                if (document != null) document.CommitOpacity();
+                return;
+            }
+            linkedSettings = null;
+            var after = new List<object>(group.Documents.Count);
+            foreach (var doc in group.Documents)
+            {
+                doc.CommitOpacity();
+                after.Add(doc.UndoToken);
+            }
+            multiHistory.RecordFinishedGroup(group.Documents, group.Before, after, group.Source);
+            InvalidateWorkGarments();
         }
 
         private void ApplyLinkedLayerEdit(List<TexturePaintDocument> docs, string id, int number, bool add)

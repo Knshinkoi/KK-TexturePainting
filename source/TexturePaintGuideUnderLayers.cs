@@ -37,7 +37,7 @@ namespace ClothingFitPreview
             internal RenderTexture Image;   // guide colors, transparency = the map
             internal long Signature;        // the layers the map was made from
             internal long ImageSignature;
-            internal Texture Guide;         // the guide the image was made from
+            internal Texture Guide, ImageMask;
             internal Rect Coords;
             internal long GuideStamp;       // the guide's content version
             internal float BuiltAt;
@@ -112,17 +112,23 @@ namespace ClothingFitPreview
             }
         }
 
-        private UnderLayersGuide OriginalVisibilityFor(TexturePaintDocument doc)
+        private UnderLayersGuide GuideEntry(TexturePaintDocument doc)
         {
             UnderLayersGuide entry;
             if (!underLayersGuides.TryGetValue(doc, out entry)) underLayersGuides.Add(doc, entry = new UnderLayersGuide { Signature = long.MinValue });
             entry.UsedAt = Time.realtimeSinceStartup;
+            return entry;
+        }
+
+        private UnderLayersGuide OriginalVisibilityFor(TexturePaintDocument doc)
+        {
+            UnderLayersGuide entry = GuideEntry(doc);
             int width, height; GuideSize(doc.Width, doc.Height, out width, out height);
             bool sized = entry.Mask && entry.Mask.width == width && entry.Mask.height == height;
             long signature = UnderLayersSignature(doc);
             bool layersChanged = !sized || signature != entry.Signature;
             // While paint is arriving, refresh a few times a second at most.
-            if (layersChanged && sized && Time.realtimeSinceStartup - entry.BuiltAt < .2f) layersChanged = false;
+            if (layersChanged && sized && (gesture || Busy || composing) && Time.realtimeSinceStartup - entry.BuiltAt < .2f) layersChanged = false;
             if (layersChanged)
             {
                 if (!sized)
@@ -140,6 +146,50 @@ namespace ClothingFitPreview
                 entry.BuiltAt = entry.UsedAt;
             }
             return entry;
+        }
+
+        private void UpdateGpuGuideVisibility(GpuPaintTarget item, TexturePaintGpuNative.StatusInfo state)
+        {
+            if (!TexturePaintGpuNative.SupportsGuideVisibility) return;
+            bool wanted = guideShown && guideUnderLayers && guideStrength > 0f &&
+                Time.realtimeSinceStartup - item.LastGuideUse < .5f;
+            if (wanted != item.GuideRequested)
+            {
+                int sequence = TexturePaintGpuNative.SetGuideVisibility(item.Id, wanted);
+                if (sequence == -2) return;
+                item.GuideSequence = TexturePaintGpuNative.Check(item.Id, sequence);
+                item.GuideRequested = wanted;
+                if (!wanted && item.GuideMask)
+                {
+                    UnityEngine.Object.Destroy(item.GuideMask);
+                    item.GuideMask = null;
+                }
+            }
+            if (!wanted || state.CompletedSequence < item.GuideSequence) return;
+            item.GuideContentSequence = state.CompletedSequence;
+            if (item.GuideMask) return;
+            IntPtr pointer = TexturePaintGpuNative.GuideVisibilityTexture(item.Id);
+            if (pointer == IntPtr.Zero) return;
+            item.GuideMask = Texture2D.CreateExternalTexture(item.Document.Width, item.Document.Height,
+                TextureFormat.RGBA32, false, true, pointer);
+            item.GuideMask.name = "Texture Painting - live guide visibility";
+            item.GuideMask.hideFlags = HideFlags.HideAndDontSave;
+            item.GuideMask.filterMode = FilterMode.Bilinear;
+            item.GuideMask.wrapMode = item.Repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
+        }
+
+        private Texture LiveGuideVisibility(TexturePaintDocument doc, out long stamp)
+        {
+            stamp = 0;
+            GpuPaintTarget item;
+            if (doc == document) item = gpuMain;
+            else if (!multiGpuExtras.TryGetValue(doc, out item)) return null;
+            if (item == null || item.Document != doc) return null;
+            item.LastGuideUse = Time.realtimeSinceStartup;
+            if (!item.Ready || !item.GuideMask || (item.Revision != doc.GpuRevision &&
+                !(gpuStroke && (item == gpuMain || multiGpuStrokeTargets.Contains(item))))) return null;
+            stamp = item.GuideContentSequence;
+            return item.GuideMask;
         }
 
         // A camera-only guide can use different UVs from the paint. Supply paint
@@ -184,8 +234,11 @@ namespace ClothingFitPreview
         private Texture UnderLayersGuideFor(TexturePaintDocument doc, Texture guide, Rect coords, long guideStamp)
         {
             if (doc == null || !guide) return null;
-            UnderLayersGuide entry = OriginalVisibilityFor(doc);
-            int width = entry.Mask.width, height = entry.Mask.height;
+            long signature;
+            Texture mask = LiveGuideVisibility(doc, out signature);
+            UnderLayersGuide entry = mask ? GuideEntry(doc) : OriginalVisibilityFor(doc);
+            if (!mask) { mask = entry.Mask; signature = entry.Signature; }
+            int width, height; GuideSize(doc.Width, doc.Height, out width, out height);
             if (!entry.Image || entry.Image.width != width || entry.Image.height != height)
             {
                 if (entry.Image) { entry.Image.Release(); UnityEngine.Object.Destroy(entry.Image); }
@@ -195,12 +248,12 @@ namespace ClothingFitPreview
                 if (!entry.Image.Create()) throw new InvalidOperationException("The graphics card could not prepare the guide.");
                 entry.Guide = null;
             }
-            if (entry.ImageSignature != entry.Signature || !entry.Image.IsCreated() || !ReferenceEquals(entry.Guide, guide) || entry.Coords != coords || entry.GuideStamp != guideStamp)
+            if (entry.ImageSignature != signature || !ReferenceEquals(entry.ImageMask, mask) || !entry.Image.IsCreated() || !ReferenceEquals(entry.Guide, guide) || entry.Coords != coords || entry.GuideStamp != guideStamp)
             {
                 if (!entry.Image.IsCreated()) entry.Image.Create();
-                entry.Mask.wrapMode = TextureWrapMode.Clamp;
-                ComposeUnderLayersGuide(entry.Image, guide, coords, entry.Mask, new Rect(0, 0, 1, 1));
-                entry.Guide = guide; entry.Coords = coords; entry.GuideStamp = guideStamp; entry.ImageSignature = entry.Signature;
+                ComposeUnderLayersGuide(entry.Image, guide, coords, mask, new Rect(0, 0, 1, 1));
+                entry.Guide = guide; entry.Coords = coords; entry.GuideStamp = guideStamp;
+                entry.ImageMask = mask; entry.ImageSignature = signature;
             }
             return entry.Image;
         }

@@ -116,7 +116,7 @@ namespace ClothingFitPreview
             if (previewEnabled) ApplyPreview();
         }
 
-        private void CopyNormalDraftFootprint(Texture image, RenderTexture destination, bool linear)
+        private Material NormalCopyMaterial()
         {
             if (!normalDraftCopy)
             {
@@ -124,9 +124,14 @@ namespace ClothingFitPreview
                 if (!shader) throw new InvalidOperationException("The normal placement preview shader is unavailable.");
                 normalDraftCopy = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
             }
+            return normalDraftCopy;
+        }
+
+        private void CopyNormalDraftFootprint(Texture image, RenderTexture destination, bool linear)
+        {
             RenderTexture.active = destination;
             GL.sRGBWrite = linear;
-            normalDraftCopy.mainTexture = image;
+            NormalCopyMaterial().mainTexture = image;
             GL.PushMatrix();
             try
             {

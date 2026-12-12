@@ -11,11 +11,15 @@ namespace ClothingFitPreview
     // the Path tool's Make selection on every checked mesh. Each action is one Undo step.
     internal sealed partial class TexturePaintingPanel
     {
-        // Each checked mesh is limited to its selected faces while it has some.
+        // Keep every surface in the hit test so protected geometry still blocks
+        // the brush. Restrict with an empty face set rejects all paint on it.
         private void SyncMultiRestrictions()
         {
             SyncFaceRestriction();
-            foreach (var item in multiTargets) if (item.Surface != null) item.Surface.Restrict = item.Surface.SelectedFaces.Count > 0;
+            bool any = HasCheckedPaintSelection();
+            foreach (var item in multiTargets)
+                if (item.Surface != null)
+                    item.Surface.Restrict = item.Surface.SelectedFaces.Count > 0 || !CheckedTargetAcceptsPaint(item, any);
         }
 
         private int MultiSelectedFaceCount(out int meshes)

@@ -1,4 +1,4 @@
-﻿using GUILayout = ClothingFitPreview.ExplainedGUILayout;
+using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -27,7 +27,7 @@ namespace ClothingFitPreview
         private enum ToolbarPart
         {
             Channels, AlphaUnlock, PaintColor, SelectionOptions, PenPressure, BrushSettings, Wrap, ToolNote,
-            MultiCoverage, MultiContact, MultiStatus, ColorRestriction, Faces, Fill, UvChannel, Mirror, Gpu, Lining, CheckedAlpha
+            MultiCoverage, MultiContact, MultiStatus, ColorRestriction, Faces, Fill, UvChannel, Mirror, Gpu, Lining
         }
 
         internal Rect toolbarBounds, toolbarPopupBounds;
@@ -109,6 +109,7 @@ namespace ClothingFitPreview
                 if (!toolbarVisible) return;
             }
             ApplyToolbarLayerRequest();
+            ApplyDrawingChoice();
             LatchToolbarState();
             float available = Mathf.Max(200f, screenWidth - 8f) - 2f * ToolbarPad;
             toolbarCompact = false;
@@ -137,7 +138,7 @@ namespace ClothingFitPreview
             return new Rect(4f, screenHeight - height - bottom, Mathf.Max(200f, screenWidth - 8f), height);
         }
 
-        private bool toolbarDragPaint;
+        private bool toolbarSolid, toolbarBucket, toolbarSoftness;
 
         private void LatchToolbarState()
         {
@@ -146,14 +147,18 @@ namespace ClothingFitPreview
             toolbarLayerRows = document != null ? document.Layers.Count : 0;
             toolbarFillShown = !IsNormalTarget && (!toolbarMulti || CheckedFillMode);
             toolbarToolCount = (toolbarMulti ? MultiTools.Length : 6) + (toolbarFillShown ? 1 : 0) + (PathToolAvailable ? 1 : 0);
-            toolbarColorShown = HasPaintColorChoice && PlainPaintColor && !(DragPainting && PaintingMask);
+            toolbarColorShown = HasPaintColorChoice && PlainPaintColor;
             toolbarRecentShown = toolbarColorShown && PlainColorLabel == "Paint color";
-            toolbarDragPaint = DragPainting;
-            toolbarSliderSize = !toolbarDragPaint && tool != 3 && (tool != 2 || (selectionMethod == 0 && !SelectingBrushBox));
-            toolbarSliderCount = (toolbarSliderSize ? 1 : 0) + (tool != 3 && tool != 2 ? (tool == 4 || toolbarDragPaint ? 2 : 3) : 0);
+            toolbarSolid = SolidDrawing;
+            toolbarBucket = toolbarSolid && drawMode == DrawMode.Bucket;
+            toolbarSliderSize = !toolbarSolid && tool != 3 && (tool != 2 || (selectionMethod == 0 && !SelectingBrushBox));
+            toolbarSoftness = BrushUsesSoftness;
+            toolbarSliderCount = toolbarSliderSize ? 1 : 0;
+            if (tool != 3 && tool != 2)
+                toolbarSliderCount += 1 + (toolbarSoftness ? 1 : 0) + (tool == 4 || toolbarSolid ? 0 : 1);
             toolbarMirrorIcon = true; // By Claude (0.50.2): the mirror works across several meshes too
-            toolbarStrokeIcons = !toolbarDragPaint && (tool == 0 || tool == 1 || tool == 4 || tool == 5) ? 2 : 0;
-            toolbarPenIcon = !toolbarDragPaint && tool != 2 && tool != 3;
+            toolbarStrokeIcons = DrawingTool ? (DrawingMode ? 0 : 1) : (tool == 4 || tool == 5 ? 2 : 0);
+            toolbarPenIcon = !toolbarBucket && tool != 2 && tool != 3;
             if (toolbarFillShown && !toolbarMulti) SyncFaceRestriction();
         }
 
@@ -195,25 +200,25 @@ namespace ClothingFitPreview
             toolbarParts.Clear();
             if (HasPaintChannelChoice(mode)) toolbarParts.Add(ToolbarPart.Channels);
             if (mode == 1) toolbarParts.Add(ToolbarPart.AlphaUnlock);
-            if (HasPaintColorChoice && !toolbarColorShown && !(toolbarDragPaint && PaintingMask)) toolbarParts.Add(ToolbarPart.PaintColor);
+            if (HasPaintColorChoice && !toolbarColorShown) toolbarParts.Add(ToolbarPart.PaintColor);
             if (tool == 2 && !toolbarMulti) toolbarParts.Add(ToolbarPart.SelectionOptions); // By Claude (0.43.88): multi-mesh selecting is in the main window
-            if (toolbarDragPaint && LiningTool) toolbarParts.Add(ToolbarPart.Lining);
-            if (!toolbarDragPaint && tool != 3 && tool != 2)
+            if (LiningTool) toolbarParts.Add(ToolbarPart.Lining);
+            if (tool != 3 && tool != 2)
             {
-                toolbarParts.Add(ToolbarPart.PenPressure);
-                toolbarParts.Add(ToolbarPart.BrushSettings);
+                if (toolbarPenIcon) toolbarParts.Add(ToolbarPart.PenPressure);
+                if (!toolbarSolid || StretchDrawing) toolbarParts.Add(ToolbarPart.BrushSettings);
                 toolbarParts.Add(ToolbarPart.Wrap);
             }
             if (HasToolNote) toolbarParts.Add(ToolbarPart.ToolNote);
             if (PaintAcrossCheckedMeshes)
             {
-                toolbarParts.Add(toolbarDragPaint ? ToolbarPart.CheckedAlpha : ToolbarPart.MultiCoverage);
+                toolbarParts.Add(ToolbarPart.MultiCoverage);
                 toolbarParts.Add(ToolbarPart.MultiContact);
                 toolbarParts.Add(ToolbarPart.Gpu);
                 toolbarParts.Add(ToolbarPart.MultiStatus);
                 return;
             }
-            if (toolbarDragPaint) toolbarParts.Add(ToolbarPart.MultiContact);
+            if (DrawingTool) toolbarParts.Add(ToolbarPart.MultiContact);
             if (PickingSelectionColor || tool == 0 || tool == 1 || tool == 4 || tool == 5) toolbarParts.Add(ToolbarPart.ColorRestriction);
             if (!PickingSelectionColor && tool != 3) toolbarParts.Add(ToolbarPart.Faces);
             if (tool == 2 && !IsNormalTarget && !toolbarMulti) toolbarParts.Add(ToolbarPart.Fill);
@@ -487,11 +492,12 @@ namespace ClothingFitPreview
                 UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
                 DrawBlurAmountSlider(theme); x += each + 14f;
             }
-            else if (shown != 4 && !toolbarDragPaint)
+            else if (shown != 4 && !toolbarSolid)
             {
                 UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
                 DrawFlowSlider(theme, "Flow"); x += each + 14f;
             }
+            if (!toolbarSoftness) return;
             UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
             DrawSoftnessSlider(theme, toolbarCompact ? "Soft" : "Softness", true);
         }
@@ -515,9 +521,7 @@ namespace ClothingFitPreview
                 Texture picture = brushShape == null ? (Texture)ToolCursorBadge.ToolbarRoundBrush() : brushColorPreview ? (Texture)brushColorPreview : brushShapePreview;
                 Color previous = GUI.color;
                 if (!GUI.enabled) GUI.color = new Color(1f, 1f, 1f, .45f);
-                if (toolbarDragPaint)
-                    OutlineCanvasRect(new Vector2(thumb.x + 6, thumb.y + 9), new Vector2(thumb.xMax - 12, thumb.yMax - 9), Color.white);
-                else if (picture) GUI.DrawTexture(new Rect(thumb.x + 6f, thumb.y + 5f, thumb.width - 18f, thumb.height - 10f), picture, ScaleMode.ScaleToFit);
+                if (picture) GUI.DrawTexture(new Rect(thumb.x + 6f, thumb.y + 5f, thumb.width - 18f, thumb.height - 10f), picture, ScaleMode.ScaleToFit);
                 GUI.color = previous;
                 GUI.Label(new Rect(thumb.xMax - 14f, thumb.yMax - 17f, 13f, 15f), toolbarPopup == 2 ? "▲" : "▼", toolbarCenterLabel);
             }
@@ -533,14 +537,19 @@ namespace ClothingFitPreview
                 if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Steady, "Steady strokes: smooth out small shakes while you drag. Click again to turn it off.", stabilized))
                     stabilized = !stabilized;
                 x += 33f;
-                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Straight, "Straight-line strokes: each drag paints a straight line from where you start to where you let go. Click again to turn it off.", straight))
+            }
+            if (toolbarStrokeIcons > 1)
+            {
+                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Straight, "Draw from the start of the stroke to the point where you release the mouse.", straight))
+                {
                     straight = !straight;
+                }
                 x += 33f;
             }
             if (toolbarPenIcon)
             {
                 bool use = PenPressure.Enabled;
-                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Pen, "Use pen pressure: with a drawing tablet, pressing harder makes the brush bigger or stronger. A mouse always paints at full strength. Its settings appear in the row below while it is on.", use))
+                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Pen, PenPressureTip, use))
                 {
                     use = !use;
                     PenPressure.Enabled = use; PenPressure.MarkChanged(); PenPressure.SetListening(use && active);
@@ -675,7 +684,6 @@ namespace ClothingFitPreview
         {
             get
             {
-                if (toolbarDragPaint) return "Drag paint";
                 switch (toolbarTool)
                 {
                     case 1: return "Eraser";
@@ -698,10 +706,16 @@ namespace ClothingFitPreview
                 case ToolbarPart.SelectionOptions: DrawTextureSelectionOptions(theme); break;
                 case ToolbarPart.PenPressure: DrawPenPressure(theme); break;
                 case ToolbarPart.BrushSettings: DrawBrushSettings(theme); break;
-                case ToolbarPart.Wrap: DrawWrapOptions(theme); break;
+                case ToolbarPart.Wrap:
+                    if ((DrawingMode && toolbarSoftness) || (Spraying && brushShape == null))
+                    {
+                        bool smooth = GUILayout.Toggle(PaintEdgePreferences.Smooth, new GUIContent("Smooth edges", "Blend edges across about one texture pixel. Turn off for a sharper edge."));
+                        if (smooth != PaintEdgePreferences.Smooth) PaintEdgePreferences.Smooth = smooth;
+                    }
+                    DrawWrapOptions(theme);
+                    break;
                 case ToolbarPart.ToolNote: DrawToolNote(theme); break;
-                case ToolbarPart.Lining: DrawLiningChip(theme, ToolAccent(0)); DrawLining(theme); break;
-                case ToolbarPart.CheckedAlpha: DrawCheckedAlphaToggle(); break;
+                case ToolbarPart.Lining: DrawLiningChip(theme, ToolAccent(toolbarTool)); DrawLining(theme); break;
                 case ToolbarPart.MultiCoverage: DrawMultiCoverageOptions(); break;
                 case ToolbarPart.MultiContact: DrawMultiContactOptions(theme); break;
                 case ToolbarPart.MultiStatus: DrawMultiStatus(theme); break;
@@ -756,7 +770,22 @@ namespace ClothingFitPreview
             if (kind == 2)
             {
                 bool save = sessionMotif != null && brushShape == sessionMotif && !sessionMotifSaved;
-                return 214f + (save ? 36f : 0f);
+                float height = 214f + (save ? 36f : 0f);
+                if (toolbarTool == 0 || toolbarTool == 1)
+                {
+                    float modeWidth = Mathf.Min(780f, Screen.width - 8f) - 36f;
+                    height += PaintModeTilesHeight(modeWidth);
+                    if (Spraying) height += 36f + (modeWidth >= 420 ? 3 : 6) * 72f;
+                    if (DrawingMode)
+                    {
+                        if (drawMode == DrawMode.Bucket) height += modeWidth >= 420 ? 72f : 144f;
+                        if (drawMode == DrawMode.Curve) height += 60f;
+                        if (ClosedDrawing) height += InlineDrawingHelp(modeWidth) ? 36f : 64f;
+                        if (StretchDrawing) height += 32f;
+                        if (!preferGpu) height += 32f;
+                    }
+                }
+                return height;
             }
             return 34f + Math.Max(1, toolbarLayerRows) * 30f + 34f + 30f + 14f; // layers: title, rows, add, note
         }
@@ -806,7 +835,19 @@ namespace ClothingFitPreview
                     using (new EditingUi.ToolScope(enabled)) DrawEditBrushButton(GUILayout.Width(110), GUILayout.Height(26));
                     if (GUILayout.Button(new GUIContent("Close", "Close the brush list. Your brush is kept."), GUILayout.Width(70), GUILayout.Height(26))) toolbarPopupWanted = 0;
                     GUILayout.EndHorizontal();
-                    using (new EditingUi.ToolScope(enabled)) DrawBrushSelector(theme);
+                    using (new EditingUi.ToolScope(enabled))
+                    {
+                        DrawBrushSelector(theme);
+                        if (toolbarTool == 0 || toolbarTool == 1)
+                        {
+                            float savedWidth = toolsWidth;
+                            bool savedColumns = toolsTwoColumns;
+                            toolsWidth = bounds.width - 36f;
+                            toolsTwoColumns = toolsWidth >= 420;
+                            try { DrawDrawingTools(theme); DrawSprayOptions(theme); }
+                            finally { toolsWidth = savedWidth; toolsTwoColumns = savedColumns; }
+                        }
+                    }
                 }
                 else if (kind == 3) using (new EditingUi.ToolScope(!BakeDecisionPending)) DrawToolbarLayerList(theme);
             }

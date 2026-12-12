@@ -266,8 +266,8 @@ namespace ClothingFitPreview
             if (PaintAcrossCheckedMeshes)
             {
                 GUI.enabled = before && !Busy && multiTargets.Count > 0;
-                if (GUILayout.Button(new GUIContent("Fill checked pieces with pattern",
-                    "Fill every visible checked piece with the pattern on its active layer. One Undo covers all of them."),
+                if (GUILayout.Button(new GUIContent(HasCheckedPaintSelection() ? "Fill selection with pattern" : "Fill checked pieces with pattern",
+                    "Fill the selected areas on the checked pieces. With no active selection, fill every visible checked piece. One Undo covers all of them."),
                     GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton)) // By Claude (0.43.55): orange, like other action buttons
                     Attempt(delegate { BeginPatternFill(); });
             }

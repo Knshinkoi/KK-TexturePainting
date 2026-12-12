@@ -7,8 +7,8 @@ namespace ClothingFitPreview
     // chosen tile outlined pink, and the "Save current" tile. Built once per theme, on first use.
     internal sealed partial class UiTheme
     {
-        internal GUIStyle SlotTile, SlotTileOn, SlotTileOff, SlotTileAdd, SlotName, SlotNameMuted, SlotBar;
-        internal Texture2D SlotBrush, SlotPicker, SlotFaces, SlotStack, SlotClosed, SlotPlus, SlotTrash;
+        internal GUIStyle SlotTile, SlotTileOn, SlotTileOff, SlotTileAdd, SlotTileDelete, SlotName, SlotNameMuted, SlotBar;
+        internal Texture2D SlotBrush, SlotPicker, SlotFaces, SlotStack, SlotClosed, SlotPlus, SlotTrash, SlotDelete;
         internal Texture2D SlotBrushSmall, SlotPickerSmall, SlotFacesSmall, SlotStackSmall, SlotClosedSmall;
 
         internal void PrepareSlotStyles()
@@ -25,6 +25,7 @@ namespace ClothingFitPreview
             SlotBrush = LineIcon(brush, pink, 30); SlotPicker = LineIcon(picker, pink, 30); SlotFaces = LineIcon(faces, pink, 30);
             SlotStack = LineIcon(stack, pink, 30); SlotClosed = LineIcon(closed, dim, 30); SlotPlus = LineIcon(plus, green, 30);
             SlotTrash = LineIcon(trash, Rgb(255, 179, 189), 16);
+            SlotDelete = LineIcon(trash, Rgb(255, 179, 189), 30);
             SlotBrushSmall = LineIcon(brush, pink, 14); SlotPickerSmall = LineIcon(picker, pink, 14); SlotFacesSmall = LineIcon(faces, pink, 14);
             SlotStackSmall = LineIcon(stack, pink, 14); SlotClosedSmall = LineIcon(closed, dim, 14);
 
@@ -32,6 +33,7 @@ namespace ClothingFitPreview
             SlotTileOn = TileStyle(Rgb(26, 36, 64), pink, Rgb(30, 42, 72), 2, Rgb(230, 236, 244));
             SlotTileOff = TileStyle(Rgb(17, 26, 40), Rgb(36, 48, 66), Rgb(21, 32, 48), 1, Rgb(111, 130, 150));
             SlotTileAdd = TileStyle(Rgb(17, 30, 40), Rgb(46, 110, 84), Rgb(22, 42, 52), 1, green);
+            SlotTileDelete = TileStyle(Rgb(42, 23, 34), Rgb(141, 65, 85), Rgb(77, 30, 49), 1, Rgb(255, 179, 189));
             SlotName = new GUIStyle(GUI.skin.label) { fontSize = 12, alignment = TextAnchor.UpperCenter, clipping = TextClipping.Clip, wordWrap = false };
             SlotName.normal.textColor = Rgb(199, 211, 224);
             SlotNameMuted = new GUIStyle(SlotName); SlotNameMuted.normal.textColor = Rgb(111, 130, 150);

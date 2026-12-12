@@ -20,12 +20,14 @@ namespace ClothingFitPreview
             internal Mesh Mesh;
             internal Bounds MirrorBounds, Bounds;
             internal Transform Garment;
+            internal bool[] ProtectedPixels;
             internal Renderer Renderer;
         }
 
         private sealed class ModelBrushBox
         {
             internal DragPaintSettings Paint;
+            internal bool LiningOnly { get { return Paint != null && Paint.LiningOnly; } }
             internal BrushXrayStroke Stroke;
             internal bool XRay;
             internal Rect Footprint;
@@ -90,6 +92,32 @@ namespace ClothingFitPreview
             if (DragPaintSettingsCurrent(settings)) StartModelBrushBox(camera, box, false, false, settings);
         }
 
+        // Boxes and projectors need fresh geometry before checking the reverse surface.
+        // Never replay an inside-only request on the exterior after automatic fallback.
+        private bool PrepareBoxLining(ModelBrushBox b)
+        {
+            if (b.Paint == null || b.Paint.LiningMaximum <= 0f) return !b.LiningOnly;
+            if (!PrepareLining(b.Grouped))
+            {
+                if (b.LiningOnly) return false;
+                b.Paint.LiningMaximum = 0f;
+            }
+            if (b.LiningOnly)
+            {
+                var parts = new Dictionary<TexturePaintDocument, List<TexturePaintSurface>>();
+                foreach (var t in b.Targets)
+                {
+                    List<TexturePaintSurface> meshes;
+                    if (!parts.TryGetValue(t.Doc, out meshes)) parts.Add(t.Doc, meshes = new List<TexturePaintSurface>());
+                    if (!meshes.Contains(t.Geometry)) meshes.Add(t.Geometry);
+                }
+                var masks = new Dictionary<TexturePaintDocument, bool[]>();
+                foreach (var pair in parts) masks.Add(pair.Key, LiningProtectedPixels(pair.Key, pair.Value));
+                foreach (var t in b.Targets) t.ProtectedPixels = masks[t.Doc];
+            }
+            return true;
+        }
+
         private void StartModelBrushBox(Camera camera, Rect box, bool add, bool remove, DragPaintSettings paint, BrushXrayStroke stroke = null)
         {
             if (!camera || !target || document == null || Busy) return;
@@ -141,7 +169,7 @@ namespace ClothingFitPreview
                 if (paint != null && paint.CompanionSurface != null)
                     AddBoxTarget(b, paint.CompanionSurface, paint.Companion, null);
             }
-            if (b.Targets.Count == 0) return;
+            if (b.Targets.Count == 0 || !PrepareBoxLining(b)) return;
             if (!b.XRay && stroke == null && box.width * box.width + box.height * box.height < 25)
             {
                 TexturePaintSurface.Hit picked;
@@ -151,7 +179,7 @@ namespace ClothingFitPreview
                     var s = grouped ? multiHitSurface : surface;
                     foreach (var t in b.Targets)
                     {
-                        if (t.Geometry != s || !BoxFaceAllowed(b, t, picked.Face)) continue;
+                        if (t.Geometry != s || (!b.LiningOnly && !BoxFaceAllowed(b, t, picked.Face))) continue;
                         MarkPickedBoxPoint(b, t, picked);
                         if (paint != null && !grouped && paint.CompanionSurface != null)
                         {
@@ -159,7 +187,7 @@ namespace ClothingFitPreview
                             TexturePaintSurface.Hit hit;
                             float distance;
                             if (companion != null && companion.Geometry.Raycast(b.View.VisibleRay(picked.Point, out distance), out hit)
-                                && BoxFaceAllowed(b, companion, hit.Face)) MarkPickedBoxPoint(b, companion, hit);
+                                && (b.LiningOnly || BoxFaceAllowed(b, companion, hit.Face))) MarkPickedBoxPoint(b, companion, hit);
                         }
                         break;
                     }
@@ -289,7 +317,7 @@ namespace ClothingFitPreview
                 foreach (int step in IndexBrushBoxDepth(b)) yield return step;
             IntPtr device;
             string reason = "";
-            if (b.Closed.Count == 0 && TryBrushBoxDevice(out device, out reason))
+            if (!b.LiningOnly && b.Closed.Count == 0 && TryBrushBoxDevice(out device, out reason))
             {
                 // Stage the entire result so failed work can safely be replayed on CPU.
                 using (var work = CalculateGpuBrushBox(b, device).GetEnumerator())
@@ -304,14 +332,14 @@ namespace ClothingFitPreview
             }
             else if (b.Closed.Count != 0) reason = "unreadable occluder";
             if (!BoxScopeCurrent(b)) yield break;
-            if (b.Engine == "CPU")
+            if (!b.LiningOnly && b.Engine == "CPU")
             {
                 if (string.IsNullOrEmpty(reason)) reason = b.CpuReason;
                 if (!string.IsNullOrEmpty(reason)) b.Engine = "CPU · " + reason;
                 foreach (var t in b.Targets)
                     foreach (int step in RasterBoxTarget(b, t, false, null)) yield return step;
             }
-            if (b.Mirror)
+            if (b.Mirror && !b.LiningOnly)
                 foreach (var t in b.Targets)
                     foreach (int step in RasterBoxTarget(b, t, true, null)) yield return step;
             if (b.Paint != null && b.Paint.LiningMaximum > 0f)
@@ -358,6 +386,7 @@ namespace ClothingFitPreview
         private void MarkBoxPixel(ModelBrushBox b, BoxTarget t, int x, int y, byte weight = 255)
         {
             if (weight == 0) return;
+            if (t.ProtectedPixels != null && t.ProtectedPixels[y * t.Width + x]) { b.Paint.LiningBlocked = true; return; }
             var mask = b.Masks[t.Doc];
             if (mask == null)
             {
@@ -381,13 +410,13 @@ namespace ClothingFitPreview
             MarkPointAndLining(b, t, hit);
             if (!b.Mirror) return;
             TexturePaintSurface.Hit mirrored; BoxTarget owner;
-            if (FindBoxMirror(b, hit, out mirrored, out owner, b.Grouped ? null : t) && BoxFaceAllowed(b, owner, mirrored.Face))
+            if (FindBoxMirror(b, hit, out mirrored, out owner, b.Grouped ? null : t) && (b.LiningOnly || BoxFaceAllowed(b, owner, mirrored.Face)))
                 MarkPointAndLining(b, owner, mirrored);
         }
 
         private void MarkPointAndLining(ModelBrushBox b, BoxTarget shell, TexturePaintSurface.Hit hit)
         {
-            MarkBoxUv(b, shell, hit.UV);
+            if (!b.LiningOnly) MarkBoxUv(b, shell, hit.UV);
             if (b.Paint == null || b.Paint.LiningMaximum <= 0) return;
             BoxTarget lining; TexturePaintSurface.Hit paired;
             Vector3 winding = PaintLining.Winding(shell.Geometry, hit.Face);
@@ -411,7 +440,7 @@ namespace ClothingFitPreview
         }
 
         private static bool BoxPairedPoint(ModelBrushBox box, BoxTarget from, int face, Vector3 point, Vector3 direction,
-            Vector3 winding, out BoxTarget owner, out TexturePaintSurface.Hit paired)
+            Vector3 winding, out BoxTarget owner, out TexturePaintSurface.Hit paired, bool shellProbe = false)
         {
             owner = null; paired = default(TexturePaintSurface.Hit);
             float reach = box.Paint.LiningMaximum;
@@ -429,7 +458,7 @@ namespace ClothingFitPreview
                 owner = candidate; paired = hit; reach = distance;
             }
             if (owner == null || (owner.Renderer != from.Renderer && (!from.Garment || owner.Garment != from.Garment)) ||
-                !BoxFaceAllowed(box, owner, paired.Face) || Vector3.Dot(winding, PaintLining.Winding(owner.Geometry, paired.Face)) >= -PaintLining.Facing)
+                (!shellProbe && !BoxFaceAllowed(box, owner, paired.Face)) || Vector3.Dot(winding, PaintLining.Winding(owner.Geometry, paired.Face)) >= -PaintLining.Facing)
                 return false;
             foreach (var blocker in box.Blockers)
             {
@@ -622,11 +651,12 @@ namespace ClothingFitPreview
                         {
                             BoxTarget shell;
                             TexturePaintSurface.Hit hit;
-                            if (!BoxPairedPoint(box, t, face, point, outward, normal, out shell, out hit)) continue;
+                            // The shell only supplies the brush position for inside-only strokes.
+                            if (!BoxPairedPoint(box, t, face, point, outward, normal, out shell, out hit, box.LiningOnly)) continue;
                             if (reflected)
                             {
                                 BoxTarget owner; TexturePaintSurface.Hit match;
-                                if (!FindBoxMirror(box, hit, out match, out owner) || !BoxFaceAllowed(box, owner, match.Face)) continue;
+                                if (!FindBoxMirror(box, hit, out match, out owner) || (!box.LiningOnly && !BoxFaceAllowed(box, owner, match.Face))) continue;
                                 shell = owner; hit = match;
                             }
                             // The falloff follows the visible shell, including at an oblique viewing angle.
@@ -679,7 +709,9 @@ namespace ClothingFitPreview
                         // By Claude (0.50.167): a projection samples its image at the visible point instead.
                         if (box.Projection != null)
                         {
-                            box.Projection.Mark(t, face, BoxTexel(col, t.Width, geom.Repeat), BoxTexel(row, t.Height, geom.Repeat),
+                            int x = BoxTexel(col, t.Width, geom.Repeat), y = BoxTexel(row, t.Height, geom.Repeat);
+                            if (t.ProtectedPixels != null && t.ProtectedPixels[y * t.Width + x]) { box.Paint.LiningBlocked = true; continue; }
+                            box.Projection.Mark(t, face, x, y,
                                 point, visibleTree, visibleFace, reflected, va, vb, vc, ua, ub, uc);
                             continue;
                         }

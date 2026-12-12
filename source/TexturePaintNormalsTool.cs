@@ -98,6 +98,8 @@ namespace ClothingFitPreview
                 if (target && surface != null) yield return new KeyValuePair<Renderer, TexturePaintSurface>(target, surface);
                 yield break;
             }
+            // Vertex editing has its own stroke history, outside BeginMultiStroke.
+            SyncMultiRestrictions();
             var seen = new HashSet<Renderer>();
             foreach (var item in multiTargets)
                 if (item.Visible && item.Renderer && item.Surface != null && seen.Add(item.Renderer))
@@ -914,6 +916,7 @@ namespace ClothingFitPreview
             if (GUILayout.Button(new GUIContent("Restore all", PaintAcrossCheckedMeshes ? "Put the game's own normals back on every checked mesh (one Undo)." : "Put the game's own normals back on this mesh (one Undo)."), theme.DangerWrappedButton)) Attempt(RestoreAllNormals); // By Claude (0.49.5): red, like other undoable wipes
             GUI.enabled = before;
             GUILayout.EndHorizontal();
+            DrawNormalsCopyPaste(theme, accent); // By Claude (0.50.229)
             int usable = 0, total = 0; string problem = null;
             foreach (var pair in NormalSurfaces())
             {

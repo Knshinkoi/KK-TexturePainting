@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
@@ -179,10 +179,7 @@ namespace ClothingFitPreview
 
         internal static TextureProject New(string root, string name)
         {
-            name = (name ?? "").Trim();
-            if (name.Length == 0 || name.Length > 70 || name[0] == '.' || name.EndsWith(".") ||
-                name.IndexOfAny(Path.GetInvalidFileNameChars()) != -1 || IsDeviceName(name))
-                throw new IOException("Choose a project name of up to 70 characters that Windows can use as a folder name.");
+            name = ValidProjectName(name);
             return new TextureProject(AvailableFolder(Path.GetFullPath(root), name)) { RequestedName = name };
         }
 
@@ -285,13 +282,17 @@ namespace ClothingFitPreview
         internal static string ProjectExportFolder(string projectFolder)
         {
             string custom = PluginOutputPaths.Get(PluginOutputPaths.Folder.Exports);
-            return custom.Length == 0 ? Path.Combine(projectFolder, "exports") : Path.Combine(custom, Path.GetFileName(projectFolder));
+            return custom.Length == 0 ? Path.Combine(projectFolder, "exports") : ExternalExportFolder(projectFolder, custom, false);
         }
 
         internal static string EnsureExportFolder(TextureProject project)
         {
             ReserveFolder(project);
-            string exports = ProjectExportFolder(project.Folder);
+            string custom = PluginOutputPaths.Get(PluginOutputPaths.Folder.Exports);
+            if (custom.Length > 0)
+                using (new FileStream(Path.Combine(project.Folder, ".saving"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+                    return ExternalExportFolder(project.Folder, custom, true);
+            string exports = Path.Combine(project.Folder, "exports");
             Directory.CreateDirectory(exports);
             return exports;
         }
@@ -329,28 +330,40 @@ namespace ClothingFitPreview
             if (project == null || !project.IsSaved) throw new IOException("Choose a saved project first.");
             if (openProject != null && String.Equals(project.Folder, openProject.Folder, StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Close this project in Work before renaming it.");
-            name = (name ?? "").Trim();
-            if (name.Length == 0 || name.Length > 70 || name.IndexOfAny(new[] { '\r', '\n', '\0' }) >= 0)
-                throw new IOException("Enter a project name of 1 to 70 characters.");
+            name = ValidProjectName(name);
             string folder = project.Folder;
             if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0)
                 throw new IOException("This project uses a linked folder and cannot be renamed here.");
             string lockFile = Path.Combine(folder, ".saving");
-            using (var writing = new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
+            string parent = Path.GetDirectoryName(folder);
+            string destination = Path.Combine(parent, name);
+            string oldName = Path.GetFileName(folder);
+            using (TextureProjectLibrary.LockCatalog(parent))
             {
-                var current = ReadIndex(folder);
-                if (current.Revision != project.Revision || current.Name != project.Name)
-                    throw new IOException("This project changed on disk. Refresh the list before renaming it.");
-                string target = Path.Combine(folder, DisplayNameFile);
-                string staging = Path.Combine(folder, ".cf-title-" + Guid.NewGuid().ToString("N"));
-                try
+                using (new FileStream(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
-                    File.WriteAllText(staging, name);
-                    if (File.Exists(target)) File.Replace(staging, target, null);
-                    else File.Move(staging, target);
-                    project.DisplayName = name;
+                    var current = ReadIndex(folder);
+                    if (current.Revision != project.Revision || current.Name != project.Name)
+                        throw new IOException("This project changed on disk. Refresh the list before renaming it.");
+                    if (!String.Equals(oldName, name, StringComparison.OrdinalIgnoreCase) && (Directory.Exists(destination) || File.Exists(destination)))
+                        throw new IOException("A file or folder already uses that name. Choose another project name.");
+                    if (oldName != name)
+                    {
+                        RememberExistingExports(folder);
+                        TextureProjectLibrary.RecordRename(parent,folder,name);
+                        // Preserve the old title if the move fails, even across a process exit.
+                        if (current.DisplayName != null)
+                            WriteSmallFile(Path.Combine(folder,DisplayNameFile), oldName + "\n" + current.DisplayName);
+                    }
+                    else File.Delete(Path.Combine(folder, DisplayNameFile));
                 }
-                finally { TryDeleteFile(staging); }
+                // A single, non-replacing Windows rename also supports a case-only change.
+                if (oldName != name && !MoveProjectDirectory(folder, destination, 0))
+                    throw new IOException("Could not rename the project folder. " +
+                        new System.ComponentModel.Win32Exception(System.Runtime.InteropServices.Marshal.GetLastWin32Error()).Message);
+                project.Folder = destination;
+                project.DisplayName = null;
+                TryDeleteFile(Path.Combine(destination, DisplayNameFile));
             }
         }
 
@@ -362,10 +375,16 @@ namespace ClothingFitPreview
                 if (!File.Exists(path)) return null;
                 using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
                 {
-                    if (stream.Length > 512) return null;
+                    if (stream.Length > 1024) return null;
                     using (var reader = new StreamReader(stream))
                     {
                         string name = reader.ReadToEnd().Trim();
+                        int split = name.IndexOf('\n');
+                        if (split >= 0)
+                        {
+                            if (name.Substring(0,split) != Path.GetFileName(folder)) return null;
+                            name = name.Substring(split + 1);
+                        }
                         return name.Length > 0 && name.Length <= 70 && name.IndexOfAny(new[] { '\r', '\n', '\0' }) < 0 ? name : null;
                     }
                 }
@@ -394,6 +413,7 @@ namespace ClothingFitPreview
                 foreach (var entry in Current.Entries) { TryDeleteFile(PayloadPath(folder,entry.Payload)); TryDeleteFile(PreviewPath(folder,entry.Payload)); }
                 TryDeleteFile(Path.Combine(folder,SendFile));
                 TryDeleteFile(Path.Combine(folder,DisplayNameFile));
+                TryDeleteFile(Path.Combine(folder,ExportLeafFile));
                 TryDeleteFile(Path.Combine(folder,OriginFile));
                 TryDeleteFile(Path.Combine(folder,TextureProjectLibrary.IdentityFile));
                 TryDeleteFile(Path.Combine(folder,UntouchedFile));

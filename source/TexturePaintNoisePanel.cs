@@ -64,6 +64,16 @@ namespace ClothingFitPreview
         private const string NoiseColorId = "texture-paint-noise-grain";
         private Color noiseColor = Color.white;
         private int noiseSettingsMode = -1;
+        // By Claude (0.50.245): Pattern Grain / Cells and the cell settings.
+        private int noisePattern, noiseCellDraw;
+        private float noiseCellSize = 32, noiseCellLine = 3, noiseIrregular = .8f;
+        private static readonly GUIContent[] NoisePatternOptions = {
+            new GUIContent("Grain", "Soft random speckles and patches."),
+            new GUIContent("Cells", "Random cells with lines where they meet: cracked paint, crackle, giraffe print, dry mud, mosaic tiles.") };
+        private static readonly GUIContent[] NoiseCellDrawOptions = {
+            new GUIContent("Lines", "Only the lines between the cells."),
+            new GUIContent("Filled cells", "Each cell gets a slightly different shade; no lines."),
+            new GUIContent("Both", "Shaded cells with lines between them.") };
         private float noiseSize = 3, noiseStrength = .22f, noiseStretch = 1, noiseAngle;
         private Action noiseRequest;
         private long noiseScratch;
@@ -143,7 +153,15 @@ namespace ClothingFitPreview
                     noiseColor = picker.Draw(NoiseColorId, "Grain color", noiseColor, theme, "Display color", false,
                         "Choose the color of the grain. You can use the wheel or enter RGB or hex values.");
             }
-            noiseSize=PaintSlider("Grain size",noiseSize,1,64," px","Smaller values give fine speckles. Larger values give broader patches.",theme,false);
+            noisePattern = GUILayout.Toolbar(Mathf.Clamp(noisePattern, 0, 1), NoisePatternOptions, theme.BakeSetting); // By Claude (0.50.245)
+            if (noisePattern == 1)
+            {
+                noiseCellDraw = GUILayout.Toolbar(Mathf.Clamp(noiseCellDraw, 0, 2), NoiseCellDrawOptions, theme.BakeSetting);
+                noiseCellSize=PaintSlider("Cell size",noiseCellSize,4,256," px","How wide a cell is, in texture pixels.",theme,false);
+                if (noiseCellDraw != 1) noiseCellLine=PaintSlider("Line width",noiseCellLine,.5f,32," px","How thick the lines between cells are, in texture pixels.",theme,false);
+                noiseIrregular=PaintSlider("Irregularity",noiseIrregular*100,0,100,"%","0% gives an even honeycomb; higher values give uneven, cracked-looking cells.",theme,false)/100;
+            }
+            else noiseSize=PaintSlider("Grain size",noiseSize,1,64," px","Smaller values give fine speckles. Larger values give broader patches.",theme,false);
             noiseStrength=PaintSlider("Strength",noiseStrength*100,0,100,"%","Increase this to make the grain more noticeable.",theme,false)/100;
             noiseStretch=PaintSlider("Stretch",noiseStretch*100,100,800,"%","Stretch round speckles into longer streaks.",theme,false)/100;
             noiseAngle=PaintSlider("Angle",noiseAngle,-180,180,"°","Turn the grain to change the direction of the streaks.",theme,false);

@@ -213,7 +213,7 @@ namespace ClothingFitPreview
             internal TexturePaintSurface OwnerSurface, PreviousSmearSurface;
             internal Vector3 View, Right, Up, Delta;
             internal float Radius, Fade, OpacityScale, FlowScale, LiningMaximum;
-            internal bool StableRound;
+            internal bool StableRound, LiningOnly;
             internal PaintLining Lining;
         }
         private static float DabOpacity(PaintSample s,float value){if(s.OpacityScale>0)value*=s.OpacityScale;return s.Fade>0?value*s.Fade:value;}
@@ -240,7 +240,8 @@ namespace ClothingFitPreview
         }
         private PaintSample WorldPaintDab(float worldRadius, TexturePaintSurface owner, int face, TexturePaintDocument ownerDoc)
         {
-            var sample = new PaintSample { Radius = worldRadius, LiningMaximum = LiningTool && LiningPreferences.Enabled ? LiningPreferences.Millimeters * .001f : 0f, StableRound = brushShape == null &&
+            var sample = new PaintSample { Radius = worldRadius, LiningOnly = LiningTool && LiningPreferences.Only,
+                LiningMaximum = LiningTool && LiningPreferences.Enabled ? LiningPreferences.Millimeters * .001f : 0f, StableRound = brushShape == null &&
                 Mathf.Abs(brushAspect - 1f) <= .001f && (tool == 0 || tool == 1) && !IsNormalTarget };
             if (!sample.StableRound && ownerDoc != null)
                 ApplyThinBrush(ref sample, TexelWorldSize(owner, face, ownerDoc.Width, ownerDoc.Height));
@@ -268,18 +269,20 @@ namespace ClothingFitPreview
             Event e = Event.current;
             inputWindow = window; inputSuspended = suspended;
             if (disposed || !active || e == null) return;
-            if ((ModelBrushBoxPending || pendingCanvasBrushBox != null || pendingCanvasDragPaint != null) && e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape)
-            { CancelBrushBoxWork(); UseBrushBoxEvent(e); return; }
+            if (drawing != null)
+            {
+                if (!drawing.Canvas) ContinueDrawing(e);
+                return;
+            }
             if (brushBoxPress != null)
             {
                 if (!brushBoxPress.OnCanvas)
                     ContinueBrushBox(e,new Rect(0,0,Screen.width,Screen.height),new Rect(),
                         !suspended && brushBoxPress.View && brushBoxPress.View == Camera.main);
                 // The canvas owns its hot control inside the window's GUI scope.
-                else if (e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape || e.alt || AltKey.Held)
+                else if (e.alt || AltKey.Held)
                 {
                     CancelBrushBoxPress();
-                    if (e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape) UseBrushBoxEvent(e);
                 }
                 return;
             }
@@ -318,13 +321,15 @@ namespace ClothingFitPreview
                         Attempt(delegate { CompleteFaceSelection(view, released); });
                     }
                 }
-                if (!suspended && !e.alt && !TextureTextFocused() && !PointerOverPaintUi(e.mousePosition) && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool) && !Spraying && (straight || Vector2.Distance(lastStrokePoint,e.mousePosition)>.1f))
-                    Attempt(delegate { QueueLine(straight ? lineStart : lastStrokePoint, e.mousePosition); });
+                if (!suspended && !e.alt && !TextureTextFocused() && !PointerOverPaintUi(e.mousePosition) && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool) && !Spraying && (StraightStroke || Vector2.Distance(lastStrokePoint,e.mousePosition)>.1f))
+                    Attempt(delegate { QueueLine(StraightStroke ? lineStart : lastStrokePoint, e.mousePosition); });
                 if (tool == CloneTool && !suspended && !e.alt) { Vector2 end = e.mousePosition; Camera view = Camera.main; Attempt(delegate { EndCloneModelStroke(view, end); }); } // By Claude (0.50.77)
                 gesture = false; finishStroke = true; ReleasePaintControl(); if (e.type != EventType.Used) e.Use(); return;
             }
+            // By Claude (0.50.238): a 2D-view path drag also ends when the button is up and the 2D view no longer saw it.
+            if (pathDragKind != 0 && pathDragOnCanvas && (!Input.GetMouseButton(0) || tool != PathTool)) { pathDragOnCanvas = false; EndPathDrag(); }
             // By Claude (0.43.62): a Path drag ends wherever the button is released.
-            if (pathDragKind != 0 && (suspended || tool != PathTool || (e.rawType == EventType.MouseUp && e.button == 0))) { EndPathDrag(); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
+            if (pathDragKind != 0 && !pathDragOnCanvas && (suspended || tool != PathTool || (e.rawType == EventType.MouseUp && e.button == 0))) { EndPathDrag(); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; } // By Claude (0.50.238): a 2D-view drag ends in the 2D view
             // By Claude (0.46.0): a Normals stroke ends wherever the button is released.
             if ((normalsStroke || normalsGizmoDrag) && (suspended || tool != NormalsTool || (e.rawType == EventType.MouseUp && e.button == 0))) { Attempt(EndNormalsStroke); if (!suspended && e.type == EventType.MouseUp) e.Use(); return; }
             if (HandleProjectionInput(e, control)) return; // By Claude (0.50.167)
@@ -413,7 +418,7 @@ namespace ClothingFitPreview
             if (BeginBrushAdjust(e, false)) return;
             lastPointer = e.mousePosition;
             Camera camera = Camera.main; if (!camera) return;
-            if (e.type == EventType.ScrollWheel) { if(!UsingBrushBox)AdjustBrushSize(e.delta); e.Use(); return; }
+            if (e.type == EventType.ScrollWheel) { if(!UsingBrushBox && !SolidDrawing)AdjustBrushSize(e.delta); e.Use(); return; }
             if (tool == PathTool) { HandlePathInput(e, camera, control); return; } // By Claude (0.43.62)
             if (tool == NormalsTool) { HandleNormalsInput(e, camera, control); return; } // By Claude (0.46.0)
             if (e.type == EventType.MouseDown && e.button == 0)
@@ -504,10 +509,19 @@ namespace ClothingFitPreview
                 if(!PaintAcrossCheckedMeshes && document.HasColorRestriction&&document.ColorSelectionCount==0)
                 {Message("The color selection is empty. Choose a color or clear the color selection before painting.");e.Use();return;}
                 if (!PaintAcrossCheckedMeshes && (document.Active.Locked || !document.Active.Visible)) { Message("Choose an unlocked, visible painting layer."); e.Use(); return; }
+                if (DrawingMode)
+                {
+                    Attempt(delegate { BeginDrawing(e, control, camera, hit, new Rect()); });
+                    e.Use();
+                    return;
+                }
                 Attempt(delegate {
+                    bool only = LiningTool && LiningPreferences.Only;
+                    if (LiningTool && LiningPreferences.Enabled && !PrepareLining(PaintAcrossCheckedMeshes) && only) return;
                     if(PaintAcrossCheckedMeshes){BeginMultiStroke();BeginStampFitStroke();}
                     else {PrepareCompanion(); BeginModelPaintStroke();}
-                    imageStrokeSpacing.Reset(); gesture = true; paintHotControl = control; GUIUtility.hotControl = control; finishStroke = false; lineStart = lastStrokePoint = e.mousePosition; PenStrokeStart(); if (Spraying) SprayBegin(lastStrokePoint); else if (!straight) QueueStamp(lastStrokePoint);
+                    if (only) ApplyLiningProtection(PaintAcrossCheckedMeshes);
+                    imageStrokeSpacing.Reset(); gesture = true; paintHotControl = control; GUIUtility.hotControl = control; finishStroke = false; lineStart = lastStrokePoint = e.mousePosition; PenStrokeStart(); if (Spraying) SprayBegin(lastStrokePoint); else if (!StraightStroke) QueueStamp(lastStrokePoint);
                 });
                 e.Use(); return;
             }
@@ -520,7 +534,7 @@ namespace ClothingFitPreview
                     else if(brushSelecting && jobs.Count < 96){QueueBrushSelection(camera, brushSelectionLast, e.mousePosition); brushSelectionLast = e.mousePosition;}
                 }
                 else if (Spraying) sprayPointer = e.mousePosition; // By Claude (0.43.96): Tick sprays around it
-                else if (!straight && jobs.Count < 96)
+                else if (!StraightStroke && jobs.Count < 96)
                 {
                     Vector2 next = stabilized ? Vector2.Lerp(lastStrokePoint, e.mousePosition, .45f) : e.mousePosition;
                     Attempt(delegate { QueueLine(lastStrokePoint, next); lastStrokePoint = next; });
@@ -571,7 +585,7 @@ namespace ClothingFitPreview
                 Vector3 delta=continuous?hit.Point-previousHit.Point:Vector3.zero;
                 // Do not smear across a screen-space gap or jump to a distant fold.
                 if(delta.magnitude>worldRadius*2)delta=Vector3.zero;
-                var dab=new PaintSample{Hit=hit,OwnerSurface=owner,View=camera.transform.position,Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningMaximum=thin.LiningMaximum,Right=brushRight,Up=brushUp,Delta=delta};
+                var dab=new PaintSample{Hit=hit,OwnerSurface=owner,View=camera.transform.position,Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningOnly = thin.LiningOnly, LiningMaximum = thin.LiningMaximum,Right=brushRight,Up=brushUp,Delta=delta};
                 if (joinedSmear && continuous)
                 {
                     dab.PreviousSmearSurface = previousOwner;
@@ -581,14 +595,14 @@ namespace ClothingFitPreview
                 if(showMirror) // By Claude (0.50.2): also across several meshes
                 {
                     TexturePaintSurface.Hit mirror;TexturePaintSurface mirrorOwner;
-                    if(MirrorDabHit(hit,worldRadius,out mirror,out mirrorOwner))
+                    if(MirrorDabHit(hit,worldRadius,out mirror,out mirrorOwner,brushSource:owner))
                     {
-                        var mirrored=new PaintSample{Hit=mirror,OwnerSurface=PaintAcrossCheckedMeshes?mirrorOwner:null,View=TexturePaintSurface.ReflectPoint(camera.transform.position,MirrorOrigin,MirrorNormal),Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningMaximum=thin.LiningMaximum,Right=TexturePaintSurface.ReflectDirection(brushRight,MirrorNormal),Up=TexturePaintSurface.ReflectDirection(brushUp,MirrorNormal),Delta=TexturePaintSurface.ReflectDirection(delta,MirrorNormal)};
+                        var mirrored=new PaintSample{Hit=mirror,OwnerSurface=PaintAcrossCheckedMeshes?mirrorOwner:null,View=TexturePaintSurface.ReflectPoint(camera.transform.position,MirrorOrigin,MirrorNormal),Radius=thin.Radius,Fade=thin.Fade,StableRound=thin.StableRound,LiningOnly = thin.LiningOnly, LiningMaximum = thin.LiningMaximum,Right=TexturePaintSurface.ReflectDirection(brushRight,MirrorNormal),Up=TexturePaintSurface.ReflectDirection(brushUp,MirrorNormal),Delta=TexturePaintSurface.ReflectDirection(delta,MirrorNormal)};
                         if (joinedSmear && delta.sqrMagnitude > 1e-14f)
                         {
                             TexturePaintSurface.Hit previousMirror;
                             TexturePaintSurface previousMirrorOwner;
-                            if (MirrorDabHit(previousHit, worldRadius, out previousMirror, out previousMirrorOwner) &&
+                            if (MirrorDabHit(previousHit, worldRadius, out previousMirror, out previousMirrorOwner, brushSource:previousOwner) &&
                                 (mirror.Point - previousMirror.Point).sqrMagnitude <= 4f * worldRadius * worldRadius)
                             {
                                 mirrored.PreviousSmearSurface = previousMirrorOwner;
@@ -617,10 +631,10 @@ namespace ClothingFitPreview
             }
         }
         private bool UsesOriginalBrushColors
-        { get { return tool == 0 && !DragPainting && OriginalColorBrush; } }
+        { get { return tool == 0 && !DragPainting && (!SolidDrawing || StretchDrawing) && OriginalColorBrush; } }
         private bool OriginalColorBrush
         { get { return !IsNormalTarget && mode!=4 && brushShape!=null && brushShape.HasColors && (ChannelBits & 7)!=0 && (mode!=1 || unlockAlphaColors); } }
-        private bool GroupBrushHasColors { get { return tool==0 && brushShape!=null && brushShape.HasColors; } }
+        private bool GroupBrushHasColors { get { return tool==0 && (!SolidDrawing || StretchDrawing) && brushShape!=null && brushShape.HasColors; } }
         private Color WorldBrushColor
         {
             get { return PaintAcrossCheckedMeshes && MultiPaintsMainColor ? ColorPreferences.Get(SharedInkPreference,DefaultColorInk) : paintColor; }
@@ -655,14 +669,18 @@ namespace ClothingFitPreview
                         sample.OwnerSurface = geometry;
                     }
                     var lining = liningEnabled ? PairLining(sample,false) : null;
+                    if (sample.LiningOnly && lining == null) { NoteLiningMiss(); continue; }
                     TexturePaintWrapPatch fittedPatch = null, liningPatch = null;
                     if (fitTarget!=null)
                     {
                         if (!fitTarget.Matches(geometry,paintDocument)) yield break;
-                        var fitted = new StampFitOutcome();
-                        foreach (int work in PrepareImageStampFit(geometry,sample,shape,stampAspect,wrapMaximumBend,fitted)) yield return work;
-                        if (fitted.Cancelled || !fitTarget.Matches(geometry,paintDocument)) yield break;
-                        fittedPatch = fitted.Patch;
+                        if (!sample.LiningOnly)
+                        {
+                            var fitted = new StampFitOutcome();
+                            foreach (int work in PrepareImageStampFit(geometry,sample,shape,stampAspect,wrapMaximumBend,fitted)) yield return work;
+                            if (fitted.Cancelled || !fitTarget.Matches(geometry,paintDocument)) yield break;
+                            fittedPatch = fitted.Patch;
+                        }
                         if (lining != null)
                         {
                             var reverseFit = new StampFitOutcome();
@@ -676,20 +694,22 @@ namespace ClothingFitPreview
                             wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int face,Vector3 bary){return WrapReceiverVisible(lining.Inner,face,bary);});
                     if(gpu) {
                         bool outerSent=false;
-                        foreach(int work in SubmitGpuSample(gpuTarget,geometry,sample,color,channels,strokeFlow,strokeOpacity,strokeSoftness,erase,smear,shape,wrap,wrapMaximumBend,useOriginalColors,blur,fittedPatch)) { if(work==1)outerSent=true; yield return work; }
+                        if (!sample.LiningOnly)
+                            foreach(int work in SubmitGpuSample(gpuTarget,geometry,sample,color,channels,strokeFlow,strokeOpacity,strokeSoftness,erase,smear,shape,wrap,wrapMaximumBend,useOriginalColors,blur,fittedPatch)) { if(work==1)outerSent=true; yield return work; }
                         if(lining!=null)
-                            foreach(int work in SubmitGpuSample(gpuTarget,geometry,LiningSample(sample,lining),color,channels,strokeFlow,strokeOpacity,strokeSoftness,false,false,shape,wrap,wrapMaximumBend,useOriginalColors,0,liningPatch,outerSent)) yield return work;
+                            foreach(int work in SubmitGpuSample(gpuTarget,geometry,LiningSample(sample,lining),color,channels,strokeFlow,strokeOpacity,strokeSoftness,erase,false,shape,wrap,wrapMaximumBend,useOriginalColors,0,liningPatch,outerSent)) yield return work;
                     }
                     else
                     {
-                        // A rejected fit falls back for this whole impression,
-                        // before either painting engine receives any pixels.
-                        var patch=fittedPatch ?? (wrap?TexturePaintWrapPatch.Create(geometry,sample.Hit,sample.Radius,sample.Right,sample.Up,wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int f,Vector3 bary){return WrapReceiverVisible(geometry,f,bary);}):null);
-                        if (fittedPatch == null) RememberWrapMode(patch);
-                        // By Claude (0.43.36): other meshes block texels, as in multi-mesh painting.
-                        foreach(int work in geometry.StampWithCoverage(paintDocument,sample.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,wrapMaximumBend,useOriginalColors,null,wrap?null:SingleTexelBlocker(sample,shape),patch,blur,sample.StableRound))yield return work;
+                        if (!sample.LiningOnly)
+                        {
+                            // A rejected fit falls back before either engine receives any pixels.
+                            var patch=fittedPatch ?? (wrap?TexturePaintWrapPatch.Create(geometry,sample.Hit,sample.Radius,sample.Right,sample.Up,wrapMaximumBend,null,ResolveWrapModeRequest(shape),delegate(int f,Vector3 bary){return WrapReceiverVisible(geometry,f,bary);}):null);
+                            if (fittedPatch == null) RememberWrapMode(patch);
+                            foreach(int work in geometry.StampWithCoverage(paintDocument,sample.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,sample.Delta,smear,wrap,wrapMaximumBend,useOriginalColors,null,wrap?null:SingleTexelBlocker(sample,shape),patch,blur,sample.StableRound))yield return work;
+                        }
                         if(lining!=null)
-                            foreach(int work in geometry.StampLiningCoverage(paintDocument,lining.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),false,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,wrapMaximumBend,useOriginalColors,geometry,null,liningPatch,0,sample.StableRound,lining)) yield return work;
+                            foreach(int work in geometry.StampLiningCoverage(paintDocument,lining.Hit,sample.View,sample.Radius,color,channels,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,strokeSoftness),erase,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,wrapMaximumBend,useOriginalColors,sample.LiningOnly?null:geometry,null,liningPatch,0,sample.StableRound,lining)) yield return work;
                     }
                 }
             }
@@ -700,6 +720,7 @@ namespace ClothingFitPreview
         }
         internal void DrawOverlay(Rect window)
         {
+            if (Event.current != null && Event.current.type == EventType.Repaint) liningHoverOwner = null;
             cursorUsesExtraStretching=false;
             paintRayTiledBlocked=false;
             inputWindow = window;
@@ -710,6 +731,11 @@ namespace ClothingFitPreview
             {DrawTextureToolCursor(window,false);return;}
             Camera camera = Camera.main; if (!camera){DrawTextureToolCursor(window,false);return;}
             Vector2 mouse = Event.current.mousePosition;
+            if (drawing != null)
+            {
+                if (!drawing.Canvas) DrawCurveHandle();
+                return;
+            }
             if (DrawProjectionHandles(camera, mouse)) { hasHover = hasMirroredHover = false; return; } // By Claude (0.50.167)
             if (DrawOmbrePoints(camera, mouse)) { hasHover = hasMirroredHover = false; return; }
             if (DrawGlossPlacementCursor(window, camera, mouse)) { hasHover = hasMirroredHover = false; return; }
@@ -726,6 +752,8 @@ namespace ClothingFitPreview
             if (hasHover)
             {
                 hoverRadius = WorldRadius(camera, hover.Point);
+                if (showLiningPreview && LiningTool && LiningPreferences.Enabled)
+                    liningHoverOwner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
                 TexturePaintSurface normalHoverSurface = tool == NormalsTool ? (PaintAcrossCheckedMeshes ? multiHitSurface : surface) : null;
                 if (tool == NormalsTool) DrawNormalLines(camera, hover.Point, hoverRadius); // By Claude (0.46.0)
                 bool brushCursor = tool != 2 || (selectionMethod == 0 && !SelectingBrushBox);
@@ -743,7 +771,7 @@ namespace ClothingFitPreview
                 if (showMirror && showMirroredCursor && brushCursor)
                     hasMirroredHover = tool == NormalsTool
                         ? TryMirrorNormalsDab(hover, normalHoverSurface, hoverRadius, out mirroredHover, out mirrorHoverOwner)
-                        : MirrorDabHit(hover, hoverRadius, out mirroredHover, out mirrorHoverOwner);
+                        : MirrorDabHit(hover, hoverRadius, out mirroredHover, out mirrorHoverOwner, brushSource:PaintAcrossCheckedMeshes ? multiHitSurface : surface);
                 if (hasMirroredHover)
                 {
                     Vector3 point = camera.WorldToScreenPoint(mirroredHover.Point);
@@ -762,7 +790,7 @@ namespace ClothingFitPreview
                     }
                 }
             }
-            if (gesture && straight && !UsingBrushBox && !Spraying && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)) Line(lineStart, lastPointer, paintColor, 2);
+            if (gesture && StraightStroke && !UsingBrushBox && !Spraying && (tool < 2 || tool == 4 || tool == 5 || tool == CloneTool)) Line(lineStart, lastPointer, paintColor, 2);
             DrawCloneMarker(camera, mouse); // By Claude (0.50.77)
             DrawFaceSelectionBox();
             if (brushBoxPress != null && brushBoxPress.Stroke != null)

@@ -1,4 +1,4 @@
-﻿using UnityEngine;
+using UnityEngine;
 
 namespace ClothingFitPreview
 {
@@ -85,6 +85,7 @@ namespace ClothingFitPreview
             else
             {
                 ShortcutGroup(ToolTitle(tool), null);
+                if (tool == 0) ShortcutRow("Q twice within one second", "Freehand with the round brush");
                 if (mode == 0 && (tool == 0 || tool == 1)) ShortcutRow("W twice within one second", MainPaintShortcutHint);
                 if (tool == CloneTool)
                 {
@@ -133,22 +134,19 @@ namespace ClothingFitPreview
                         : "Pick the texture color on a painting target or the displayed color elsewhere");
                     ShortcutRow("Click the 2D canvas", "Pick the texture color or channel value under the pointer");
                 }
-                else if (DragPainting)
-                {
-                    ShortcutRow("Left drag", "Draw a box and release to paint it with the current opacity and softness");
-                    ShortcutRow("Esc while dragging", "Cancel the box");
-                }
+                else if (DrawingMode) ShortcutRow("Left mouse", DrawingHelp);
+                else if (Spraying) ShortcutRow("Hold left mouse", "Spray dots inside the brush circle, even when the pointer stays still");
                 else ShortcutRow("Left drag", "Apply the current brush on the model or in the 2D view");
 
                 if (tool == NormalsTool)
                     ShortcutRow("Wheel on model", "Change brush size");
-                else if (!DragPainting && (BrushAdjustTool || (tool == 2 && selectionMethod == 0 && !SelectingBrushBox)))
+                else if (!SolidDrawing && (BrushAdjustTool || (tool == 2 && selectionMethod == 0 && !SelectingBrushBox)))
                     ShortcutRow("Wheel on model / Shift + wheel in 2D", "Change brush size");
                 if (BrushAdjustTool)
                 {
                     ShortcutRow("Right drag horizontally", tool == 4 ? "Smear strength" : tool == 5 ? "Blur strength" : "Stroke opacity");
-                    ShortcutRow("Right drag vertically", "Softness");
-                    if (!DragPainting && tool != 4 && tool != 5) ShortcutRow("Hold right button + wheel", "Flow");
+                    if (BrushUsesSoftness) ShortcutRow("Right drag vertically", "Softness");
+                    if (!SolidDrawing && tool != 4 && tool != 5) ShortcutRow("Hold right button + wheel", "Flow");
                 }
                 string action = ContextualBrushSettingName;
                 if (action != null)
@@ -180,6 +178,7 @@ namespace ClothingFitPreview
 
             ShortcutGroup("Tools", "Press with the pointer over the model, the 2D view or this window (not while typing in a text box).");
             ShortcutRow("Q", "Paint");
+            ShortcutRow("Q twice within one second", "Freehand with the round brush");
             ShortcutRow("W", "Eraser");
             ShortcutRow("W twice within one second", MainPaintShortcutHint);
             ShortcutRow("E", "Smear");
@@ -194,7 +193,7 @@ namespace ClothingFitPreview
             ShortcutGroup("Layers", "Press with the pointer over the model, the 2D view or this window (not while typing in a text box)."); // By Claude (0.50.109)
             ShortcutRow("F", "Select the layer above (its name shows at the bottom of the screen)");
             ShortcutRow("V", "Select the layer below");
-            ShortcutRow("F / V with Link layer creation and deletion on", "Multimesh: step through linked layers that have a match on another checked mesh");
+            ShortcutRow("F / V with layer linking on", "Step through linked layers that have a match on another checked mesh.");
 
             ShortcutGroup("Undo", null);
             ShortcutRow(PaintUndoShortcut.GuideKeys, "Undo"); // By Claude (0.50.211): the chosen Undo shortcut

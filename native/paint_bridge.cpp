@@ -29,6 +29,7 @@
 #include <MainGatherTiles.h>
 #include <MainInspect.h>
 #include <MainInspectModel.h>
+#include <GuideVisibility.h>
 #include <MainSelectionPicture.h> // By Claude (2026-11-18b)
 #include <algorithm>
 #include <cstring>
@@ -55,7 +56,7 @@ constexpr int MaxAlphaMaskBytes=512*1024*1024;
 // Bound transient queue and GPU scratch memory independently of document size.
 constexpr int MaxSmearTaps=4*1024*1024, MaxQueuedSmearTaps=2*MaxSmearTaps;
 size_t queuedSmearTaps=0;
-enum class Kind {Create,Reset,Geometry,Shape,Selection,Seams,Transparency,Inspection,Begin,Dab,Commit,Cancel,Release,Refit,TexelMask,SelectionTarget,SelectDab,SelectionRead,SelectionLook,CloneSource}; // By Claude (2026-11-18a): last three = brush selection
+enum class Kind {Create,Reset,Geometry,Shape,Selection,Seams,Transparency,Inspection,Begin,Dab,Commit,Cancel,Release,Refit,TexelMask,SelectionTarget,SelectDab,SelectionRead,SelectionLook,CloneSource,GuideVisibility,LayerInfo,RewindDrawing}; // By Claude (2026-11-18a): last three = brush selection
 struct LookupRange {uint32_t first,count;};
 struct SmearCommand {
  std::vector<int> contexts, strokes;
@@ -71,7 +72,9 @@ struct SmearCommand {
  unsigned gridSide=0;
  size_t reservedTaps=0,lookupSlots=0;
 };
+static_assert(sizeof(CfmpDrawing)==48,"Drawing ABI");
 struct Command {
+ CfmpDrawing drawing={};
  Kind kind;bool colorShape=false;int id=0,sequence=0,stroke=0,width=0,height=0,srgb=0,active=0;
  ComPtr<ID3D11Resource> anchor;
  std::vector<unsigned char> bytes,tileBytes;
@@ -91,6 +94,7 @@ struct Record {
  std::unordered_map<int,int> cancellations;
  void* preview=nullptr;void* transparency=nullptr;void* inspection=nullptr;void* selectionPicture=nullptr; // By Claude (2026-11-18b): + selection picture
  void* modelInspection=nullptr;
+ void* guideVisibility=nullptr;
  std::vector<uint32_t> selectionWords;int selectionSequence=0; // By Claude (2026-11-18a): newest finished brush-selection copy
 };
 std::mutex queueMutex,renderMutex;std::deque<Command> queue;
@@ -118,8 +122,8 @@ public:
 };
 struct BvhNode {float lo[3];uint32_t escape;float hi[3];uint32_t first,count,pad0,pad1,pad2;};
 static_assert(sizeof(BvhNode)==48,"BVH ABI");
-struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,modelDirtyBit,alignment[2];};
-static_assert(sizeof(Constants)==224,"Constants ABI");
+struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,modelDirtyBit,alignment[2]; CfmpDrawing drawing;};
+static_assert(sizeof(Constants)==272,"Constants ABI");
 struct Job {uint32_t triangle,start;};
 struct PreviewResource {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11ShaderResourceView> srv;ComPtr<ID3D11UnorderedAccessView> uav;};
 std::shared_ptr<Record> FindLocked(int id);
@@ -216,7 +220,10 @@ struct State {
  Buffer normalBefore; Buffer original,before,active,owners,amounts,composite,triangles,jobs,seams,layerInfo,indices,tiles,surface,bvh,shape,shapeMips,smear,dirty,transparencyBase,pixelSelection;
  Buffer visibility[2];float visibilityView[2][3]={};bool visibilityValid[2]={};int nextVisibility=0;
  ComPtr<ID3D11Buffer> cb;PreviewResource preview,transparencyPreview,inspectionPreview;
- PreviewResource modelInspectionPreview;
+ PreviewResource modelInspectionPreview,guideVisibilityPreview;
+ ComPtr<ID3D11ComputeShader> guideVisibilityShader;
+ bool guideVisibilityPending=false;
+ static constexpr uint32_t ChannelDirty=2u, GuideDirty=4u;
  ComPtr<ID3D11ComputeShader> inspectModel;
  bool modelInspectionPending=false,modelInspectionUnavailable=false;
  Constants constants={};int width,height,stroke=0,committed=0,cancelled=0,dabs=0;
@@ -287,20 +294,51 @@ struct State {
   Bind();context->CSSetShader(skin?skinPadding.Get():padding.Get(),nullptr,0);
   context->Dispatch((constants.seams+63)/64,1,1);Unbind();
  }
+ void FlushGuideVisibility(bool full=false){
+  if(!guideVisibilityPreview.texture || (!full && !guideVisibilityPending))return;
+  Constants args=constants;
+  args.unused0=full?1u:0u;
+  args.modelDirtyBit=GuideDirty;
+  Bind(&args);
+  ID3D11UnorderedAccessView* output=guideVisibilityPreview.uav.Get();
+  context->CSSetUnorderedAccessViews(6,1,&output,nullptr);
+  context->CSSetShader(guideVisibilityShader.Get(),nullptr,0);
+  context->Dispatch(constants.columns,(height+31)/32,1);
+  Unbind();
+  guideVisibilityPending=false;
+ }
+ void SetGuideVisibility(bool enabled){
+  if(!enabled){
+   guideVisibilityPreview=PreviewResource();
+   guideVisibilityPending=false;
+   constants.modelDirtyBit&=~GuideDirty;
+   return;
+  }
+  if(!guideVisibilityShader){
+   HRESULT hr=device->CreateComputeShader(GuideVisibilityBytes,sizeof(GuideVisibilityBytes),nullptr,&guideVisibilityShader);
+   if(hr==E_OUTOFMEMORY)return;
+   Check(hr,"Create guide visibility shader");
+  }
+  if(!guideVisibilityPreview.texture)guideVisibilityPreview=Texture(false,true,true);
+  if(!guideVisibilityPreview.texture)return;
+  constants.modelDirtyBit|=GuideDirty;
+  if(ready)FlushGuideVisibility(true);
+ }
  void FlushModelInspection(bool full=false){
-  if(!constants.modelDirtyBit || (!full && !modelInspectionPending))return;
+  if(!(constants.modelDirtyBit&ChannelDirty) || (!full && !modelInspectionPending))return;
   if(!inspectModel){
    HRESULT hr=device->CreateComputeShader(MainInspectModelBytecode,sizeof(MainInspectModelBytecode),nullptr,&inspectModel);
    if(hr!=E_OUTOFMEMORY)Check(hr,"Create 3D channel shader");
   }
   if(inspectModel&&!modelInspectionPreview.texture)modelInspectionPreview=Texture(false,true,true);
   if(!modelInspectionPreview.texture){
-   modelInspectionUnavailable=true;modelInspectionPending=false;constants.modelDirtyBit=0;
+   modelInspectionUnavailable=true;modelInspectionPending=false;constants.modelDirtyBit&=~ChannelDirty;
    return;
   }
   Constants args=constants;
   args.unused0=full?1u:0u;
   args.unused1=(uint32_t)(inspectionMode-8);
+  args.modelDirtyBit=ChannelDirty;
   Bind(&args);
   ID3D11UnorderedAccessView* view=modelInspectionPreview.uav.Get();
   context->CSSetUnorderedAccessViews(6,1,&view,nullptr);
@@ -310,6 +348,9 @@ struct State {
   modelInspectionPending=false;
  }
  void Inspect(bool full=false){
+  if(ready && guideVisibilityPreview.texture){
+   if(full)FlushGuideVisibility(true); else guideVisibilityPending=true;
+  }
   if(inspectionMode<0||!ready)return;
   if(inspectionMode>=9){
    if(modelInspectionUnavailable)return;
@@ -325,10 +366,18 @@ struct State {
  void SetInspectionMode(int mode){
   inspectionMode=mode;
   if(mode<9){modelInspectionPending=false;modelInspectionUnavailable=false;modelInspectionPreview=PreviewResource();}
-  constants.modelDirtyBit=mode>=9&&!modelInspectionUnavailable?2u:0u;
+  constants.modelDirtyBit=(constants.modelDirtyBit&~ChannelDirty)|(mode>=9&&!modelInspectionUnavailable?ChannelDirty:0u);
   Inspect(true);
  }
  void Compose(){DispatchImage(compose.Get());Pad(true);Inspect(true);}
+ // By Claude (0.50.237): new settings for the layers of the last Reset (same count), then the whole preview again.
+ void SetLayerInfo(const Command& c){
+  if(!ready)return;
+  if(open)throw std::runtime_error("Finish the current stroke before changing layer settings.");
+  if(c.layers.size()!=constants.layers)throw std::runtime_error("The layer settings do not match the GPU layers.");
+  layerInfo=Make(sizeof(CfmpLayerInfo),c.layers.size(),c.layers.data(),false);
+  Compose();
+ }
  void Reset(const Command& c){
   if(open)throw std::runtime_error("Finish the current stroke before changing layers.");
   ClearLookup();
@@ -457,10 +506,23 @@ struct State {
   constants.transparency=data.empty()?0:1;transparencyBase=data.empty()?Buffer():Make(4,(size_t)width*height,data.data(),false);
   if(!data.empty()&&!transparencyPreview.texture)transparencyPreview=Texture();if(ready)Compose();
  }
+ // Restore only the tiles touched by the previous preview. The immutable
+ // before buffer and the stroke identity survive until Apply or Cancel.
+ void RewindDrawing(int id){
+  if(!open || stroke!=id)throw std::runtime_error("The drawing preview is no longer active.");
+  constants.drawing.kind=-1;
+  DispatchImage(compose.Get());
+  constants.drawing={};
+  Pad(true);
+  Inspect(true);
+  const UINT zero[4]={};
+  context->ClearUnorderedAccessViewUint(amounts.uav.Get(),zero);
+  context->ClearUnorderedAccessViewUint(dirty.uav.Get(),zero);
+ }
  void Begin(int id,bool skin){
   if(!ready||open)throw std::runtime_error("The GPU target is not ready for another stroke.");
   if(skin && !skinPadding)Check(device->CreateComputeShader(SkinPadBytes,sizeof(SkinPadBytes),nullptr,&skinPadding),"Create skin-layer edge shader");
-  FlushModelInspection();ClearLookup();context->CopyResource(before.resource.Get(),active.resource.Get());
+  FlushModelInspection();FlushGuideVisibility();ClearLookup();context->CopyResource(before.resource.Get(),active.resource.Get());
   normalCaptured=false;const UINT zero[4]={};context->ClearUnorderedAccessViewUint(amounts.uav.Get(),zero);context->ClearUnorderedAccessViewUint(dirty.uav.Get(),zero);
   stroke=id;open=true;directSkinStroke=skin;committed=cancelled=0;
  }
@@ -526,9 +588,10 @@ struct State {
    context->CopyResource(normalBefore.resource.Get(),composite.resource.Get());normalCaptured=true;
   }
   constants.brush=c.parameters;constants.brush.width=width;constants.brush.height=height;constants.brush.triangleCount=(uint32_t)c.triangles.size();
+  constants.drawing=c.drawing;
   bool clone=(c.parameters.flags&2097152u)!=0;
   if(clone && cloneDonors.empty())throw std::runtime_error("Missing clone source.");
-  bool flat=!clone && CanPaintFlat(c);
+  bool flat=!clone && !c.drawing.kind && CanPaintFlat(c);
   if(!flat || constants.seams){
    bool lining=(c.parameters.flags&4194304u)!=0;
    if(lining){constants.flatRect[0]=previousDabFirst;constants.flatRect[1]=previousDabEnd;}
@@ -642,7 +705,7 @@ struct State {
  }
  void Commit(int id,std::vector<int32_t>& keys,std::vector<unsigned char>& values){
   if(!open||stroke!=id)throw std::runtime_error("This stroke is no longer current.");
-  if(directSkinStroke)Pad(true,true);
+  if(directSkinStroke){Pad(true,true);FlushGuideVisibility(true);}
   keys.clear();values.clear();auto flags=Read(dirty);for(size_t i=0;i<flags.size()/4;i++){uint32_t value;std::memcpy(&value,flags.data()+i*4,4);if(value&1u)keys.push_back((int32_t)i);}
   if(!keys.empty()){
    Buffer keyBuffer=Make(4,keys.size(),keys.data(),false),packed=Make(8,keys.size()*1024,nullptr,true);constants.unused0=(uint32_t)keys.size();Bind();ID3D11ShaderResourceView* k=keyBuffer.srv.Get();context->CSSetShaderResources(14,1,&k);ID3D11UnorderedAccessView* output=packed.uav.Get();context->CSSetUnorderedAccessViews(7,1,&output,nullptr);context->CSSetShader(gather.Get(),nullptr,0);context->Dispatch((uint32_t)keys.size(),1,1);Unbind();values=Read(packed);
@@ -650,7 +713,7 @@ struct State {
   ClearLookup();ClearClone();open=false;committed=id;
  }
  int Cancel(int id){if(id==cancelled)return 1;if((open&&stroke==id)||(!open&&committed==id)){context->CopyResource(active.resource.Get(),before.resource.Get());ClearLookup();ClearClone();open=false;committed=0;cancelled=id;Compose();return 1;}return 2;}
- uint64_t Bytes()const{uint64_t sum=(uint64_t)width*height*4*(1+(transparencyPreview.texture?1:0)+(modelInspectionPreview.texture?1:0))+(inspectionPreview.texture?256u*256u*4u:0u);for(auto p:{&original,&normalBefore,&before,&active,&owners,&amounts,&composite,&triangles,&jobs,&seams,&layerInfo,&indices,&tiles,&surface,&bvh,&shape,&shapeMips,&smear,&dirty,&transparencyBase,&pixelSelection,&texelMask,&alphaFaces,&alphaMaps,&alphaBytes,&visibility[0],&visibility[1],&selectionBits,&cloneView,&cloneFaces,&cloneAddresses,&cloneInk,&clonePixelCache,&smearTaps,&smearResults,&lookupFaces,&lookupWords,&lookupChart,&lookupReceiver,&lookupLocations,&lookupGrid,&lookupEntries})sum+=p->bytes;return sum+sizeof(Constants)+(uint64_t)(selectionReads.size()+spareReads.size())*selectionBits.bytes+(selectionPicture.texture?(uint64_t)width*height*4:0);}
+ uint64_t Bytes()const{uint64_t sum=(uint64_t)width*height*4*(1+(transparencyPreview.texture?1:0)+(modelInspectionPreview.texture?1:0)+(guideVisibilityPreview.texture?1:0))+(inspectionPreview.texture?256u*256u*4u:0u);for(auto p:{&original,&normalBefore,&before,&active,&owners,&amounts,&composite,&triangles,&jobs,&seams,&layerInfo,&indices,&tiles,&surface,&bvh,&shape,&shapeMips,&smear,&dirty,&transparencyBase,&pixelSelection,&texelMask,&alphaFaces,&alphaMaps,&alphaBytes,&visibility[0],&visibility[1],&selectionBits,&cloneView,&cloneFaces,&cloneAddresses,&cloneInk,&clonePixelCache,&smearTaps,&smearResults,&lookupFaces,&lookupWords,&lookupChart,&lookupReceiver,&lookupLocations,&lookupGrid,&lookupEntries})sum+=p->bytes;return sum+sizeof(Constants)+(uint64_t)(selectionReads.size()+spareReads.size())*selectionBits.bytes+(selectionPicture.texture?(uint64_t)width*height*4:0);}
 };
 void ErrorLocked(const std::shared_ptr<Record>& r,const char* text){if(r)r->error=text;}
 std::shared_ptr<Record> FindLocked(int id){auto at=records.find(id);return at==records.end()?nullptr:at->second;}
@@ -767,7 +830,8 @@ void __stdcall RenderEvent(int){
    else if(c.kind==Kind::Create){ComPtr<ID3D11Device> device;ComPtr<ID3D11DeviceContext> context;c.anchor->GetDevice(&device);device->GetImmediateContext(&context);ContextState restore(context.Get());r->gpu.reset(new State(c.anchor.Get(),c.width,c.height,c.srgb!=0));}
    else{
     if(!r->gpu)throw std::runtime_error("The GPU painting context is unavailable.");State& s=*r->gpu;ContextState restore(s.context.Get());
-    switch(c.kind){case Kind::CloneSource:s.SetClone(c);break;case Kind::Reset:s.ClearClone();s.Reset(c);break;case Kind::Geometry:s.Geometry(c);break;case Kind::Refit:s.Refit(c);break;case Kind::Shape:s.Shape(c);break;case Kind::Selection:s.Selection(c);break;case Kind::TexelMask:s.SetTexelMask(c);break;case Kind::Seams:s.Seams(c.pairs,c.active!=0);break;case Kind::Transparency:s.Transparency(c.bytes);break;case Kind::Inspection:s.SetInspectionMode(c.active);break;case Kind::Begin:s.Begin(c.stroke,c.active!=0);break;case Kind::Dab:if(c.groupedSmear)RunGroupedSmear(*c.groupedSmear);else s.Dab(c);break;
+    switch(c.kind){case Kind::CloneSource:s.SetClone(c);break;case Kind::Reset:s.ClearClone();s.Reset(c);break;case Kind::Geometry:s.Geometry(c);break;case Kind::Refit:s.Refit(c);break;case Kind::Shape:s.Shape(c);break;case Kind::Selection:s.Selection(c);break;case Kind::TexelMask:s.SetTexelMask(c);break;case Kind::Seams:s.Seams(c.pairs,c.active!=0);break;case Kind::Transparency:s.Transparency(c.bytes);break;case Kind::Inspection:s.SetInspectionMode(c.active);break;case Kind::GuideVisibility:s.SetGuideVisibility(c.active!=0);break;case Kind::LayerInfo:s.SetLayerInfo(c);break;case Kind::Begin:s.Begin(c.stroke,c.active!=0);break;case Kind::Dab:if(c.groupedSmear)RunGroupedSmear(*c.groupedSmear);else s.Dab(c);s.constants.drawing={};break;
+    case Kind::RewindDrawing:s.RewindDrawing(c.stroke);break;
     case Kind::SelectionTarget:s.SetSelectionTarget(c);break;case Kind::SelectDab:s.SelectDab(c);break;case Kind::SelectionRead:s.RequestSelection(c.sequence);break; // By Claude (2026-11-18a)
     case Kind::SelectionLook:s.SetSelectionLook(c);break; // By Claude (2026-11-18b)
     case Kind::Commit:{std::vector<int32_t> keys;std::vector<unsigned char> values;s.Commit(c.stroke,keys,values);std::lock_guard<std::mutex> lock(queueMutex);r->keys=std::move(keys);r->tiles=std::move(values);r->status.readbackSequence=c.sequence;r->status.changedTiles=(int)r->keys.size();break;}
@@ -799,6 +863,7 @@ void __stdcall RenderEvent(int){
     part.status.ready=state&&state->ready;part.status.strokeOpen=state&&state->open;
     part.status.processedDabs=state?state->dabs:0;part.status.gpuBytes=state?state->Bytes():0;
     part.preview=state?state->preview.srv.Get():nullptr;part.transparency=state?state->transparencyPreview.srv.Get():nullptr;
+    part.guideVisibility=state?state->guideVisibilityPreview.srv.Get():nullptr;
     part.modelInspection=state?state->modelInspectionPreview.srv.Get():nullptr;part.inspection=state?state->inspectionPreview.srv.Get():nullptr;part.selectionPicture=state?state->selectionPicture.srv.Get():nullptr;
    });
   }
@@ -816,10 +881,10 @@ void __stdcall RenderEvent(int){
  std::vector<std::shared_ptr<Record>> drawing;
  {std::lock_guard<std::mutex> lock(queueMutex);for(auto& entry:records){
    auto* state=entry.second->gpu.get();
-   if(state&&(state->pictureDirty||state->modelInspectionPending))drawing.push_back(entry.second);
+   if(state&&(state->pictureDirty||state->modelInspectionPending||state->guideVisibilityPending))drawing.push_back(entry.second);
  }}
  for(auto& r:drawing){
-  try{ContextState restore(r->gpu->context.Get());r->gpu->DrawSelectionPicture();r->gpu->FlushModelInspection();}
+  try{ContextState restore(r->gpu->context.Get());r->gpu->DrawSelectionPicture();r->gpu->FlushModelInspection();r->gpu->FlushGuideVisibility();}
   catch(const std::exception& error){std::lock_guard<std::mutex> lock(queueMutex);r->error=error.what();r->status.failed=1;}
  }
 }
@@ -901,6 +966,14 @@ CFMP_API int __cdecl CFMP_Reset(int id,const void* rgba,int byteCount,const Cfmp
  for(int i=0;i<indexCount;i++)if(tileIndices[i]<-1||tileIndices[i]>=tileByteCount/TileBytes){ErrorLocked(r,"Invalid sparse layer tile.");return -1;}
  Command c;c.kind=Kind::Reset;c.id=id;c.active=activeLayer;c.bytes.assign((const unsigned char*)rgba,(const unsigned char*)rgba+byteCount);c.layers.assign(layers,layers+layerCount);c.indices.assign(tileIndices,tileIndices+indexCount);if(tileByteCount)c.tileBytes.assign((const unsigned char*)tileBytes,(const unsigned char*)tileBytes+tileByteCount);r->status.readbackSequence=0;r->keys.clear();r->tiles.clear();return EnqueueLocked(std::move(c),r);
 } catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
+// By Claude (0.50.237): new layer settings (opacity, visibility bits, hue, saturation, brightness,
+// contrast) for the layers of the last CFMP_Reset, without re-sending their pixels. Same count.
+CFMP_API int __cdecl CFMP_SetLayerInfo(int id,const CfmpLayerInfo* layers,int layerCount)try {
+ std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);
+ if(!r||r->producerOpen||!layers||layerCount<1||layerCount>16)return -1;
+ for(int i=0;i<layerCount;i++)if(!std::isfinite(layers[i].opacity)||layers[i].opacity<0||layers[i].opacity>1||!std::isfinite(layers[i].saturation)||layers[i].saturation<0||layers[i].saturation>2)return -1;
+ Command c;c.kind=Kind::LayerInfo;c.id=id;c.layers.assign(layers,layers+layerCount);return EnqueueLocked(std::move(c),r);
+} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_SetGeometry(int id,const CfmpSurfaceTriangle* triangles,int count)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||count<0||count>2000000||(!triangles&&count))return -1;for(int i=0;i<count;i++)if(!Finite(&triangles[i],15)){ErrorLocked(r,"Non-finite surface geometry.");return -1;}Command c;c.kind=Kind::Geometry;c.id=id;if(count)c.surface.assign(triangles,triangles+count);return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_SetAlphaGeometry(int id,const CfmpSurfaceTriangle* triangles,int count,
  const CfmpAlphaFace* faces,const CfmpAlphaMap* maps,int mapCount,const uint8_t* coverage,int byteCount)try {
@@ -972,6 +1045,13 @@ CFMP_API int __cdecl CFMP_SetSeamMapWithLayerPriority(int id,const uint32_t* pai
 CFMP_API int __cdecl CFMP_SetSeamMap(int id,const uint32_t* pairs,int count){return CFMP_SetSeamMapWithLayerPriority(id,pairs,count,0);}
 CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCount)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||byteCount<0||(byteCount&&(byteCount!=r->width*r->height*4||!rgba)))return -1;Command c;c.kind=Kind::Transparency;c.id=id;if(byteCount)c.bytes.assign((const unsigned char*)rgba,(const unsigned char*)rgba+byteCount);return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||mode< -1||mode>12||(mode>5&&mode<9))return -1;Command c;c.kind=Kind::Inspection;c.id=id;c.active=mode;return EnqueueLocked(std::move(c),r);} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
+CFMP_API int __cdecl CFMP_SetGuideVisibility(int id,int enabled)try {
+ std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r)return -1;
+ Command c;c.kind=Kind::GuideVisibility;c.id=id;c.active=enabled;return EnqueueLocked(std::move(c),r);
+} catch(...){return -1;}
+CFMP_API void* __cdecl CFMP_GetGuideVisibilityTexture(int id){
+ std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);return r?r->guideVisibility:nullptr;
+}
 static int QueueBeginStroke(int id,bool skin)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||r->producerOpen)return -1;Command c;c.kind=Kind::Begin;c.id=id;c.active=skin?1:0;c.stroke=nextSequence;int sequence=EnqueueLocked(std::move(c),r);if(sequence>0){r->producerStroke=sequence;r->producerOpen=true;r->status.readbackSequence=0;r->status.changedTiles=0;r->keys.clear();r->tiles.clear();}return sequence;} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_BeginStroke(int id){return QueueBeginStroke(id,false);}
 CFMP_API int __cdecl CFMP_BeginSkinStroke(int id){return QueueBeginStroke(id,true);}
@@ -984,7 +1064,14 @@ CFMP_API int __cdecl CFMP_SetCloneSource(int id,const CfmpCloneView* view,const 
  if(faceCount)c.cloneFaces.assign(faces,faces+faceCount);
  c.indices.assign(donors,donors+donorCount);return EnqueueLocked(std::move(c),r);
 } catch(...){return -1;}
-CFMP_API int __cdecl CFMP_Dab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters)try {
+CFMP_API int __cdecl CFMP_RewindDrawing(int id,int stroke)try {
+ std::lock_guard<std::mutex> lock(queueMutex);
+ auto r=FindLocked(id);
+ if(!r||!r->producerOpen||r->producerStroke!=stroke)return -1;
+ Command c;c.kind=Kind::RewindDrawing;c.id=id;c.stroke=stroke;
+ return EnqueueLocked(std::move(c),r);
+} catch(...){return -1;}
+static int QueuePaintDab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters,const CfmpDrawing* drawing)try {
  std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||!r->producerOpen||!parameters||!triangles||count<1||count>2000000)return -1;
  if((parameters->flags&128u) && parameters->mode>1 && parameters->mode!=4){ErrorLocked(r,"Multi-mesh GPU painting supports Paint, Eraser and Blur.");return -1;}
  if(parameters->mode==4 && !(parameters->reserved>=1 && parameters->reserved<=16)){ErrorLocked(r,"Invalid blur amount.");return -1;}
@@ -998,8 +1085,17 @@ CFMP_API int __cdecl CFMP_Dab(int id,const CfmpTriangle* triangles,int count,con
  }
  if((parameters->flags&129u)==129u)for(int i=0;i<count;i++)if(triangles[i].pad1<1.f||triangles[i].pad1>16777216.f||std::floor(triangles[i].pad1)!=triangles[i].pad1){ErrorLocked(r,"Wrapped multi-mesh geometry has no valid connected-surface identity.");return -1;}
  if((parameters->flags&4097u)==4097u&&parameters->mode!=3)for(int i=0;i<count;i++)for(int c=0;c<3;c++)if(triangles[i].pad2[c]<0){ErrorLocked(r,"Wrapped brush surface distances must be nonnegative.");return -1;}
- Command c;c.kind=Kind::Dab;c.id=id;c.stroke=r->producerStroke;c.parameters=*parameters;c.triangles.assign(triangles,triangles+count);return EnqueueLocked(std::move(c),r);
+ Command c;c.kind=Kind::Dab;c.id=id;c.stroke=r->producerStroke;c.parameters=*parameters;
+ if(drawing)c.drawing=*drawing;
+ c.triangles.assign(triangles,triangles+count);return EnqueueLocked(std::move(c),r);
 } catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
+CFMP_API int __cdecl CFMP_Dab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters){
+ return QueuePaintDab(id,triangles,count,parameters,nullptr);
+}
+CFMP_API int __cdecl CFMP_DrawShapeV2(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters,const CfmpDrawing* drawing){
+ if(!drawing || !Finite(drawing->end,12) || drawing->kind<1 || drawing->kind>4 || drawing->filled<0 || drawing->filled>2 || drawing->penRadius<=0 || drawing->unitsPerPixel<=0)return -1;
+ return QueuePaintDab(id,triangles,count,parameters,drawing);
+}
 CFMP_API int __cdecl CFMP_CommitStroke(int id,int stroke)try {std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||!r->producerOpen||r->producerStroke!=stroke)return -1;Command c;c.kind=Kind::Commit;c.id=id;c.stroke=stroke;int result=EnqueueLocked(std::move(c),r);if(result>0)r->producerOpen=false;return result;} catch(const std::exception& error){try{std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(r)r->error=error.what();}catch(...){}return -1;} catch(...){return -1;}
 CFMP_API int __cdecl CFMP_CancelStroke(int id,int stroke)try {
  std::lock_guard<std::mutex> lock(queueMutex);auto r=FindLocked(id);if(!r||stroke<=0)return -1;

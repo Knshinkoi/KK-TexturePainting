@@ -45,7 +45,7 @@ namespace ClothingFitPreview
             {
                 if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Direct3D11 || surface.Repeat) return false;
                 long pixels = (long)document.Width * document.Height;
-                long required = pixels * (document.IsNormalMap ? 76 : 72) + ModelChannelGpuBytes(document);
+                long required = pixels * (document.IsNormalMap ? 76 : 72) + GuideAndChannelGpuBytes(document);
                 if (required > PaintMemoryPreferences.Bytes) return false;
                 string unsupported;
                 if (!surface.CheckGpuSupport(document.Width, document.Height, out unsupported)) return false;

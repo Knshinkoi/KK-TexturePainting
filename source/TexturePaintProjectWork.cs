@@ -82,6 +82,7 @@ namespace ClothingFitPreview
             ClearConfirmation(); DisposeEyedropper(); StopEditing(); CancelJobs(); RestorePreview(); DestroyTextures();
             LeaveMultiPainting(); multiHistory.Clear(); multiAliases.Clear();
             foreach(var edit in documents.Values) edit.Document.MemoryAllowance=null;
+            ClearSelectionMasters(); // By Claude (0.50.235)
             documents.Clear(); target=null; surface=null; companionSurface=null; companionCache=null; document=null;
             activeMaskBinding=null; maskProbeRenderer=null; maskProbeUntil=0; ClearClothingMaskLookup();
             slot=mode=0; projectPath=lastExport=""; hasHover=hasMirroredHover=false;

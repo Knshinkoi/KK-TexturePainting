@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using GUILayout = ClothingFitPreview.ExplainedGUILayout;
@@ -89,7 +89,87 @@ namespace ClothingFitPreview
             if(inspectionUvTexture){inspectionUvTexture.Release();UnityEngine.Object.Destroy(inspectionUvTexture);inspectionUvTexture=null;}
             if(inspectionUvMaterial){UnityEngine.Object.Destroy(inspectionUvMaterial);inspectionUvMaterial=null;}
         }
-        private void DrawInspectionUvOption()
+        private enum CanvasPaintLimit { Everywhere, Inside, Outside }
+        private CanvasPaintLimit canvasPaintLimit = CanvasPaintLimit.Everywhere;
+        private bool canvasPaintLimitOpen;
+        private Rect canvasPaintLimitMenu;
+        private static readonly CanvasPaintLimit[] CanvasLimitOrder = {
+            CanvasPaintLimit.Inside, CanvasPaintLimit.Outside, CanvasPaintLimit.Everywhere
+        };
+        private static readonly GUIContent[] CanvasLimitOptions = {
+            new GUIContent("everywhere", "Paint anywhere in the 2D image, including between UV islands."),
+            new GUIContent("Inside UV", "Paint inside the active UV islands and those of checked meshes sharing this texture. Selections and seam padding still apply."),
+            new GUIContent("Outside UV", "Paint between UV islands. Protects filtered edges, repeated UVs, and pixels sampled at the image edge. Other known meshes sharing this texture are protected too.")
+        };
+        private static readonly GUIContent CanvasLimitLabel = new GUIContent("Paint limit",
+            "Choose where to paint in the 2D view. Works even with Show UVs off. Painting on the model is unchanged.");
+        private const float CanvasLimitRowHeight = 28f;
+
+        private Rect CanvasLimitRow(int index)
+        {
+            return new Rect(canvasPaintLimitMenu.x + 3, canvasPaintLimitMenu.y + 3 + index * CanvasLimitRowHeight,
+                canvasPaintLimitMenu.width - 6, CanvasLimitRowHeight - 2);
+        }
+
+        private void DrawCanvasPaintLimit(UiTheme theme)
+        {
+            GUILayout.Label(CanvasLimitLabel, GUILayout.ExpandWidth(false));
+            GUILayout.Space(5);
+            GUIContent selected = CanvasLimitOptions[(int)canvasPaintLimit];
+            var title = new GUIContent(selected.text + (canvasPaintLimitOpen ? "   ▲" : "   ▼"), selected.tooltip);
+            Rect button = GUILayoutUtility.GetRect(title, theme.SubTabSelected, GUILayout.Width(workChooserWidth < 620f ? 126f : 148f));
+            if (ScaledWindowControls.Button(button, title, theme.SubTabSelected)) canvasPaintLimitOpen = !canvasPaintLimitOpen;
+            if (!GUI.enabled) canvasPaintLimitOpen = false;
+            if (!canvasPaintLimitOpen) return;
+
+            Event e = Event.current;
+            if (e.type == EventType.Layout) return;
+            canvasPaintLimitMenu = new Rect(button.x, button.yMax + 2, button.width,
+                CanvasLimitOrder.Length * CanvasLimitRowHeight + 4);
+            // Handle clicks before the guide, mirror controls and canvas beneath the menu.
+            if (e.rawType != EventType.MouseDown || button.Contains(e.mousePosition)) return;
+            if (e.type == EventType.MouseDown)
+            {
+                HandleCanvasPaintLimitClick(e.mousePosition, e.button);
+                e.Use();
+            }
+            else canvasPaintLimitOpen = false;
+        }
+
+        private void HandleCanvasPaintLimitClick(Vector2 position, int button)
+        {
+            canvasPaintLimitOpen = false;
+            if (button != 0) return;
+            for (int i = 0; i < CanvasLimitOrder.Length; i++)
+            {
+                if (!CanvasLimitRow(i).Contains(position)) continue;
+                if (canvasPaintLimit != CanvasLimitOrder[i]) canvasLimitCache = null;
+                canvasPaintLimit = CanvasLimitOrder[i];
+                return;
+            }
+        }
+
+        // Paint above the lower controls without moving the image or changing their control IDs.
+        private void DrawCanvasPaintLimitMenu()
+        {
+            if (!canvasPaintLimitOpen || Event.current.type != EventType.Repaint) return;
+            GUI.skin.box.Draw(canvasPaintLimitMenu, GUIContent.none, false, false, false, false);
+            GUIStyle style = GUI.skin.button;
+            for (int i = 0; i < CanvasLimitOrder.Length; i++)
+            {
+                CanvasPaintLimit option = CanvasLimitOrder[i];
+                GUIContent label = CanvasLimitOptions[(int)option];
+                bool selected = option == canvasPaintLimit;
+                if (selected) label = new GUIContent("✓  " + label.text, label.tooltip);
+                Rect row = CanvasLimitRow(i);
+                bool hover = row.Contains(Event.current.mousePosition);
+                if (!ScaledWindowText.TryDraw(row, label, style, hover, false, selected, false))
+                    style.Draw(row, label, hover, false, selected, false);
+                if (hover) UiExplanations.HintRect(row, label.tooltip, true);
+            }
+        }
+
+        private void DrawInspectionUvOption(UiTheme theme)
         {
             GUILayout.BeginHorizontal();
             bool next=GUILayout.Toggle(inspectionShowUvs,new GUIContent("Show UVs",uvEditActive
@@ -114,13 +194,21 @@ namespace ClothingFitPreview
                 GUILayout.Space(12);
                 uvShowChecker = GUILayout.Toggle(uvShowChecker, UvCheckerOption, GUILayout.ExpandWidth(false));
             }
-            bool wrapSharedUvs = uvEditActive && workChooserWidth < 620f;
+            bool wrapSharedUvs = workChooserWidth < 620f;
             if (!wrapSharedUvs)
             {
                 GUILayout.Space(16);
                 DrawOtherUvsOption();
             }
             GUILayout.FlexibleSpace();
+            if (!uvEditActive)
+            {
+                bool previous = GUI.enabled;
+                GUI.enabled = previous && !Busy && !gesture;
+                DrawCanvasPaintLimit(theme);
+                GUI.enabled = previous;
+            }
+            else canvasPaintLimitOpen = false;
             GUILayout.EndHorizontal();
             if (wrapSharedUvs) DrawOtherUvsOption();
             if (uvEditActive && uvShowChecker)
@@ -145,6 +233,7 @@ namespace ClothingFitPreview
                 UsesHairGlossShaderMapping(material,document.Property) ? surface.UV : null;
             if(mesh==inspectionUvMesh&&slot==inspectionUvSlot&&guideChannel==inspectionUvChannel&&mapped==inspectionMappedUvs&&scale==inspectionUvScale&&offset==inspectionUvOffset&&repeat==inspectionUvRepeat)return;
             inspectionUvMesh=mesh;inspectionUvSlot=slot;inspectionUvChannel=guideChannel;inspectionMappedUvs=mapped;inspectionUvScale=scale;inspectionUvOffset=offset;inspectionUvRepeat=repeat;inspectionUvDirty=true;inspectionUvProblem="";inspectionUvLines=null;
+            inspectionSelectedLines=null;
             if(!mesh){inspectionUvProblem="The selected mesh is no longer available.";return;}
             int submesh=PaintingMeshIdentity.SubmeshForMaterial(mesh,slot);
             if(submesh<0){inspectionUvProblem="This material slot has no matching mesh faces for the UV guide.";return;}
@@ -169,7 +258,7 @@ namespace ClothingFitPreview
             bool selecting=enabled && tool==2 && selectionMethod!=2 && surface!=null && !surface.MissingHairGlossUvs && !makerFraming;
             bool all=inspectionShowUvs || selecting&&SelectingFacesOrIslands&&alwaysShowEdges;
             bool selected=selecting && surface.SelectedFaces.Count!=0;
-            if((!all&&!selected)||inspectionUvFailed||Event.current.type!=EventType.Repaint)return;
+            if((!all && (!selected || selectedEdgeColor.a<=0f)) || inspectionUvFailed || Event.current.type!=EventType.Repaint)return;
             try
             {
                 EnsureInspectionUvLines();if(inspectionUvLines==null)return;
@@ -180,7 +269,7 @@ namespace ClothingFitPreview
                 Color baseColor=inspectionShowUvs ? ColorPreferences.Get("uv-edit-lines",new Color(.08f,.94f,1f,.85f)) : unselectedEdgeColor;
                 if(inspectionDrawAll!=all || inspectionDrawEdges!=baseColor || inspectionDrawSelected!=selectedEdgeColor)
                 { inspectionUvDirty=true;inspectionDrawAll=all;inspectionDrawEdges=baseColor;inspectionDrawSelected=selectedEdgeColor; }
-                if(selected && (inspectionUvDirty || !inspectionFaces.SetEquals(surface.SelectedFaces)))
+                if(selected && (inspectionSelectedLines==null || !inspectionFaces.SetEquals(surface.SelectedFaces)))
                 {
                     inspectionFaces.Clear();inspectionFaces.UnionWith(surface.SelectedFaces);
                     var indices=new List<int>();
@@ -222,7 +311,7 @@ namespace ClothingFitPreview
                                 {
                                     if(others && inspectionOtherLines!=null)DrawGuideLines(inspectionOtherLines,view,otherColor);
                                     if(all)DrawGuideLines(inspectionUvLines,view,baseColor);
-                                    if(selected)DrawGuideLines(inspectionSelectedLines,view,selectedEdgeColor);
+                                    if(selected && selectedEdgeColor.a>0f)DrawGuideLines(inspectionSelectedLines,view,selectedEdgeColor);
                                 }
                                 finally{GL.End();}
                             }

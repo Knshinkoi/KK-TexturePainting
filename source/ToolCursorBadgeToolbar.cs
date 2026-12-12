@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using UnityEngine;
 
 namespace ClothingFitPreview
@@ -12,7 +12,8 @@ namespace ClothingFitPreview
         Paint, Eraser, Smear, Select, Eyedropper, Mirror, Eye, EyeHidden,
         Undo, Redo, Steady, Straight, Add, Dock, Detach, Original, Fill, Pen,
         Blur, // By Claude (0.43.55)
-        Path // By Claude (0.43.62)
+        Path, // By Claude (0.43.62)
+        PaintCurve, PaintRectangle, PaintEllipse, DragFill, Spray, PaintBrushShape
     }
 
     internal static partial class ToolCursorBadge
@@ -76,6 +77,7 @@ namespace ClothingFitPreview
         // By Claude (0.43.30): a tilted paint bucket with a drip, and a pen with a colored tip.
         private static readonly Vector2[] Bucket = Points(5,13, 14,4, 23,13, 14,22);
         private static readonly Vector2[] PenShape = Points(18,3, 25,10, 12,23, 5,23, 5,16);
+        private static readonly Vector2[] DragPointer = Points(13,13, 26,18, 20,20, 18,26);
         private static Texture2D roundBrush;
 
         // A soft round dot: the toolbar's picture for the round brush.
@@ -145,6 +147,28 @@ namespace ClothingFitPreview
                     return Min(wave, Segment(p, 13, 17, 25, 8) - 1.6f);
                 case ToolbarGlyph.Straight:
                     return Min(Segment(p, 6, 22, 22, 6) - 1.3f, Min(Circle(p, 5, 23, 3), Circle(p, 23, 5, 3)));
+                case ToolbarGlyph.PaintCurve:
+                    return Min(Arc(p, 23, 23, 18, 180, 270, 1.3f), Min(Circle(p, 5, 23, 3), Circle(p, 23, 5, 3)));
+                case ToolbarGlyph.Spray:
+                    float can = Min(Box(p, 3.5f, 10, 15, 25.5f, 2), Box(p, 5, 8, 13.5f, 12, 2));
+                    can = Min(can, Box(p, 7, 4, 12, 8.5f, .8f));
+                    float mist = Min(Circle(p, 15.5f, 6, 1.4f), Min(Circle(p, 20, 4, 1.25f), Circle(p, 20, 8.5f, 1.25f)));
+                    mist = Min(mist, Min(Circle(p, 24.5f, 2.5f, 1.1f), Min(Circle(p, 25, 6.5f, 1.2f), Circle(p, 24, 11, 1.1f))));
+                    return Min(can, mist);
+                case ToolbarGlyph.PaintRectangle:
+                    return Math.Abs(Box(p, 3, 7, 25, 21, 2)) - 1.15f;
+                case ToolbarGlyph.PaintEllipse:
+                    return Math.Abs(Circle(new Vector2(p.x, 14f + (p.y - 14f) * 1.4f), 14, 14, 11)) - 1.3f;
+                case ToolbarGlyph.PaintBrushShape:
+                    return GrowShrink(p, true);
+                case ToolbarGlyph.DragFill:
+                    float frame = Polygon(p, DragPointer);
+                    for (int i = 3; i <= 23; i += 5)
+                    {
+                        frame = Min(frame, Min(Circle(p, i, 3, 1.45f), Circle(p, 3, i, 1.45f)));
+                        if (i <= 13) frame = Min(frame, Min(Circle(p, i, 23, 1.45f), Circle(p, 23, i, 1.45f)));
+                    }
+                    return frame;
                 case ToolbarGlyph.Add:
                     return Min(Segment(p, 14, 5, 14, 23), Segment(p, 5, 14, 23, 14)) - 2.3f;
                 case ToolbarGlyph.Dock:
@@ -166,7 +190,15 @@ namespace ClothingFitPreview
                 case ToolbarGlyph.Undo: if (p.x < 11 && p.y > 10) return Accent; break;
                 case ToolbarGlyph.Redo: if (p.x > 17 && p.y > 10) return Accent; break;
                 case ToolbarGlyph.Steady: if (p.x > 14) return Accent; break;
+                case ToolbarGlyph.PaintCurve:
                 case ToolbarGlyph.Straight: if (Circle(p, 5, 23, 3) < 0 || Circle(p, 23, 5, 3) < 0) return Accent; break;
+                case ToolbarGlyph.Spray: if (p.x > 15 || (p.y > 13 && p.y < 21)) return Accent; break;
+                case ToolbarGlyph.PaintBrushShape:
+                case ToolbarGlyph.PaintRectangle:
+                case ToolbarGlyph.PaintEllipse:
+                    if (glyph == ToolbarGlyph.PaintBrushShape && (Math.Abs(p.x - 14) > 6 || Math.Abs(p.y - 14) > 7)) return Light;
+                    return new Color32(198, 187, 250, 255);
+                case ToolbarGlyph.DragFill: if (Polygon(p, DragPointer) > 0) return new Color32(137, 221, 204, 255); break;
                 case ToolbarGlyph.Add: return AddColor;
                 case ToolbarGlyph.Dock: if (p.y > 10 && Box(p, 5.5f, 9, 22.5f, 21.5f, 0) < 0) return Accent; break;
                 case ToolbarGlyph.Detach: if (p.x > 12 && p.y < 16 && Box(p, 5.5f, 13, 18.5f, 22.5f, 0) > 0) return Accent; break;

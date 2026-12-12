@@ -34,6 +34,7 @@ namespace ClothingFitPreview
             if (Below.Length != checked(4 * count) || (Selection != null && Selection.Length != count))
                 throw new InvalidOperationException("The garment texture dimensions changed.");
             foreach (var source in Body) source.Index = new BodyIndex(source.Mesh, cancelled);
+            bool[] skip = FindReverseFaces(cancelled);
             owners = new int[count];
             weights = new float[count];
             normalX = new short[count];
@@ -44,7 +45,8 @@ namespace ClothingFitPreview
                 for (int face = 0; face < Garment.Triangles.Length / 3; face++)
                 {
                     if ((face & 63) == 0) CheckCancel(cancelled);
-                    RasterizeFace(face, part * strip, Math.Min((part+1)*strip, Height), stack, cancelled);
+                    if (skip == null || !skip[face])
+                        RasterizeFace(face, part * strip, Math.Min((part+1)*strip, Height), stack, cancelled);
                 }
             }, cancelled);
             if (Fade && Softness > 0) SoftenEdges(cancelled);
@@ -106,26 +108,39 @@ namespace ClothingFitPreview
             }
         }
 
+        // Use the very same nearest surface and alignment rules for choosing
+        // between two sides of one sheet and for sampling the actual map.
+        private Source Contact(V3 position, V3 normal, int[] stack, out RayHit best, out Frame src)
+        {
+            src = new Frame();
+            V3 origin=position+normal*ContactTolerance;
+            best=new RayHit { Distance=Reach+ContactTolerance };
+            Source nearest=null;
+            foreach (Source source in Body)
+            {
+                RayHit hit;
+                if (source.Index.TriangleCount!=0 && source.Index.Raycast(origin,-normal,best.Distance,stack,out hit))
+                { best=hit; nearest=source; }
+            }
+            if (nearest==null) return null;
+            int i=best.Triangle*3;
+            var triangles=nearest.Mesh.Triangles;
+            src=GetFrame(nearest.Mesh,triangles[i],triangles[i+1],triangles[i+2],best.Barycentric,0);
+            return V3.Dot(src.Normal,normal)<.2f ? null : nearest;
+        }
+
         private V3 Project(int a,int b,int c,V3 bary,int[] stack,out float influence)
         {
             influence=0;
             Frame dest=GetFrame(Garment,a,b,c,bary,0);
             if (dest.Tangent.LengthSquared==0) return NormalMath.Flat;
             V3 position=Interpolate(Garment.Positions,a,b,c,bary);
-            V3 origin=position+dest.Normal*ContactTolerance;
-            RayHit best=new RayHit { Distance=Reach+ContactTolerance };
-            Source nearest=null;
-            foreach (Source source in Body)
-            {
-                RayHit hit;
-                if (source.Index.TriangleCount!=0 && source.Index.Raycast(origin,-dest.Normal,best.Distance,stack,out hit))
-                { best=hit; nearest=source; }
-            }
-            if (nearest==null || nearest.Map==null) return NormalMath.Flat;
+            RayHit best;
+            Frame src;
+            Source nearest=Contact(position,dest.Normal,stack,out best,out src);
+            if (nearest==null || nearest.Map==null || src.Tangent.LengthSquared==0) return NormalMath.Flat;
             var mesh=nearest.Mesh;
             int at=best.Triangle*3, sa=mesh.Triangles[at], sb=mesh.Triangles[at+1], sc=mesh.Triangles[at+2];
-            Frame src=GetFrame(mesh,sa,sb,sc,best.Barycentric,0);
-            if (src.Tangent.LengthSquared==0 || V3.Dot(src.Normal,dest.Normal)<.2f) return NormalMath.Flat;
             var coords=nearest.Map.UvChannel==1?mesh.UV1:mesh.UV0;
             V2 uv=coords[sa]*best.Barycentric.X+coords[sb]*best.Barycentric.Y+coords[sc]*best.Barycentric.Z;
             V3 sampled=NormalMath.Sample(nearest.Map,uv);

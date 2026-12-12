@@ -114,7 +114,7 @@ namespace ClothingFitPreview
             GUI.enabled = before && (oneProject || oneFolder != Guid.Empty);
             if (GUILayout.Button(new GUIContent("Rename…", oneFolder != Guid.Empty
                 ? "Rename the selected folder. The projects inside it are not moved or changed."
-                : "Rename a closed project or a folder in this list. Select one of them first. A project's folder and saved layers keep their existing paths.")))
+                : "Rename the selected closed project and its folder on disk, or rename a collection.")))
             {
                 if (oneFolder != Guid.Empty) { renameFolder = oneFolder; renameProject = null; renameName = DropFolderName(oneFolder); }
                 else { renameProject = inspected; renameFolder = null; renameName = inspected.Name; }
@@ -132,20 +132,33 @@ namespace ClothingFitPreview
             GUI.enabled = before;
             if (renameFolder.HasValue) { DrawFolderRename(theme, before); return; }
             if (renameProject == null) return;
+            if (renameProject.Name != Path.GetFileName(renameProject.Folder))
+            {
+                GUILayout.Label("Folder on disk · " + Path.GetFileName(renameProject.Folder), theme.ProjectSmall);
+                if (GUILayout.Button("Match folder to project name"))
+                    RunProjectCommand(delegate { ApplyProjectRename(renameProject.Name); });
+                if (renameProject == null) return;
+            }
             GUILayout.Label("New project name", theme.ProjectSmall);
             renameName = GUILayout.TextField(renameName, 70);
             GUILayout.BeginHorizontal();
             GUI.enabled = before && renameName.Trim().Length > 0;
-            if (GUILayout.Button(new GUIContent("Save name", "Update only the project's display name."), theme.ProjectAction))
-                RunProjectCommand(delegate
-                {
-                    TextureProjectStore.Rename(renameProject, ActiveProject, renameName);
-                    renameProject = null;
-                    savedProjects = null;
-                });
+            if (GUILayout.Button(new GUIContent("Save name", "Rename the project and its folder in File Explorer."), theme.ProjectAction))
+                RunProjectCommand(delegate { ApplyProjectRename(renameName); });
             GUI.enabled = before;
             if (GUILayout.Button(new GUIContent("Cancel", "Keep the project's current name."))) renameProject = null;
             GUILayout.EndHorizontal();
+        }
+
+        private void ApplyProjectRename(string name)
+        {
+            string previous = renameProject.Folder;
+            TextureProjectStore.Rename(renameProject, ActiveProject, name);
+            selectedProjectFolders.Remove(previous);
+            selectedProjectFolders.Add(renameProject.Folder);
+            browserNote = "Project folder · " + renameProject.Folder;
+            renameProject = null;
+            savedProjects = null;
         }
 
         // By Claude (0.50.97): the folder name editor, shown under Rename… like the project one.

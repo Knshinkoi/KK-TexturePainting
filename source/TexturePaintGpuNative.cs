@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -67,6 +67,19 @@ namespace ClothingFitPreview
         private static PointerCall modelInspection;
         internal static bool SupportsModelInspection { get { return modelInspection != null; } }
         internal static IntPtr ModelInspectionPreview(int id) { return modelInspection(id); }
+        private static PairCall setGuideVisibility;
+        private static PointerCall guideVisibilityTexture;
+        internal static bool SupportsGuideVisibility { get { return setGuideVisibility != null; } }
+        internal static int SetGuideVisibility(int id, bool enabled) { return setGuideVisibility(id, enabled ? 1 : 0); }
+        internal static IntPtr GuideVisibilityTexture(int id) { return guideVisibilityTexture(id); }
+        // By Claude (0.50.237): new layer settings (opacity, hue, saturation, brightness, contrast) for the
+        // layers of the last Reset, without re-sending their pixels, so a layer slider recomposes the whole
+        // GPU preview at once. Older helpers lack it and keep the old update.
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int LayerSettingsCall(int id,IntPtr layers,int count);
+        private static LayerSettingsCall setLayerSettings;
+        internal static bool SupportsLayerSettings { get { return setLayerSettings != null; } }
+        internal static int SetLayerSettings(int id, TexturePaintDocument.GpuLayerInfo[] layers)
+        { using (var pinned = new Pin(layers)) return setLayerSettings(id, pinned.Pointer, layers.Length); }
         private static IntPtr loaded;
         private static Bindings bindings;
         private static int multiMeshVersion;
@@ -182,6 +195,13 @@ namespace ClothingFitPreview
             LoadBrushBox();
             if (GetProcAddress(loaded, "CFMP_GetModelInspectionTexture") != IntPtr.Zero)
                 modelInspection = Bind<PointerCall>("CFMP_GetModelInspectionTexture");
+            if (GetProcAddress(loaded, "CFMP_SetGuideVisibility") != IntPtr.Zero &&
+                GetProcAddress(loaded, "CFMP_GetGuideVisibilityTexture") != IntPtr.Zero)
+            {
+                setGuideVisibility = Bind<PairCall>("CFMP_SetGuideVisibility");
+                guideVisibilityTexture = Bind<PointerCall>("CFMP_GetGuideVisibilityTexture");
+            }
+            setLayerSettings = GetProcAddress(loaded, "CFMP_SetLayerInfo") != IntPtr.Zero ? Bind<LayerSettingsCall>("CFMP_SetLayerInfo") : null; // By Claude (0.50.237)
             SupportsAlphaGeometry=GetProcAddress(loaded,"CFMP_SetAlphaGeometry")!=IntPtr.Zero;
             int strokeQuality=GetProcAddress(loaded,"CFMP_GetStrokeQualityVersion")!=IntPtr.Zero ? Bind<VersionCall>("CFMP_GetStrokeQualityVersion")() : 0;
             SupportsStrokeQuality=strokeQuality>=1;
@@ -326,6 +346,30 @@ namespace ClothingFitPreview
             if(cloneSource==null)cloneSource=Bind<CloneSourceCall>("CFMP_SetCloneSource");
             using(var v=new Pin(view))using(var f=new Pin(faces))using(var d=new Pin(donors))
                 return cloneSource(id,v.Pointer,f.Pointer,faces==null?0:faces.Length,d.Pointer,donors.Length);
+        }
+        [StructLayout(LayoutKind.Sequential, Pack=4)]
+        internal struct Drawing
+        {
+            internal Vector2 End, Bend;
+            internal float Kind, Filled, PenRadius, UnitsPerPixel;
+            internal float Spacing, Angle, ProjectionDepth, Aspect;
+        }
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int DrawingCall(int id, IntPtr triangles, int count, ref Parameters parameters, ref Drawing drawing);
+        internal const uint BucketEraseFlag = 1u << 28;
+        private static DrawingCall drawShape;
+        private static PairCall rewindDrawing;
+        internal static void RequireDrawing()
+        {
+            if (drawShape == null) drawShape = Bind<DrawingCall>("CFMP_DrawShapeV2");
+            if (rewindDrawing == null) rewindDrawing = Bind<PairCall>("CFMP_RewindDrawing");
+        }
+        internal static int RewindDrawing(int id, int stroke) { return rewindDrawing(id, stroke); }
+        internal static int DrawShape(int id, Triangle[] triangles, ref Parameters parameters, ref Drawing drawing)
+        {
+            if (parameters.TriangleCount==0 || parameters.TriangleCount>triangles.Length)
+                throw new ArgumentOutOfRangeException("triangles");
+            using (var p = new Pin(triangles)) return drawShape(id, p.Pointer, (int)parameters.TriangleCount, ref parameters, ref drawing);
         }
         internal static int Dab(int id,Triangle[] triangles,int count,ref Parameters parameters)
         {

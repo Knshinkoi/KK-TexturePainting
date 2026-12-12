@@ -84,7 +84,7 @@ namespace ClothingFitPreview
                 press.Document == document && press.Renderer == target && press.Slot == slot &&
                 press.Multi == PaintAcrossCheckedMeshes && GUIUtility.hotControl == paintHotControl &&
                 !makerFraming && !UvEditing && !HasPendingConfirmation && !picker.IsOpen &&
-                !e.alt && !AltKey.Held && !(e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape);
+                !e.alt && !AltKey.Held;
         }
 
         private static Vector2 ClampBrushBoxPoint(Rect area, Vector2 point)
@@ -111,7 +111,6 @@ namespace ClothingFitPreview
             if (!viewAvailable || !BrushBoxCanContinue(press, e))
             {
                 CancelBrushBoxPress();
-                if (e.rawType == EventType.KeyDown && e.keyCode == KeyCode.Escape) UseBrushBoxEvent(e);
                 return;
             }
             bool repaint = e.type == EventType.Repaint;

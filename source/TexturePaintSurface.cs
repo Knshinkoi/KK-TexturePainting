@@ -191,6 +191,43 @@ namespace ClothingFitPreview
             if ((candidate.Point - expected).magnitude > tolerance || Vector3.Dot(candidate.Normal, normal) < .5f) return false;
             mirrored = candidate; return true;
         }
+        // A posed body can look symmetric while its two surfaces differ in depth
+        // by a few millimetres. Keep the precise match first; for brush strokes
+        // only, probe both directions from the reflected contact for the nearest
+        // compatible face. Starting here avoids picking the outermost of two folds.
+        internal bool MirrorBrushHit(Hit original, Vector3 origin, Vector3 planeNormal, float radius,
+            out Hit mirrored, TexturePaintSurface brushSource)
+        {
+            if (MirrorHit(original, origin, planeNormal, radius, out mirrored)) return true;
+            if (brushSource == null || Surface == null || original.Face < 0 ||
+                original.Face >= brushSource.Triangles.Length / 3) return false;
+            Vector3 expected = ReflectPoint(original.Point, origin, planeNormal);
+            Vector3 outward = ReflectDirection(original.Normal, planeNormal).normalized;
+            float sourceSide = Vector3.Dot(original.Point - origin, planeNormal);
+            float reach = Mathf.Clamp(radius * .6f, .003f, .008f);
+            float side = Vector3.Dot(brushSource.FaceWindingNormal(original.Face), original.Normal) < 0 ? -1f : 1f;
+            bool found = false;
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                Hit candidate;
+                if (!RaycastWithin(new Ray(expected, sign * outward), reach, out candidate)) continue;
+                if (sourceSide * Vector3.Dot(candidate.Point - origin, planeNormal) >= 0f) continue;
+                candidate.Normal = side * FaceWindingNormal(candidate.Face);
+                if (Vector3.Dot(candidate.Normal, outward) < .5f) continue;
+                reach = (candidate.Point - expected).magnitude;
+                mirrored = candidate;
+                found = true;
+            }
+            return found;
+        }
+
+        private Vector3 FaceWindingNormal(int face)
+        {
+            int i = face * 3;
+            Vector3 a = Positions[Triangles[i]];
+            return TexturePaintGeometryNormals.Unit(Vector3.Cross(Positions[Triangles[i+1]] - a, Positions[Triangles[i+2]] - a));
+        }
+
         private struct VisibilityKey : IEquatable<VisibilityKey>
         {
             internal int Face,X,Y;

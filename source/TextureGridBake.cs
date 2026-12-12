@@ -9,6 +9,8 @@ namespace ClothingFitPreview
     internal static class TextureGridBake
     {
         internal const int Square = 0, Hexagon = 1, Triangle = 2, Brick = 3;
+        // By Claude (0.50.243): Square with only one family of lines (stripes; Angle turns them).
+        internal const int VerticalLines = 4, HorizontalLines = 5;
         internal const int Lines = 0, Cells = 1, Checker = 2;
         private const double Half3 = 0.86602540378443865; // sqrt(3) / 2
 
@@ -48,6 +50,18 @@ namespace ClothingFitPreview
                     double d = Math.Min(Near(bx - column) * 2, Near(y - row));
                     marked = (((long)(column + row)) & 1) == 0;
                     return (float)d;
+                }
+                case VerticalLines:
+                {
+                    double fx = Math.Floor(x);
+                    marked = (((long)fx) & 1) == 0;
+                    return (float)Near(x - fx);
+                }
+                case HorizontalLines:
+                {
+                    double fy = Math.Floor(y);
+                    marked = (((long)fy) & 1) == 0;
+                    return (float)Near(y - fy);
                 }
                 default:
                 {

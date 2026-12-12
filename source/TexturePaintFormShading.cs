@@ -69,9 +69,9 @@ namespace ClothingFitPreview
             return doc.HasColorRestriction || (mesh != null && mesh.SelectedFaces.Count > 0);
         }
 
-        private static bool BakeableMultiTarget(MultiPaintTarget item)
+        private static bool BakeableMultiTarget(MultiPaintTarget item, bool normalMap = false)
         {
-            return item.Visible && item.Document != null && !item.Document.IsNormalMap &&
+            return item.Visible && item.Document != null && item.Document.IsNormalMap == normalMap &&
                 item.Surface != null && item.Surface.Positions != null && !item.Surface.MissingHairGlossUvs;
         }
 

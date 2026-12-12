@@ -18,6 +18,11 @@ namespace ClothingFitPreview
         private const int BakePattern = 11;
         private int patternFollow, patternChoice, patternPlacement, patternPiping = 1;
         private float patternCutoff = 50f, patternWidthMm = 6f, patternRepeat = 100f, patternStrength = 100f, patternPipingMm = .8f;
+        // By Claude (0.50.244): Look = Cut out: the pattern makes the fabric see-through (Main texture only).
+        private bool patternCutout;
+        private bool PatternCutsOut { get { return patternCutout && !patternNone && mode == 0; } }
+        private static readonly GUIContent PatternCutoutContent = new GUIContent("Cut out",
+            "Use the picture as a shape and make the fabric see-through there (lace trim, eyelets, cut-outs). Opaque or white parts of the picture become holes; colors are kept. Works on the Main texture; the garment's shader must show transparency.");
         private bool patternPainted = true, patternFlip, patternMirror, patternBlendEnds, patternFitLoops = true, patternMitre = true;
         private bool patternFlipAlong; // By Claude (0.50.24): the picture mirrored left to right (runs the other way along the line)
         private bool patternPreviewInLayout, patternFlipsBeside; // By Claude (0.50.24): decided at the Layout event
@@ -70,6 +75,7 @@ namespace ClothingFitPreview
             patternFilesKnown = true;
             int starterCount = PatternBorder.StarterNames.Length;
             int fileIndex = patternChoice - starterCount;
+            bool unsaved = IsSessionPattern(patternChoice);
             string selectedFile = fileIndex >= 0 && fileIndex < patternFiles.Length ? patternFiles[fileIndex] : null;
             string[] oldKeys = patternFileKeys;
             var list = new List<string>();
@@ -89,28 +95,93 @@ namespace ClothingFitPreview
             patternFileKeys = new string[patternFiles.Length];
             for (int i = 0; i < patternFiles.Length; i++)
             {
-                try { patternFileKeys[i] = patternFiles[i] + "|" + File.GetLastWriteTimeUtc(patternFiles[i]).Ticks.ToString(CultureInfo.InvariantCulture); }
+                try { patternFileKeys[i] = PatternFileKey(patternFiles[i]); }
                 catch (Exception) { patternFileKeys[i] = patternFiles[i]; }
             }
             var liveKeys = new HashSet<string>(patternFileKeys, StringComparer.Ordinal);
             foreach (string key in oldKeys)
             {
                 if (liveKeys.Contains(key)) continue;
-                patternTiles.Remove(key);
-                patternTiles.Remove(key + "|mirrored");
-                Texture2D thumb;
-                if (patternThumbs.TryGetValue(key, out thumb))
-                {
-                    if (thumb) UnityEngine.Object.Destroy(thumb);
-                    patternThumbs.Remove(key);
-                }
+                ReleasePattern(key);
             }
             patternKeyFrame = -1;
-            if (fileIndex >= 0)
+            if (unsaved) patternChoice = starterCount + patternFiles.Length;
+            else if (fileIndex >= 0)
             {
                 int index = list.BinarySearch(selectedFile, StringComparer.OrdinalIgnoreCase);
                 patternChoice = index < 0 ? 0 : starterCount + index;
             }
+        }
+
+        private static string PatternFileKey(string path)
+        {
+            return path + "|" + File.GetLastWriteTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture);
+        }
+
+        private void ReleasePattern(string key)
+        {
+            patternTiles.Remove(key);
+            patternTiles.Remove(key + "|mirrored");
+            Texture2D thumb;
+            if (patternThumbs.TryGetValue(key, out thumb) && thumb) UnityEngine.Object.Destroy(thumb);
+            patternThumbs.Remove(key);
+        }
+
+        private bool CanDeletePattern
+        {
+            get { return !patternNone && patternChoice >= PatternBorder.StarterNames.Length && patternChoice < PatternCount; }
+        }
+
+        private void ConfirmPatternDeletion()
+        {
+            if (!CanDeletePattern || HasPendingConfirmation) return;
+            string key = PatternKey(patternChoice);
+            string body = IsSessionPattern(patternChoice)
+                ? "Remove “" + sessionBorderName + "” from this session? The unsaved pattern will be lost. Files on disk stay unchanged."
+                : "Move “" + Path.GetFileName(patternFiles[patternChoice - PatternBorder.StarterNames.Length]) +
+                    "” to the Deleted patterns subfolder? You can move it back and press Refresh to restore it.";
+            AskProject("Delete custom pattern?", body, "Delete pattern", delegate { DeleteCustomPattern(key); }, null, null, true);
+        }
+
+        private void DeleteCustomPattern(string key)
+        {
+            // A refresh can reorder files or replace the in-memory tile while
+            // a confirmation is open. Never use an old index as permission.
+            if (!CanDeletePattern || string.IsNullOrEmpty(key) || key != PatternKey(patternChoice)) return;
+            string note;
+            if (IsSessionPattern(patternChoice))
+            {
+                note = "Removed “" + sessionBorderName + "” from this session.";
+                ReleasePattern(key);
+                sessionBorder = null;
+                sessionBorderKey = sessionBorderName = null;
+            }
+            else
+            {
+                string path = patternFiles[patternChoice - PatternBorder.StarterNames.Length];
+                string folder = Path.GetFullPath(PatternFolder);
+                string expected = Path.Combine(folder, Path.GetFileName(path));
+                if (!String.Equals(Path.GetFullPath(path), expected, StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(path) || PatternFileKey(path) != key)
+                {
+                    RefreshPatternFiles();
+                    Message("The pattern file changed. Select it again before deleting.");
+                    return;
+                }
+                string bin = Path.Combine(folder, "Deleted patterns");
+                Directory.CreateDirectory(bin);
+                string target = Path.Combine(bin, Path.GetFileName(path));
+                for (int n = 2; File.Exists(target) || Directory.Exists(target); n++)
+                    target = Path.Combine(bin, Path.GetFileNameWithoutExtension(path) + " (" + n + ")" + Path.GetExtension(path));
+                File.Move(path, target);
+                RefreshPatternFiles();
+                note = "Moved “" + Path.GetFileName(target) + "” to Deleted patterns.";
+            }
+            patternChoice = 0;
+            patternKeyFrame = -1;
+            patternPreviewKey = null;
+            patternPreviewAt = 0;
+            Message(note);
         }
 
         private static string EnsurePatternFolder()
@@ -123,12 +194,14 @@ namespace ClothingFitPreview
 
         private string PatternKey(int choice)
         {
+            if (IsSessionPattern(choice)) return sessionBorderKey;
             if (choice < PatternBorder.StarterNames.Length) return "starter:" + choice;
             return patternFileKeys[choice - PatternBorder.StarterNames.Length];
         }
 
         private PatternTile PatternTileFor(int choice)
         {
+            if (IsSessionPattern(choice)) return sessionBorder;
             string key = PatternKey(choice); PatternTile tile;
             if (patternTiles.TryGetValue(key, out tile)) return tile;
             if (choice < PatternBorder.StarterNames.Length) tile = PatternBorder.Starter(choice);
@@ -142,7 +215,7 @@ namespace ClothingFitPreview
         // Flip ↔ is on (a cached copy; the thumbnails keep showing the picture as it is).
         private PatternTile CurrentPatternTile()
         {
-            int choice = Mathf.Clamp(patternChoice, 0, PatternBorder.StarterNames.Length + patternFiles.Length - 1);
+            int choice = Mathf.Clamp(patternChoice, 0, PatternCount - 1);
             PatternTile tile = PatternTileFor(choice);
             if (!patternFlipAlong) return tile;
             string key = PatternKey(choice) + "|mirrored"; PatternTile mirrored;
@@ -221,7 +294,7 @@ namespace ClothingFitPreview
             return new BorderSettings
             {
                 Width = patternWidthMm / 1000f, RepeatScale = patternRepeat / 100f, Placement = Mathf.Clamp(patternPlacement, 0, 2), Flip = patternFlip, Mirror = patternMirror,
-                BlendEnds = patternBlendEnds, FitLoops = patternFitLoops, Mitre = patternMitre, Painted = patternPainted && !patternNone, Piping = Mathf.Clamp(patternPiping, 0, 2), NoPattern = patternNone,
+                BlendEnds = patternBlendEnds, FitLoops = patternFitLoops, Mitre = patternMitre, Painted = patternPainted && !patternNone && !PatternCutsOut, Piping = Mathf.Clamp(patternPiping, 0, 2), NoPattern = patternNone,
                 PipingWidth = patternPipingMm / 1000f, PipingColor = PatternPipingColor
             };
         }
@@ -238,11 +311,11 @@ namespace ClothingFitPreview
         {
             var c = CultureInfo.InvariantCulture;
             int choice = patternChoice;
-            string tile = patternNone ? "none" : choice < PatternBorder.StarterNames.Length + patternFiles.Length ? PatternKey(choice) : "-";
+            string tile = patternNone ? "none" : choice < PatternCount ? PatternKey(choice) : "-";
             Color32 pipe = PatternPipingColor;
             string path = patternFollow == 3 ? PatternPathGeometryKey().ToString(c) : "";
             return string.Join("/", new[] { patternFollow.ToString(c), patternCutoff.ToString(c), tile, patternPlacement.ToString(c), patternFlip ? "f" : "", patternFlipAlong ? "x" : "", patternMirror ? "m" : "", patternBlendEnds ? "b" : "",
-                patternFitLoops ? "l" : "", patternMitre ? "t" : "", patternPainted ? "p" : "s", patternWidthMm.ToString(c), patternRepeat.ToString(c), patternPiping.ToString(c),
+                patternFitLoops ? "l" : "", patternMitre ? "t" : "", PatternCutsOut ? "c" : patternPainted ? "p" : "s", patternWidthMm.ToString(c), patternRepeat.ToString(c), patternPiping.ToString(c),
                 patternPipingMm.ToString(c), (pipe.r | pipe.g << 8 | pipe.b << 16).ToString(c), path });
         }
 
@@ -250,6 +323,7 @@ namespace ClothingFitPreview
         {
             unchecked
             {
+                if (paintPath.Flat) return 5; // By Claude (0.50.238): a 2D path is not on the mesh
                 int key = paintPath.Closed ? 1 : 2;
                 key = key * 31 + (pathSmooth ? 1 : 0);
                 foreach (var point in paintPath.Points) key = PatternPathPointKey(key, point);
@@ -325,11 +399,11 @@ namespace ClothingFitPreview
             if (patternFollow == 0)
                 GUILayout.Label("Also follows where the material's alpha mask or cutoff makes the cloth see-through.", theme.MeshDetail); // By Claude (0.50.23)
             if (patternFollow == 3)
-                GUILayout.Label(paintPath.Points.Count < 2 ? "Draw a path on the model with the Path tool (Z) first; the band follows it." :
+                GUILayout.Label(paintPath.Flat ? "The band follows a path drawn on the model. The current path is in the 2D view." : paintPath.Points.Count < 2 ? "Draw a path on the model with the Path tool (Z) first; the band follows it." :
                     "The band follows the current path (" + paintPath.Points.Count + " points" + (paintPath.Closed ? ", closed" : "") + ").", theme.MeshDetail);
 
             GUILayout.Label("Pattern", theme.MeshDetail);
-            int starters = PatternBorder.StarterNames.Length, count = 1 + starters + patternFiles.Length + 2, perRow = 6;
+            int starters = PatternBorder.StarterNames.Length, pictures = PatternCount, count = 1 + pictures + 4, perRow = 6;
             for (int start = 0; start < count; start += perRow)
             {
                 GUILayout.BeginHorizontal();
@@ -343,24 +417,42 @@ namespace ClothingFitPreview
                             patternNone ? theme.SlotTileOn : theme.SlotTile)) { patternNone = true; if (patternPiping == 0) patternPiping = 1; }
                         GUILayout.Label("No pattern", theme.SlotName, GUILayout.Width(92));
                     }
-                    else if (i < starters + patternFiles.Length)
+                    else if (i < pictures)
                     {
-                        string name = i < starters ? PatternBorder.StarterNames[i] : Path.GetFileNameWithoutExtension(patternFiles[i - starters]);
-                        if (GUILayout.Button(new GUIContent(i < starters ? "starter" : "your file", PatternThumb(i), name + ": use this pattern. One picture is one repeat: left to right runs along the line, the bottom sits on the line."),
+                        string name = BorderPictureName(i);
+                        if (GUILayout.Button(new GUIContent(i < starters ? "starter" : IsSessionPattern(i) ? "in memory" : "your file", PatternThumb(i), name + ": use this pattern. One picture is one repeat: left to right runs along the line, the bottom sits on the line."),
                             !patternNone && i == patternChoice ? theme.SlotTileOn : theme.SlotTile)) { patternChoice = i; patternNone = false; }
                         GUILayout.Label(name, theme.SlotName, GUILayout.Width(92));
                     }
-                    else if (i == starters + patternFiles.Length)
+                    else if (i == pictures)
                     {
                         if (GUILayout.Button(new GUIContent("Add files", theme.SlotPlus, "Open the border patterns folder. Put PNG or JPG pictures there (one repeat each: left to right along the line, the bottom on the line; PNG transparency lets the cloth show through), then press Refresh."), theme.SlotTileAdd))
                             Attempt(delegate { OpenFolderInExplorer(EnsurePatternFolder()); });
                         if (GUILayout.Button(new GUIContent("Refresh", "Look for new pictures in the border patterns folder."), theme.BakeSettingAction, GUILayout.Width(92))) Attempt(RefreshPatternFiles);
                     }
-                    else
+                    else if (i == pictures + 1)
                     {
                         if (GUILayout.Button(new GUIContent("From selection", theme.SlotStack, "Capture the selected area of this texture (Select area) as a new pattern, as it looks now. Paint one repeat as a horizontal strip, select it, then capture."), theme.SlotTileAdd))
                             Attempt(CapturePatternFromSelection);
                         GUILayout.Label("Capture", theme.SlotName, GUILayout.Width(92));
+                    }
+                    else if (i == pictures + 2)
+                    {
+                        if (GUILayout.Button(new GUIContent("Draw pattern", theme.SlotBrush, "Draw a seamless border on a transparent canvas or place a picture."), theme.SlotTileAdd))
+                            Attempt(delegate { OpenBorderEditor(false); });
+                        using (new EditingUi.ToolScope(!patternNone))
+                            if (GUILayout.Button(new GUIContent("Edit pattern", "Edit a copy of the selected pattern. Saving creates a new file."), theme.BakeSettingAction, GUILayout.Width(92)))
+                                Attempt(delegate { OpenBorderEditor(true); });
+                    }
+                    else
+                    {
+                        bool allowed = CanDeletePattern;
+                        using (new EditingUi.ToolScope(allowed))
+                            if (GUILayout.Button(new GUIContent("Delete pattern", theme.SlotDelete, allowed
+                                ? "Remove the selected custom pattern after confirmation. Existing layers stay unchanged."
+                                : "Select a custom pattern. Included patterns are protected."), allowed ? theme.SlotTileDelete : theme.SlotTileOff))
+                                ConfirmPatternDeletion();
+                        GUILayout.Label("Custom only", theme.SlotNameMuted, GUILayout.Width(92));
                     }
                     GUILayout.EndVertical();
                     GUILayout.Space(6);
@@ -421,7 +513,12 @@ namespace ClothingFitPreview
             if (!none)
             {
                 GUILayout.Label("Look", theme.MeshDetail);
-                patternPainted = GUILayout.Toolbar(patternPainted ? 0 : 1, PatternColorContent, theme.BakeSetting) == 0;
+                if (mode == 0) // By Claude (0.50.244): + Cut out on the Main texture
+                {
+                    int look = GUILayout.Toolbar(patternCutout ? 2 : patternPainted ? 0 : 1, new[] { PatternColorContent[0], PatternColorContent[1], PatternCutoutContent }, theme.BakeSetting);
+                    patternCutout = look == 2; if (look != 2) patternPainted = look == 0;
+                }
+                else patternPainted = GUILayout.Toolbar(patternPainted ? 0 : 1, PatternColorContent, theme.BakeSetting) == 0;
             }
 
             if (!none || patternPiping == 2)
@@ -509,7 +606,7 @@ namespace ClothingFitPreview
             catch (Exception) { return patternPreview; }
             Color32 tint = bakeColors[BakePattern];
             bool shape = !patternPainted || patternNone;
-            string key = PatternGeometryKey() + "|" + (shape ? tint.r + "," + tint.g + "," + tint.b + (bakeFromTexture[BakePattern] ? "t" : "") : "") + "|b" + patternPreviewBack;
+            string key = PatternGeometryKey() + (PatternCutsOut ? "|cut" : "") + "|" + (shape ? tint.r + "," + tint.g + "," + tint.b + (bakeFromTexture[BakePattern] ? "t" : "") : "") + "|b" + patternPreviewBack;
             if (patternPreview && key == patternPreviewKey) return patternPreview;
             if (Event.current.type != EventType.Repaint || Time.realtimeSinceStartup < patternPreviewAt) return patternPreview;
             patternPreviewAt = Time.realtimeSinceStartup + .1f;
@@ -551,7 +648,8 @@ namespace ClothingFitPreview
                     {
                         float alongPx = R * Mathf.Atan2(dx, -dy) + W * 2;
                         Color shade = PatternBorder.Shade(prepared, alongPx * metersPerPx, sdPx * metersPerPx, texel, period);
-                        if (!s.Painted) shade = new Color(shapeColor.r * shade.a, shapeColor.g * shade.a, shapeColor.b * shade.a, shade.a);
+                        if (PatternCutsOut) shade = new Color(outside.r * shade.a, outside.g * shade.a, outside.b * shade.a, shade.a); // By Claude (0.50.244): holes show what is behind
+                        else if (!s.Painted) shade = new Color(shapeColor.r * shade.a, shapeColor.g * shade.a, shapeColor.b * shade.a, shade.a);
                         c = shade + under * (1 - shade.a);
                         if (Mathf.Abs(sdPx) < .7f && ((int)(alongPx / 5f) & 1) == 0) c = Color.Lerp(c, dash, .7f);
                     }
@@ -608,6 +706,7 @@ namespace ClothingFitPreview
             {
                 // Bake capture refreshed the receiving geometry this frame.
                 patternKeyFrame = -1;
+                if (paintPath.Flat) throw new InvalidOperationException("the band follows a path drawn on the model, and the current path is in the 2D view"); // By Claude (0.50.238)
                 if (paintPath.Points.Count < 2) throw new InvalidOperationException("draw a path with the Path tool (Z) first");
                 var dabs = new List<PathDab>();
                 float step = Mathf.Max(job.Settings.Width / 4f, 1e-4f);

@@ -351,6 +351,27 @@ namespace ClothingFitPreview
             return ColorTiles(image, w, h, color, color, false, strength, allows);
         }
 
+        // By Claude (0.50.244): only the alpha channel, set to see-through where the image has strength (pattern Cut out).
+        internal static Dictionary<int, byte[]> CutoutTiles(float[] image, int w, int h, float strength, Func<int, int, bool> allows)
+        {
+            int size = TexturePaintDocument.TileSize, columns = (w + size - 1) / size;
+            var tiles = new Dictionary<int, byte[]>();
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float o = image[y * w + x];
+                    if (!(o > 0)) continue;
+                    int cover = Mathf.Clamp(Mathf.RoundToInt(o * strength * 255), 0, 255);
+                    if (cover == 0 || (allows != null && !allows(x, y))) continue;
+                    int key = y / size * columns + x / size;
+                    byte[] tile;
+                    if (!tiles.TryGetValue(key, out tile)) tiles[key] = tile = new byte[TexturePaintDocument.TileBytes];
+                    int at = (y % size * size + x % size) * 8;
+                    tile[at + 3] = 0; tile[at + 7] = (byte)cover; // color coverage stays 0: colors are kept
+                }
+            return tiles;
+        }
+
         internal static Dictionary<int, byte[]> GradientTiles(float[] image, int w, int h, Color32 first, Color32 last, float strength, Func<int, int, bool> allows)
         {
             return ColorTiles(image, w, h, first, last, true, strength, allows);

@@ -53,14 +53,14 @@ namespace ClothingFitPreview
         // painted mesh, as before. Multi-mesh: the nearest matching spot on any checked mesh (the other
         // glove, the other shoe, the other half of the face), which then paints like any multi-mesh dab.
         private bool MirrorDabHit(TexturePaintSurface.Hit hit, float radius, out TexturePaintSurface.Hit mirror, out TexturePaintSurface owner,
-            Func<TexturePaintSurface, TexturePaintSurface.Hit, bool> accepts = null, bool forNormals = false)
+            Func<TexturePaintSurface, TexturePaintSurface.Hit, bool> accepts = null, bool forNormals = false, TexturePaintSurface brushSource = null)
         {
             mirror = new TexturePaintSurface.Hit(); owner = null;
             if (!PaintRoot) return false;
             if (!PaintAcrossCheckedMeshes)
             {
                 owner = surface;
-                return surface != null && surface.MirrorHit(hit, MirrorOrigin, MirrorNormal, radius, out mirror) &&
+                return surface != null && surface.MirrorBrushHit(hit, MirrorOrigin, MirrorNormal, radius, out mirror, brushSource) &&
                     (mirror.Point - hit.Point).sqrMagnitude > 1e-10f && (accepts == null || accepts(surface, mirror));
             }
             Camera camera = Camera.main;
@@ -75,7 +75,7 @@ namespace ClothingFitPreview
                 Bounds near = t.Surface.Bounds; near.Expand(.02f);
                 if (!near.Contains(expected)) continue;
                 TexturePaintSurface.Hit candidate;
-                if (!t.Surface.MirrorHit(hit, origin, normal, radius, out candidate) ||
+                if (!t.Surface.MirrorBrushHit(hit, origin, normal, radius, out candidate, brushSource) ||
                     (candidate.Point - hit.Point).sqrMagnitude <= 1e-10f || (accepts != null && !accepts(t.Surface, candidate))) continue;
                 float d = (candidate.Point - expected).sqrMagnitude;
                 if (d < best) { best = d; mirror = candidate; owner = t.Surface; }

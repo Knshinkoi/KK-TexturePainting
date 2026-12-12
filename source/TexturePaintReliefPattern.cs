@@ -279,8 +279,8 @@ namespace ClothingFitPreview
             if (PaintAcrossCheckedMeshes)
             {
                 GUI.enabled = before && !Busy && multiTargets.Count > 0;
-                if (GUILayout.Button(new GUIContent("Fill checked pieces with relief",
-                    "Add the relief pattern to every visible checked piece on its active layer. The pattern continues from one piece to the next. One Undo covers all of them."),
+                if (GUILayout.Button(new GUIContent(HasCheckedPaintSelection() ? "Fill selection with relief" : "Fill checked pieces with relief",
+                    "Apply relief to the selected areas on checked pieces. With no active selection, fill every visible checked piece. One Undo covers all of them."),
                     GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton))
                     Attempt(delegate { BeginReliefPatternFill(); });
             }

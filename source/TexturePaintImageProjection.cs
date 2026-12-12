@@ -110,6 +110,7 @@ namespace ClothingFitPreview
             Transform root = PaintRoot;
             if (!camera || !root) { Message("There is no model view to project from, so the image is placed flat on the texture."); return; }
             var projector = new ImageProjector { Root = root };
+            if (ProjectionLiningApplies && LiningPreferences.Only) projector.Reach = ImageProjectionReach.Visible;
             Vector3 center = ProjectionAimPoint(camera);
             projector.Aim(camera, center);
             SetProjectionWrapCenter(projector); // By Claude (0.50.171)
@@ -190,8 +191,7 @@ namespace ClothingFitPreview
             get
             {
                 foreach (var t in ProjectionSurfaces())
-                    if (t.Surface.SelectedFaces.Count > 0 ||
-                        (t.Document.ColorSelectionEnabled && t.Document.ColorSelectionCount > 0 && t.Document.ColorSelectionMask != null)) return true;
+                    if (HasProjectionSelection(t.Surface, t.Document)) return true;
                 return false;
             }
         }
@@ -200,9 +200,9 @@ namespace ClothingFitPreview
 
         private int ProjectionSettingsKey()
         {
-            int key = (placementInSelection ? 1 : 0) | (showMirror ? 2 : 0) | (LiningPreferences.Enabled && ProjectionLiningApplies ? 4 : 0);
-            key ^= Mathf.RoundToInt(LiningPreferences.Millimeters * 10f) << 3;
-            if (document != null) key ^= document.SelectionRevision << 12;
+            int key = (placementInSelection ? 1 : 0) | (showMirror ? 2 : 0) | (ProjectionLiningApplies ? (int)LiningPreferences.Mode << 2 : 0);
+            key ^= Mathf.RoundToInt(LiningPreferences.Millimeters * 10f) << 4;
+            if (document != null) key ^= document.SelectionRevision << 13;
             return key;
         }
 
@@ -212,7 +212,8 @@ namespace ClothingFitPreview
             {
                 var r = projectionReview;
                 return r != null && placement != null && r.Run.Placement == placement && placement.Projector != null &&
-                    r.Run.Revision == placement.Projector.Revision && projectionReviewRevision == ProjectionSettingsKey();
+                    r.Run.Revision == placement.Projector.Revision && projectionReviewRevision == ProjectionSettingsKey() &&
+                    ProjectionSelectionCurrent(r.Run);
             }
         }
 
@@ -421,6 +422,7 @@ namespace ClothingFitPreview
             var mirror = ProjectionMirrorNow(frame);
             StepProjectionVisibility(frame, list, revision, mirror);
             foreach (var t in list) UpdateProjectedValues(ProjectedFor(t.Surface), frame, revision, mirror);
+            projectionClipKey = placementInSelection ? ProjectionSelectionKey(list) : 0;
             RenderOtherProjectionTextures(list, revision);
 
             Texture source = PlacementBase();
@@ -435,44 +437,16 @@ namespace ClothingFitPreview
                 projectionRenderKey = null;
             }
             else if (!placementRt.IsCreated()) { if (!placementRt.Create()) throw new InvalidOperationException("The image preview could not be created."); projectionRenderKey = null; }
-            bool masked = UpdatePlacementMask();
-            string key = revision + "|" + projectionVisibilityVersion + "|" + document.GpuRevision + "|" + (masked ? placementMaskKey : "-") + "|" + placementPreview + "|" + list.Count +
+            string key = revision + "|" + projectionVisibilityVersion + "|" + document.GpuRevision + "|" + projectionClipKey + "|" + placementPreview + "|" + list.Count +
                 "|" + placementSeeThrough; // By Claude (0.50.170): See-through fades the model preview too
             if (key == projectionRenderKey) return;
+            RenderProjectedDocument(list, document, source, placementRt, !p.NormalImage);
             projectionRenderKey = key;
-            int bits = ChannelBits;
-            Material material = masked ? PlacementStencilMaterial(bits) : PlacementMaterial(bits);
-            var previous = RenderTexture.active; bool srgb = GL.sRGBWrite;
-            try
-            {
-                Graphics.Blit(source, placementRt);
-                if (!p.NormalImage) // normal maps show the picture over the model instead (see the overlay)
-                {
-                    RenderTexture.active = placementRt; GL.sRGBWrite = QualitySettings.activeColorSpace == ColorSpace.Linear;
-                    if (masked) WritePlacementStencil();
-                    material.mainTexture = projector.Bordered;
-                    GL.PushMatrix();
-                    try
-                    {
-                        GL.LoadOrtho();
-                        if (!material.SetPass(0)) throw new InvalidOperationException("The image preview could not be drawn.");
-                        GL.Begin(GL.TRIANGLES);
-                        try
-                        {
-                            foreach (var t in list)
-                                if (t.Document == document) DrawProjectedUvTriangles(t.Surface, ProjectedFor(t.Surface), p, projector, false, 1f - placementSeeThrough);
-                        }
-                        finally { GL.End(); }
-                    }
-                    finally { GL.PopMatrix(); }
-                }
-            }
-            finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
             placementOverlayDirty = true;
             if (mode == ClothingMaskMode) DirtyClothingMaskPreview();
         }
 
-        // selectedFacesOnly: textures without the 2D selection stencil keep Only inside the selection by face.
+        // A face selection limits geometry before the document's pixel stencil is applied.
         private static void DrawProjectedUvTriangles(TexturePaintSurface s, ProjectedSurface ps, ImagePlacement p, ImageProjector projector, bool selectedFacesOnly, float opacity)
         {
             var corners = new Vector2[3];
@@ -573,8 +547,19 @@ namespace ClothingFitPreview
                     // By Claude (0.50.169): only normal maps are drawn over the model; the colors preview through each material.
                     if (placementPreview && p.NormalImage && ps.ValuesRevision == revision)
                     {
-                        UpdateProjectionChunks(ps, p, revision);
-                        projectionProperties.SetTexture("_MainTex", p.Projector.Bordered);
+                        Texture picture = p.Projector.Bordered;
+                        if (placementInSelection)
+                        {
+                            RenderTexture clipped;
+                            if (!HasProjectionSelection(t.Surface, t.Document) ||
+                                !projectionRtKeys.ContainsKey(t.Document) || !projectionRts.TryGetValue(t.Document, out clipped) ||
+                                !clipped || !clipped.IsCreated()) continue;
+                            picture = clipped;
+                        }
+                        ProjectionMask clip;
+                        bool useSourceFade = !placementInSelection || !projectionMasks.TryGetValue(t.Document, out clip) || !clip.Texture;
+                        UpdateProjectionChunks(ps, p, revision, placementInSelection ? t.Surface : null, useSourceFade);
+                        projectionProperties.SetTexture("_MainTex", picture);
                         foreach (var chunk in ps.Chunks) projectionDraws.DrawMesh(chunk.Mesh, Matrix4x4.identity, projectionOverlay, 0, 0, projectionProperties);
                     }
                 }
@@ -596,18 +581,23 @@ namespace ClothingFitPreview
             }
         }
 
-        private void UpdateProjectionChunks(ProjectedSurface ps, ImagePlacement p, int revision)
+        private void UpdateProjectionChunks(ProjectedSurface ps, ImagePlacement p, int revision, TexturePaintSurface clipped, bool useSourceFade)
         {
             if (ps.Chunks.Count == 0) BuildProjectionChunks(ps);
             int chunkKey = revision * 7919 + ps.ValuesVisibility * 31 + Mathf.RoundToInt(placementSeeThrough * 100f); // By Claude (0.50.170)
+            if (clipped != null) chunkKey = ~chunkKey;
+            if (!useSourceFade) chunkKey ^= 0x40000000;
             if (ps.ChunkRevision == chunkKey) return;
             foreach (var chunk in ps.Chunks)
             {
                 for (int i = 0; i < chunk.Source.Length; i++)
                 {
                     int s = chunk.Source[i];
-                    chunk.Uv[i] = p.Projector.BorderedUv(ps.Image[s], p.Width, p.Height);
-                    chunk.Colors[i] = new Color32(255, 255, 255, (byte)Mathf.Clamp(Mathf.RoundToInt(ps.Alpha[s] * (1f - placementSeeThrough) * 255f), 0, 255));
+                    // A straight RGBA copy still needs the original vertex fade.
+                    chunk.Uv[i] = clipped != null ? clipped.Transform(clipped.UV[s]) :
+                        p.Projector.BorderedUv(ps.Image[s], p.Width, p.Height);
+                    float alpha = useSourceFade ? ps.Alpha[s] : 1f;
+                    chunk.Colors[i] = new Color32(255, 255, 255, (byte)Mathf.Clamp(Mathf.RoundToInt(alpha * (1f - placementSeeThrough) * 255f), 0, 255));
                 }
                 chunk.Mesh.uv = chunk.Uv;
                 chunk.Mesh.colors32 = chunk.Colors;
@@ -719,7 +709,11 @@ namespace ClothingFitPreview
         {
             if (!placementPreview || placement.NormalImage || !image) return image;
             RenderTexture own;
-            if (projectionRts.TryGetValue(doc, out own) && own == image) return image; // a mask passes its preview through again
+            if (projectionRts.TryGetValue(doc, out own) && own == image)
+            {
+                Texture original;
+                return !projectionRtKeys.ContainsKey(doc) && projectionBases.TryGetValue(doc, out original) ? original : image;
+            }
             Texture known;
             if (!projectionBases.TryGetValue(doc, out known) || known != image) { projectionBases[doc] = image; projectionRtKeys.Remove(doc); }
             RenderTexture rt;
@@ -729,54 +723,48 @@ namespace ClothingFitPreview
         private void RenderOtherProjectionTextures(List<ProjectionTarget> list, int revision)
         {
             var p = placement;
-            if (!placementPreview || p.NormalImage) return;
+            if (!placementPreview || (p.NormalImage && !placementInSelection)) return;
             var done = new HashSet<TexturePaintDocument>();
             foreach (var target in list)
             {
                 var doc = target.Document;
-                if (doc == p.Document || !done.Add(doc)) continue;
-                Texture source;
-                if (!projectionBases.TryGetValue(doc, out source) || !source) continue;
+                // The normal-map picture is a separate, transparent overlay, even on the
+                // focused texture. Never put its RGB colors into the material's normal slot.
+                if (!p.NormalImage && doc == p.Document) continue;
+                if (placementInSelection && !HasProjectionSelection(target.Surface, doc)) continue;
+                if (!done.Add(doc)) continue;
+                Texture source = null;
+                if (!p.NormalImage && (!projectionBases.TryGetValue(doc, out source) || !source)) continue;
                 RenderTexture rt;
                 if (!projectionRts.TryGetValue(doc, out rt) || !rt || rt.width != doc.Width || rt.height != doc.Height)
                 {
                     if (rt) { rt.Release(); UnityEngine.Object.Destroy(rt); }
                     EnsureWorkspaceGrowth((long)doc.Width * doc.Height * 4);
                     rt = new RenderTexture(doc.Width, doc.Height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default)
-                    { name = "Texture Painting image projection (checked garment)", hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Bilinear };
+                    { name = "Texture Painting image projection (checked garment)", hideFlags = HideFlags.HideAndDontSave,
+                        wrapMode = p.NormalImage && !target.Surface.Repeat ? TextureWrapMode.Clamp : TextureWrapMode.Repeat,
+                        filterMode = p.NormalImage ? FilterMode.Point : FilterMode.Bilinear };
                     if (!rt.Create()) { UnityEngine.Object.Destroy(rt); continue; }
                     projectionRts[doc] = rt; projectionRtKeys.Remove(doc);
                 }
                 else if (!rt.IsCreated()) { if (!rt.Create()) continue; projectionRtKeys.Remove(doc); }
-                string key = revision + "|" + projectionVisibilityVersion + "|" + doc.GpuRevision + "|" + source.GetInstanceID() + "|" + placementInSelection + "|" + placementSeeThrough;
+                string key = revision + "|" + projectionVisibilityVersion + "|" + doc.GpuRevision + "|" +
+                    (source ? source.GetInstanceID() : 0) + "|" + projectionClipKey + "|" + placementSeeThrough;
                 string old;
                 if (projectionRtKeys.TryGetValue(doc, out old) && old == key) continue;
-                int bits = ChannelBits;
-                Material material = PlacementMaterial(bits);
-                var previous = RenderTexture.active; bool srgb = GL.sRGBWrite;
-                try
-                {
-                    Graphics.Blit(source, rt);
-                    RenderTexture.active = rt; GL.sRGBWrite = QualitySettings.activeColorSpace == ColorSpace.Linear;
-                    material.mainTexture = p.Projector.Bordered;
-                    GL.PushMatrix();
-                    try
-                    {
-                        GL.LoadOrtho();
-                        if (!material.SetPass(0)) throw new InvalidOperationException("The image preview could not be drawn.");
-                        GL.Begin(GL.TRIANGLES);
-                        try
-                        {
-                            foreach (var t in list)
-                                if (t.Document == doc)
-                                    DrawProjectedUvTriangles(t.Surface, ProjectedFor(t.Surface), p, p.Projector, placementInSelection && t.Surface.SelectedFaces.Count > 0, 1f - placementSeeThrough);
-                        }
-                        finally { GL.End(); }
-                    }
-                    finally { GL.PopMatrix(); }
-                }
-                finally { RenderTexture.active = previous; GL.sRGBWrite = srgb; }
+                RenderProjectedDocument(list, doc, source, rt, true);
                 projectionRtKeys[doc] = key;
+            }
+            // In particular, turning Selection only on after a full preview must
+            // immediately return unaffected garments to their existing texture.
+            foreach (var entry in projectionRts)
+            {
+                if (done.Contains(entry.Key) || !projectionRtKeys.Remove(entry.Key)) continue;
+                // Some reference materials still have the old preview bound until
+                // their next refresh. Restore their pixels on this frame as well.
+                Texture original;
+                if (entry.Value && entry.Value.IsCreated() && projectionBases.TryGetValue(entry.Key, out original) && original)
+                    RenderProjectedDocument(list, entry.Key, original, entry.Value, false);
             }
         }
 
@@ -796,6 +784,7 @@ namespace ClothingFitPreview
                 }
             foreach (var rt in projectionRts.Values) if (rt) { rt.Release(); UnityEngine.Object.Destroy(rt); }
             projectionRts.Clear(); projectionBases.Clear(); projectionRtKeys.Clear();
+            ReleaseProjectionMasks();
         }
 
         private void DisposeProjectionOverlay()
@@ -1036,6 +1025,11 @@ namespace ClothingFitPreview
         private bool projectionReachOpen;
 
         private static readonly string[] ReachNames = { "What the projector sees", "Through folds", "Through to the back", "Wrap around" };
+        private static readonly GUIContent[] ProjectionSides = {
+            new GUIContent("Outer only", "Use the chosen reach without adding a copy of the image behind the fabric. Shared with Paint and Eraser."),
+            new GUIContent("Both sides", "Add the image to the nearby lining too. The maximum lining distance comes from Stroke behavior."),
+            new GUIContent("Lining only", "Aim at the outside to place the image just inside. This uses What the projector sees so the image cannot pass through to the far side.")
+        };
         private static readonly string[] ReachHints = {
             "Only the parts the projector can see from where it was aimed get the image. Anything in front hides what is behind it.",
             "The checked garments don't hide each other or themselves, so the insides of pleats and folds and layers under an open jacket get the image too. Other meshes (the body, arms) still block it, and surfaces facing away stay untouched.",
@@ -1049,8 +1043,15 @@ namespace ClothingFitPreview
             var names = new List<string>();
             var seen = new HashSet<TexturePaintDocument>();
             foreach (var t in ProjectionSurfaces())
-                if (seen.Add(t.Document)) names.Add(LinkedTargetName(t.Document));
+                if ((!placementInSelection || HasProjectionSelection(t.Surface, t.Document)) && seen.Add(t.Document))
+                    names.Add(LinkedTargetName(t.Document));
             int textures = names.Count;
+            bool only = ProjectionLiningApplies && LiningPreferences.Only;
+            if (only)
+            {
+                projector.Reach = ImageProjectionReach.Visible;
+                projectionReachOpen = false;
+            }
             bool wrap = projector.Reach == ImageProjectionReach.Wrap;
             theme.PrepareCardStyles();
             theme.PrepareBakeStyles();
@@ -1060,8 +1061,9 @@ namespace ClothingFitPreview
             GUILayout.Label(p.Name + " · " + p.Width + " × " + p.Height + " px", theme.CardNote);
             GUILayout.FlexibleSpace();
             GUILayout.Label(new GUIContent(textures == 1 ? "1 texture" : textures + " textures",
-                textures == 0 ? "No visible painting target is under the projector. Show or check a garment first."
-                    : "Each gets its own new layer" + (textures > 1 && LinkingCheckedLayers ? " (linked)" : "") + ": " + string.Join(", ", names.ToArray()) + "."),
+                textures == 0 ? (placementInSelection ? "Select an area on a visible checked garment first." : "Show or check a garment first.")
+                    : "The image can reach " + string.Join(", ", names.ToArray()) + ". Each texture it touches gets a new layer." +
+                      (textures > 1 && LinkingCheckedLayers ? " These layers will be linked." : "")),
                 theme.CardButton, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
             if (scrollToPlacement && Event.current.type == EventType.Repaint) { GUI.ScrollTo(GUILayoutUtility.GetLastRect()); scrollToPlacement = false; }
@@ -1107,7 +1109,9 @@ namespace ClothingFitPreview
             GUILayout.BeginHorizontal();
             GUILayout.Label(new GUIContent("Reach", "Where the image may land. Point at each choice for what it does."), theme.CardAxis, ProjectionRowLabel);
             int reach = (int)projector.Reach;
-            if (GUILayout.Button(new GUIContent(ReachNames[reach] + (projectionReachOpen ? "  ▲" : "  ▼"), ReachHints[reach]), theme.CardButton, GUILayout.ExpandWidth(true)))
+            if (only)
+                GUILayout.Label(new GUIContent(ReachNames[reach], "Choose Outer only or Both sides to use another reach."), theme.CardNote);
+            else if (GUILayout.Button(new GUIContent(ReachNames[reach] + (projectionReachOpen ? "  ▲" : "  ▼"), ReachHints[reach]), theme.CardButton, GUILayout.ExpandWidth(true)))
                 projectionReachOpen = !projectionReachOpen;
             GUILayout.EndHorizontal();
             if (projectionReachOpen)
@@ -1147,15 +1151,6 @@ namespace ClothingFitPreview
                 : "Select faces, brush an area or select colors first. The image is then projected only inside that selection."), GUILayout.ExpandWidth(false));
             if (inside != placementInSelection) { placementInSelection = inside; placementMaskKey = null; placementOverlayDirty = true; }
             GUILayout.Space(6);
-            bool liningApplies = ProjectionLiningApplies && !wrap;
-            GUI.enabled = enabledBefore && liningApplies;
-            bool lining = GUILayout.Toggle(liningApplies && LiningPreferences.Enabled, new GUIContent("Lining",
-                wrap ? "Wrap around already reaches the lining." :
-                ProjectionLiningApplies
-                    ? "Also paint the lining (" + LiningPreferences.Millimeters.ToString("0.#", CultureInfo.InvariantCulture) + " mm): put the image on the lining just behind the outer fabric too, so a see-through image doesn't leave the lining showing. Same setting as for 3D strokes."
-                    : "The lining follows the Main texture color and transparency only."), GUILayout.ExpandWidth(false));
-            if (liningApplies && lining != LiningPreferences.Enabled) LiningPreferences.Enabled = lining;
-            GUILayout.Space(6);
             GUI.enabled = enabledBefore && PaintRoot;
             bool mirror = GUILayout.Toggle(showMirror, new GUIContent("3D mirror",
                 "Cut the image at the 3D mirror plane and mirror one part onto the other side of the body, like mirrored strokes: a symmetric result with no overlapping copies. Same Mirror setting as for painting."), GUILayout.ExpandWidth(false));
@@ -1163,6 +1158,21 @@ namespace ClothingFitPreview
             GUI.enabled = enabledBefore;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+            if (ProjectionLiningApplies && !wrap)
+            {
+                GUI.enabled = enabledBefore && !ProjectionComputing && !Busy;
+                int current = (int)LiningPreferences.Mode;
+                int choice = GUILayout.Toolbar(current, ProjectionSides);
+                if (choice >= 0 && choice != current)
+                {
+                    LiningPreferences.Mode = (LiningMode)choice;
+                    if (choice != 0) Attempt(delegate { PrepareLining(PaintAcrossCheckedMeshes); });
+                    if (LiningPreferences.Only) projector.Reach = ImageProjectionReach.Visible;
+                }
+                GUI.enabled = enabledBefore;
+                if (LiningPreferences.Only)
+                    GUILayout.Label("The outside is a guide. Place applies the image to the lining only.", theme.MeshDetail);
+            }
             if (showMirror && PaintRoot)
             {
                 var split = ProjectionMirrorNow(projector.MakeFrame(p));

@@ -36,10 +36,10 @@ namespace ClothingFitPreview
                 Color onFill = Color.Lerp(fill, line, .72f);
                 BakeEffectTilesOn[i] = BakeTile(onFill, text, Color.white, Color.white);
             }
-            BakeEffectIcons = new Texture2D[16]; BakeEffectIconsOn = new Texture2D[16]; // By Claude (0.50.213): + Grid
+            BakeEffectIcons = new Texture2D[17]; BakeEffectIconsOn = new Texture2D[17]; // 0.50.248: + Water runs // By Claude (0.50.213): + Grid
             for (int k = 0; k < BakeEffectIcons.Length; k++)
             {
-                int[] c = BakeTileColors[k == 14 ? 0 : k == 15 ? 1 : k < 12 ? k % 6 : 6]; // By Claude (0.50.213): Grid in the amber column
+                int[] c = BakeTileColors[k == 14 ? 0 : k == 15 ? 1 : k == 16 ? 4 : k < 12 ? k % 6 : 6]; // By Claude (0.50.213): Grid in the amber column
                 BakeEffectIcons[k] = BakeIcon(BakeIconStrokes(k), Rgb(c[6], c[7], c[8]));
                 BakeEffectIconsOn[k] = BakeIcon(BakeIconStrokes(k), Color.white);
             }
@@ -166,6 +166,9 @@ namespace ClothingFitPreview
                     s.Add(Line(3,8, 8,8, 11,5, 14,8, 21,8));
                     s.Add(Line(3,20, 8,20, 11,17, 14,20, 21,20));
                     s.Add(Line(17,16, 17,11)); s.Add(Line(14,14, 17,11, 20,14)); break;
+                case 16: // By Claude (0.50.248): Water runs, a drop with a run above it
+                    s.Add(Line(12, 3, 12.6f, 7, 11.6f, 10, 12, 12));
+                    s.Add(Line(12, 12, 8.6f, 16.5f, 9, 19.6f, 12, 21, 15, 19.6f, 15.4f, 16.5f, 12, 12)); break;
                 case 15: // By Claude (0.50.213): Grid, a square of nine cells
                     s.Add(Line(4, 4, 20, 4, 20, 20, 4, 20, 4, 4));
                     s.Add(Line(9.33f, 4, 9.33f, 20)); s.Add(Line(14.67f, 4, 14.67f, 20));

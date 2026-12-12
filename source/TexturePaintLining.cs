@@ -6,17 +6,34 @@ using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 
 namespace ClothingFitPreview
 {
+    internal enum LiningMode { Outer, Both, Only }
+
     internal static class LiningPreferences
     {
         internal const float MaximumMillimeters = 50f;
         private static ConfigEntry<bool> enabled;
+        private static ConfigEntry<bool> only;
+        private static LiningMode session;
         private static ConfigEntry<float> distance;
         internal static void Initialize(ConfigFile config)
         {
-            enabled = config.Bind("Painting", "AlsoPaintLining", false, "Paint the nearby reverse side of a garment when painting color, transparency or its alpha mask in 3D.");
+            enabled = config.Bind("Painting", "AlsoPaintLining", false, "Include the nearby lining in 3D Paint and Eraser strokes.");
+            only = config.Bind("Painting", "LiningOnly", false, "When lining is enabled, leave the visible side untouched.");
             distance = config.Bind("Painting", "MaximumLiningDistanceMm", 3f, "Maximum distance between the outer fabric and its lining, in millimeters.");
         }
-        internal static bool Enabled { get { return enabled != null && enabled.Value; } set { if (enabled != null) enabled.Value = value; } }
+        internal static LiningMode Mode
+        {
+            get { return enabled == null ? session : !enabled.Value ? LiningMode.Outer :
+                only != null && only.Value ? LiningMode.Only : LiningMode.Both; }
+            set
+            {
+                session = value;
+                if (only != null) only.Value = value == LiningMode.Only;
+                if (enabled != null) enabled.Value = value != LiningMode.Outer;
+            }
+        }
+        internal static bool Enabled { get { return Mode != LiningMode.Outer; } set { Mode = value ? LiningMode.Both : LiningMode.Outer; } }
+        internal static bool Only { get { return Mode == LiningMode.Only; } }
         internal static float Millimeters
         {
             get { return distance == null || float.IsNaN(distance.Value) ? 3f : Mathf.Clamp(distance.Value, .1f, MaximumMillimeters); }
@@ -76,30 +93,45 @@ namespace ClothingFitPreview
 
     internal sealed partial class TexturePaintingPanel
     {
-        private bool LiningTool { get { return tool == 0 && (mode == 0 || mode == 1); } }
-        private void DrawLining(UiTheme theme)
+        // Bucket follows connected colors in an image, with no 3D stroke to project.
+        private bool LiningTool { get { return DrawingTool && (mode == 0 || mode == 1) && (!DrawingMode || drawMode != DrawMode.Bucket); } }
+        private void DrawLining(UiTheme theme, bool offerPreview = true)
         {
             if (!LiningTool) return;
-            // By Claude (0.50.94): the switch is a Stroke behavior chip (DrawLiningChip); only its distance stays here.
             bool old = GUI.enabled; GUI.enabled = old && !gesture && !Busy && !multiHistory.IsOpen;
-            if (LiningPreferences.Enabled)
+            if (LiningPreferences.Enabled || liningNoPair)
             {
+                if (offerPreview && LiningPreferences.Enabled)
+                    showLiningPreview = GUILayout.Toggle(showLiningPreview, new GUIContent("Preview lining under brush",
+                        "Look through the fabric near the pointer while painting in 3D. This shows the lining texture without changing the outside or the exported image."));
                 float mm = LiningPreferences.Millimeters;
-                GUILayout.Label("Maximum lining distance: " + mm.ToString("0.0") + " mm",theme.MeshDetail);
+                GUILayout.Label(new GUIContent("Maximum lining distance: " + mm.ToString("0.0") + " mm",
+                    "How far to look under the fabric. Keep this small to avoid reaching the other side of a sleeve."), theme.MeshDetail);
                 float next = Mathf.Round(PaintSliderTrack(mm,.1f,LiningPreferences.MaximumMillimeters,theme)*10f)/10f;
                 if (Mathf.Abs(next-mm)>.001f) LiningPreferences.Millimeters = next;
             }
             GUI.enabled = old;
         }
 
-        // By Claude (0.50.94): Also paint the lining as a chip beside Straight lines and Spray.
+        private static readonly GUIContent[] LiningChoices = {
+            new GUIContent("Outer only", "Paint or erase the visible surface in 3D. The 2D view always edits texture pixels directly."),
+            new GUIContent("Both sides", "Paint or erase the visible fabric and its nearby lining together. For multiple meshes, check both parts of the garment."),
+            new GUIContent("Lining only", "Aim at the outside in 3D to paint or erase just underneath it. Shared pixels are protected. For multiple meshes, check both parts of the garment.")
+        };
         private bool DrawLiningChip(UiTheme theme, Color accent)
         {
             if (!LiningTool) return false;
             bool old = GUI.enabled; GUI.enabled = old && !gesture && !Busy && !multiHistory.IsOpen;
-            bool on = Chip(LiningPreferences.Enabled, "Also paint the lining",
-                "A 3D stroke also paints the nearest opposite-facing fabric, such as the inside of a jacket, within the distance set below. In multimesh editing, both sides must be checked and belong to the same garment.", theme, accent);
-            if (on != LiningPreferences.Enabled) LiningPreferences.Enabled = on;
+            int current = (int)LiningPreferences.Mode;
+            int choice = GUILayout.Toolbar(current, LiningChoices);
+            if (choice >= 0 && choice != current)
+            {
+                LiningPreferences.Mode = (LiningMode)choice;
+                if (!LiningPreferences.Only) liningGuards = null;
+                liningNoPair = false;
+                if (choice != 0 && textureGeometryReady && surface != null && surface.Surface != null)
+                    Attempt(delegate { PrepareLining(PaintAcrossCheckedMeshes); });
+            }
             GUI.enabled = old;
             return true;
         }
@@ -155,6 +187,17 @@ namespace ClothingFitPreview
                 return false;
             };
             if (localBlockers.Count != 0 && gap(into,Vector3.Distance(landing.Point,into.origin)-PaintLining.RayBias)) return null;
+            if (dab.LiningOnly)
+            {
+                liningFound = true;
+                Vector2 coord = Vector2.Scale(landing.UV,inner.Scale)+inner.Offset;
+                if (inner.Repeat) { coord.x -= Mathf.Floor(coord.x); coord.y -= Mathf.Floor(coord.y); }
+                int x = Mathf.Clamp(Mathf.FloorToInt(coord.x * innerDoc.Width),0,innerDoc.Width-1);
+                int y = Mathf.Clamp(Mathf.FloorToInt(coord.y * innerDoc.Height),0,innerDoc.Height-1);
+                // Warn at the pointer. The stroke mask still accepts any unshared
+                // pixels around the edge of a large brush or shape.
+                LiningPixelAllowed(innerDoc,y * innerDoc.Width + x);
+            }
             var pair=new PaintLining { Outer=outer,Inner=inner,Document=innerDoc,Outward=outward,Hit=landing,
                 Eye=dab.View,Checked=checkedPieces,GapBlocked=localBlockers.Count == 0 ? null : gap,
                 SignedMaximum=Vector3.Dot(PaintLining.Winding(outer,dab.Hit.Face),outward)>=0?maximum:-maximum };

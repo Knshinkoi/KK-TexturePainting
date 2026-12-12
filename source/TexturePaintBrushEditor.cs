@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -13,6 +13,7 @@ namespace ClothingFitPreview
         private bool editorBold, editorItalic;
         private float editorSpacing, editorLineSpacing = 1.2f, editorSize = 60, editorStrength = .3f, editorSoftness = .5f;
         private bool editorFontsOpen; private string editorFontSearch = ""; private Vector2 editorFontScroll; private int editorAlignment;
+        private int nextEditorTab=-1;
         private int editorMode, editorTab, editorMouse; private Vector2 editorLast;
         private float editorCurve; private bool editorRenderText;
         // By Claude (0.50.24): the text preview follows the Text tab by itself. The settings it was last drawn
@@ -40,8 +41,15 @@ namespace ClothingFitPreview
             CloseBrushEditor();
             brushEditor = new BrushWarpEditor(brushShape);
             editorName = brushShapeName + " edited";
+            if (editorTab==2) LeaveDrawSettings();
             editorTab = 0;
+            nextEditorTab=-1;
             editorDrawVisited = false;
+            editorSelection = new Rect();
+            editorHasCurve = false;
+            nextArtworkTool = null;
+            draftChanged = false;
+            editorDraggingShape = false;
             editorMouse = 0;
             editorRenderText = false;
             editorCurve = 0;
@@ -92,7 +100,7 @@ namespace ClothingFitPreview
         {
             if (brushEditor == null)
                 return;
-            brushEditorWindow.width = Mathf.Min(740, Screen.width - 20);
+            brushEditorWindow.width = Mathf.Min(editorTab == 2 ? 880 : 740, Screen.width - 20);
             brushEditorWindow.height = Mathf.Min(760, Screen.height - 20);
             brushEditorWindow.x = Mathf.Clamp(brushEditorWindow.x, 10, Mathf.Max(10, Screen.width - brushEditorWindow.width - 10));
             brushEditorWindow.y = Mathf.Clamp(brushEditorWindow.y, 10, Mathf.Max(10, Screen.height - brushEditorWindow.height - 10));
@@ -117,9 +125,9 @@ namespace ClothingFitPreview
             Event key = Event.current;
             if (GUIUtility.keyboardControl == 0 && editorMouse == 0)
             {
-                if (PaintUndoShortcut.Take(key)) brushEditor.Undo(false);
+                if (PaintUndoShortcut.Take(key)) ArtworkUndo(false);
                 else if (key.type == EventType.KeyDown && key.control && !key.shift && !key.alt && !key.command && key.keyCode == KeyCode.Y)
-                { brushEditor.Undo(true); key.Use(); }
+                { ArtworkUndo(true); key.Use(); }
             }
             // By Claude (0.43.75): Shift + mouse wheel changes the draw / erase / warp size.
             if (key.type == EventType.ScrollWheel && key.shift && !key.control && !key.alt)
@@ -129,12 +137,22 @@ namespace ClothingFitPreview
                 key.Use();
             }
             editorScroll = GUILayout.BeginScrollView(editorScroll);
-            GUILayout.Label(new GUIContent("Brush name", "Name for the new brush file. Saving always creates a separate copy."));
+            int previousTab=editorTab;
+            if (Event.current.type==EventType.Layout && nextEditorTab>=0)
+            {
+                if (editorTab==2) LeaveDrawSettings();
+                editorTab=nextEditorTab; nextEditorTab=-1;
+                if (editorTab==2) EnterDrawSettings();
+            }
+            if (editorTab==2) GUILayout.BeginHorizontal();
+            GUILayout.Label(new GUIContent("Brush name", "Name for the new brush file. Saving always creates a separate copy."),GUILayout.ExpandWidth(false));
             editorName = GUILayout.TextField(editorName);
-            int previousTab = editorTab;
-            editorTab = GUILayout.Toolbar(editorTab, new[] { new GUIContent("Warp", "Deform a copy of the current brush."), new GUIContent("Text", "Create or change multiline text. Existing warp is kept."), new GUIContent("Draw", "Draw a new brush or load an image. Drawing and Warp share the same artwork.") });
+            if (editorTab==2) GUILayout.EndHorizontal();
+            int requestedTab = GUILayout.Toolbar(editorTab, new[] { new GUIContent("Warp", "Deform a copy of the current brush."), new GUIContent("Text", "Create or change multiline text. Existing warp is kept."), new GUIContent("Draw", "Draw a new brush or load an image. Drawing and Warp share the same artwork.") });
+            if (requestedTab!=editorTab) nextEditorTab=requestedTab;
             if (previousTab != editorTab)
             {
+                EndArtworkEdit();
                 editorPicker.Close();
                 // By Claude (0.50.24): text still waiting for its pause is drawn when leaving the Text tab.
                 if (editorTextDueAt >= 0) { editorTextDueAt = -1f; editorRenderText = true; }
@@ -228,37 +246,32 @@ namespace ClothingFitPreview
                     brushEditor.SetText(editorText, editorFont, editorBold, editorItalic, editorSpacing, editorLineSpacing, editorAlignment, editorCurve);
                 });
             }
-            Rect view = GUILayoutUtility.GetRect(256, 280, GUILayout.ExpandWidth(true));
+            if (editorTab == 2) GUILayout.BeginHorizontal();
+            float viewHeight=editorTab==2 ? Mathf.Clamp(brushEditorWindow.height-301,210,480) : 280;
+            Rect view = GUILayoutUtility.GetRect(80,viewHeight,GUILayout.ExpandWidth(true));
             // Allocate on every event before repaint-only drawing groups.
             int control = GUIUtility.GetControlID(0x43465750, FocusType.Passive);
             GUI.Box(view, GUIContent.none);
             brushEditor.Navigate(view, Event.current);
+            if (editorTab==2) PreviewArtworkDraft();
             brushEditor.Draw(view);
             var e = Event.current;
-            if (editorTab != 1 && !editorPicker.IsOpen && e.type == EventType.MouseDown && e.button == 0 && !Input.GetKey(KeyCode.LeftAlt) && view.Contains(e.mousePosition))
+            if (editorTab == 2) HandleArtwork(view,control);
+            else if (editorTab == 0 && !editorPicker.IsOpen && e.type == EventType.MouseDown && e.button == 0 && !Input.GetKey(KeyCode.LeftAlt) && view.Contains(e.mousePosition))
             {
                 editorMouse = control;
                 GUIUtility.hotControl = control;
                 brushEditor.Checkpoint();
-                if (editorTab == 2)
-                    brushEditor.FlattenDrawing();
                 editorLast = brushEditor.Point(view, e.mousePosition);
-                if (editorTab == 2)
-                    editorLast = brushEditor.DrawSegment(editorLast, editorLast, editorSize, editorStrength, editorSoftness, editorInk, editorErase);
                 e.Use();
             }
-            if (editorMouse == control && GUIUtility.hotControl == control)
+            if (editorTab == 0 && editorMouse == control && GUIUtility.hotControl == control)
             {
                 if (e.type == EventType.MouseDrag && e.button == 0 && editorTab != 1 && !Input.GetKey(KeyCode.LeftAlt))
                 {
                     var p = brushEditor.Point(view, e.mousePosition);
-                    if (editorTab == 2)
-                        editorLast = brushEditor.DrawSegment(editorLast, p, editorSize, editorStrength, editorSoftness, editorInk, editorErase);
-                    else
-                    {
-                        brushEditor.Warp(p, editorLast, editorSize, editorStrength, editorSoftness, editorMode);
-                        editorLast = p;
-                    }
+                    brushEditor.Warp(p, editorLast, editorSize, editorStrength, editorSoftness, editorMode);
+                    editorLast = p;
                     e.Use();
                 }
                 if (e.rawType == EventType.MouseUp)
@@ -268,15 +281,20 @@ namespace ClothingFitPreview
                     e.Use();
                 }
             }
-            if (!editorPicker.IsOpen)
+            if (editorTab==2)
+            {
+                DrawArtworkPreview(theme);
+                GUILayout.EndHorizontal();
+            }
+            if (!editorPicker.IsOpen && (editorTab!=2 || Freehand))
                 DrawWarpCursor(view);
             string navigation = EditorNavigationHint(editorTab);
-            string gesture = editorTab == 2 ? (editorErase ? "Drag to erase." : "Drag to draw.") :
+            string gesture = editorTab == 2 ? ArtworkHint() :
                 editorTab == 0 ? "Drag inside the circle to warp the artwork." : "Use Text curve to bend the lettering.";
             string help = gesture + " " + navigation + ". Scroll without modifiers to move through the options.";
             if (editorTab != 1) help += " The canvas adds transparent padding as artwork approaches the edge.";
             GUI.Label(view, new GUIContent("", help), GUIStyle.none);
-            GUILayout.Label(new GUIContent(navigation, help), theme.MeshDetail);
+            GUILayout.Label(new GUIContent(editorTab==2 ? gesture+"  ·  "+navigation : navigation, help), theme.MeshDetail);
             if (brushEditor.Limit)
                 GUILayout.Label("Canvas limit reached (2048 pixels). You can keep editing inside the canvas; artwork beyond its edge is clipped.", theme.MeshDetail);
             GUILayout.EndScrollView();

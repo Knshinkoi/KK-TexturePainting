@@ -99,7 +99,20 @@ namespace ClothingFitPreview
             }
         }
 
-        internal TexturePaintingPanel(Action<string> status, Action<System.Collections.IEnumerator> coroutine = null) { publish = status; startRoutine = coroutine; Camera.onPreCull += OnCamera; Camera.onPostRender += RenderMirrorPlane; Camera.onPostRender += RenderColorSelection; Camera.onPostRender += RenderMultiSelection; Camera.onPostRender += RenderFaceSelectionEdges; /* By Claude (0.43.87, 0.43.89) */ Camera.onPostRender += RenderNormalLines; /* By Claude (0.50.18) */ KKAPI.Chara.CharacterApi.CharacterReloaded += CharacterReloaded; if(startRoutine!=null)startRoutine(GpuRenderPump()); }
+        internal TexturePaintingPanel(Action<string> status, Action<System.Collections.IEnumerator> coroutine = null)
+        {
+            ResetWetValues();
+            ResetWaterRunValues();
+            publish = status; startRoutine = coroutine;
+            Camera.onPreCull += OnCamera;
+            Camera.onPostRender += RenderMirrorPlane;
+            Camera.onPostRender += RenderColorSelection;
+            Camera.onPostRender += RenderMultiSelection;
+            Camera.onPostRender += RenderFaceSelectionEdges;
+            Camera.onPostRender += RenderNormalLines;
+            KKAPI.Chara.CharacterApi.CharacterReloaded += CharacterReloaded;
+            if (startRoutine != null) startRoutine(GpuRenderPump());
+        }
         private void CharacterReloaded(object sender, KKAPI.Chara.CharaReloadEventArgs args)
         {
             // Maker can load a card into the existing ChaControl. Coordinate
@@ -115,6 +128,7 @@ namespace ClothingFitPreview
 
         internal void SetWindowActive(bool value)
         {
+            if (!value && linkedSettings != null) CommitLayerSettings();
             if (active && !value) { ReleaseModelTexturePreviews(); ReleasePlacementGrid3D(); }
             active = value;
             if (!active) CameraInputGuard.Release(this);
@@ -128,6 +142,9 @@ namespace ClothingFitPreview
         internal void Tick(ChaControl current, bool isActive, Studio.OCIItem selectedItem = null)
         {
             if (disposed) return;
+            // A slider can lose its MouseUp when the layer window closes or loses focus.
+            if (linkedSettings != null && (!Input.GetMouseButton(0) || document != linkedSettings.Source ||
+                document.Active != linkedSettings.Owner)) CommitLayerSettings();
             // Wardrobe changes can queue a project prompt even on a hidden tick.
             SetWindowActive(isActive);
             TickRainbow(isActive); // By Claude (0.50.154)
@@ -141,6 +158,8 @@ namespace ClothingFitPreview
                 else queuedBrushSteps=0;
             }
             CleanRetiredPreviews();
+            string misfits = ClothingUvController.TakeMisfitNotices(); // By Claude (0.50.233): saved edits that no longer fit
+            if (misfits != null) Message("Texture painting: " + misfits);
             bool uniformChanged = ProjectOpen && character && character == current && projectUniform >= 0 && character.fileStatus.coordinateType != projectUniform;
             // By Claude (0.50.49, audit #1): a Uniform Type change no longer drops unsaved painting. The project
             // is held (no painting, no wardrobe tracking) until the user saves or discards it, and is then
@@ -163,6 +182,7 @@ namespace ClothingFitPreview
                 StopEditing(); CancelJobs(); RestorePreview(); DestroyTextures();
                 LeaveMultiPainting();multiHistory.Clear();multiAliases.Clear();
                 foreach (DocumentEntry entry in documents.Values) if (entry.Document != null) entry.Document.MemoryAllowance = null;
+                ClearSelectionMasters(); // By Claude (0.50.235)
                 ResetPaintSourceWatch(); documents.Clear(); target = null; surface = null; document = null; targets.Clear();
                 activeMaskBinding=null; maskProbeRenderer=null; maskProbeUntil=0; ClearClothingMaskLookup();
                 projectPath = ""; lastExport = ""; hasHover = hasMirroredHover = false;
@@ -225,6 +245,7 @@ namespace ClothingFitPreview
             TickGpuWarmUp(); // By Claude (0.43.97): prepare the GPU before the first click
             TickNormals(); // By Claude (0.46.0): show painted normals while the stroke is held
             TickSpray(); // By Claude (0.43.96): spray dots keep coming while the click is held
+            if (drawing != null && (!active || !enabled || !CanEditTarget || AltKey.Held || !Application.isFocused)) CancelJobs();
             PumpJobs();
             // Let queued strokes finish with the visibility they started with.
             if ((!active || !InProjectWork) && HasEditingVisibilityOverrides && !Busy && !gesture)
@@ -239,6 +260,7 @@ namespace ClothingFitPreview
             TickLayerRelief();
             TickNoiseBake();
             TickGridBake(); // By Claude (0.50.213)
+            TickWaterRuns(); // By Claude (0.50.248)
             TickBodyNormalsBake();
             PenPressure.SetListening(active && !disposed); PenPressure.SaveWhenIdle(); // By Claude (0.43.22)
             TickMemoryGuard(isActive);
@@ -317,6 +339,11 @@ namespace ClothingFitPreview
 
         private void StopEditingCore(bool retainProjectReferences)
         {
+            ReleaseLiningPreview();
+            liningGuards = null;
+            liningNoPair = false;
+            if (drawing != null) CancelJobs();
+            drawing = null;
             CancelBrushBoxWork();
             groupedSmearDab = null;
             lastEraserShortcut = -10f;
@@ -598,6 +625,7 @@ namespace ClothingFitPreview
             Action retry=null, bool retainProjectReferences=false, bool uvMaskMoveChecked=false)
         {
             if (Busy) throw new InvalidOperationException("Let the current stroke finish before changing the painting target.");
+            KeepCurrentSelection(); // By Claude (0.50.235): the selection shown now goes into the master selection first
             ChangeBakeView();
             bool keepEditing=enabled && renderer==target && selectedSlot==slot;
             if(MultiMeshPainting && !retainMulti)LeaveMultiPainting();
@@ -871,6 +899,7 @@ namespace ClothingFitPreview
 
         private void CancelJobs(bool recompose = true)
         {
+            drawing = null;
             CancelBrushBoxWork();
             groupedSmearDab = null;
             CancelStampFitJobs();
@@ -896,6 +925,7 @@ namespace ClothingFitPreview
             if (disposed) return;
             EndProjectUv();
             ClearBakeWorkspace();
+            DisposeBorderEditor();
             CloseBrushEditor(); EndBrushAdjust(); try { DisposeImagePlacement(); } catch (Exception) { } try { ReleaseAllOverlayEdits(); } catch (Exception) { } ClearConfirmation(); ClearBrushShape(); DisposeBrushThumbnails(); DisposeEyedropper(); DisposeMirrorOverlay(); DisposeColorSelectionDisplay(); colorDisplayBuffer = null; /* By Claude (0.47.4) */ disposed = true; Camera.onPreCull -= OnCamera; Camera.onPostRender -= RenderMirrorPlane; Camera.onPostRender -= RenderColorSelection; Camera.onPostRender -= RenderMultiSelection; Camera.onPostRender -= RenderFaceSelectionEdges; Camera.onPostRender -= RenderNormalLines; DisposeNormalLines(); /* By Claude (0.50.18) */ KKAPI.Chara.CharacterApi.CharacterReloaded -= CharacterReloaded; CancelJobs(); stampFitWorker.Dispose(); DisposeStampFitHover(); selectionWorker.Dispose(); /* By Claude (0.43.40) */ StopEditing(); RestorePreview(); DestroyTextures(); picker.Dispose(); editorPicker.Dispose(); documents.Clear();
             activeMaskBinding=null; maskProbeRenderer=null; ClearClothingMaskLookup();
             PenPressure.SetListening(false); // By Claude (0.43.22)

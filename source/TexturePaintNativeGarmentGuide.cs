@@ -49,8 +49,11 @@ namespace ClothingFitPreview
                             (guideUnderLayers || source.GuideOpacity < 1f);
                         if (guideUnderLayers)
                         {
+                            long stamp;
+                            Texture mask = LiveGuideVisibility(working, out stamp);
+                            if (mask && !sameUvs) source.SeparateGuideMask = true;
                             bool visibility = sameUvs || source.SeparateGuideMask;
-                            Texture mask = GuideCoverageFor(working, edited, visibility);
+                            if (!mask) mask = GuideCoverageFor(working, edited, visibility);
                             if (visibility) source.GuideVisibility = mask; else source.PaintCoverage = mask;
                         }
                         else if (rawOpacity > 0f && inspect >= 1 && inspect <= 4)
@@ -102,7 +105,9 @@ namespace ClothingFitPreview
                 if (!piece.Image.Create()) throw new System.InvalidOperationException("Could not create the garment guide image.");
             }
             piece.Image.wrapMode = !underlying || underlying.wrapMode == TextureWrapMode.Repeat ? TextureWrapMode.Repeat : TextureWrapMode.Clamp;
-            Texture visibility = guideUnderLayers ? OriginalVisibilityFor(working).Mask : null;
+            long stamp;
+            Texture visibility = guideUnderLayers ? LiveGuideVisibility(working, out stamp) : null;
+            if (guideUnderLayers && !visibility) visibility = OriginalVisibilityFor(working).Mask;
             if (visibility) visibility.wrapMode = edited.wrapMode;
             ComposeNativeGarmentGuide(piece.Image, underlying, edited, editCoords, source.Guide, guideCoordsMain, source.GuideOpacity, visibility);
             piece.Display = display;

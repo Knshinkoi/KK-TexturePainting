@@ -49,7 +49,8 @@ namespace ClothingFitPreview
         {
             private readonly MeshData mesh;
             private readonly int[] triangleIds;
-            private readonly List<Node> nodes = new List<Node>();
+            private readonly Node[] nodes;
+            private int nodeCount;
             private readonly V3[] minima, maxima, centers;
             private readonly Func<bool> cancelled;
             internal int TriangleCount { get { return triangleIds.Length; } }
@@ -69,6 +70,11 @@ namespace ClothingFitPreview
                     valid.Add(i);
                 }
                 triangleIds = valid.ToArray();
+                // Median splitting stops at eight triangles per leaf. Allocate the
+                // complete tree for that depth once, then test boxes by reference.
+                int leaves = 1;
+                while (leaves < (triangleIds.Length + 7) / 8) leaves *= 2;
+                nodes = new Node[leaves * 2 - 1];
                 if (triangleIds.Length != 0) Build(0, triangleIds.Length);
             }
             private int Build(int start, int count)
@@ -77,9 +83,9 @@ namespace ClothingFitPreview
                 V3 min = minima[triangleIds[start]], max = maxima[triangleIds[start]], cmin = centers[triangleIds[start]], cmax = cmin;
                 for (int i = start + 1; i < start + count; i++)
                 { int t = triangleIds[i]; min = Minimum(min, minima[t]); max = Maximum(max, maxima[t]); cmin = Minimum(cmin, centers[t]); cmax = Maximum(cmax, centers[t]); }
-                int index = nodes.Count;
+                int index = nodeCount++;
                 Node node = new Node { Min = min, Max = max, Start = start, Count = count, Left = -1, Right = -1 };
-                nodes.Add(node);
+                nodes[index] = node;
                 if (count > 8)
                 {
                     V3 extent = cmax - cmin;
@@ -94,12 +100,13 @@ namespace ClothingFitPreview
             internal bool Raycast(V3 origin, V3 direction, float maximum, int[] stack, out RayHit result)
             {
                 result = new RayHit { Triangle = -1, Distance = maximum };
-                if (nodes.Count == 0) return false;
+                if (nodeCount == 0) return false;
                 int pending = 1; stack[0] = 0;
                 while (pending != 0)
                 {
-                    Node node = nodes[stack[--pending]];
-                    if (!BoxHit(node.Min, node.Max, origin, direction, result.Distance)) continue;
+                    int at = stack[--pending];
+                    if (!BoxHit(ref nodes[at], ref origin, ref direction, result.Distance)) continue;
+                    Node node = nodes[at];
                     if (node.Count == 0) { stack[pending++] = node.Right; stack[pending++] = node.Left; continue; }
                     for (int i = node.Start; i < node.Start + node.Count; i++)
                     {
@@ -131,19 +138,21 @@ namespace ClothingFitPreview
                 if (t < -1e-7 || t > maximum) return false;
                 distance = (float)Math.Max(0, t); bary = new V3((float)(1 - u - v), (float)u, (float)v); return true;
             }
-            private static bool BoxHit(V3 min, V3 max, V3 origin, V3 direction, float maximum)
+            private static bool BoxHit(ref Node node, ref V3 origin, ref V3 direction, float maximum)
             {
                 float low = 0, high = maximum;
-                return Slab(min.X, max.X, origin.X, direction.X, ref low, ref high)
-                    && Slab(min.Y, max.Y, origin.Y, direction.Y, ref low, ref high)
-                    && Slab(min.Z, max.Z, origin.Z, direction.Z, ref low, ref high);
+                return Slab(node.Min.X, node.Max.X, origin.X, direction.X, ref low, ref high)
+                    && Slab(node.Min.Y, node.Max.Y, origin.Y, direction.Y, ref low, ref high)
+                    && Slab(node.Min.Z, node.Max.Z, origin.Z, direction.Z, ref low, ref high);
             }
             private static bool Slab(float min, float max, float origin, float direction, ref float low, ref float high)
             {
                 if (Math.Abs(direction) < 1e-12f) return origin >= min - 1e-7f && origin <= max + 1e-7f;
                 float a = (min - origin) / direction, b = (max - origin) / direction;
                 if (a > b) { float swap = a; a = b; b = swap; }
-                low = Math.Max(low, a); high = Math.Min(high, b); return low <= high + 1e-7f;
+                if (a > low) low = a;
+                if (b < high) high = b;
+                return low <= high + 1e-7f;
             }
             private sealed class CenterComparer : IComparer<int>
             {

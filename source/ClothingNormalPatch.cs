@@ -49,6 +49,38 @@ namespace ClothingFitPreview
             }
         }
 
+        // By Claude (0.50.233): why a saved normals edit does not fit, in plain words (see TryApply).
+        internal static string DescribeMisfit(byte[] patch, Vector3[] baseline)
+        {
+            if (baseline == null || baseline.Length == 0) return "this mesh has no normals";
+            try
+            {
+                using (var reader = new BinaryReader(new MemoryStream(patch)))
+                {
+                    int vertices = reader.ReadInt32();
+                    if (vertices != baseline.Length) return "it was saved for a mesh with " + vertices + " points, this one has " + baseline.Length;
+                    int count = reader.ReadInt32();
+                    if (count < 0 || count > baseline.Length) return "the saved data is damaged";
+                    int matching = 0, tiny = 0;
+                    float worst = 0f;
+                    for (int k = 0; k < count; k++)
+                    {
+                        int i = reader.ReadInt32();
+                        var original = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                        var edited = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+                        if (i < 0 || i >= baseline.Length || !Finite(original) || !Finite(edited) || edited.sqrMagnitude < 1e-12f) return "the saved data is damaged";
+                        float off = (baseline[i] - original).magnitude;
+                        if (off <= Match) { matching++; continue; }
+                        if (off > worst) worst = off;
+                        if (off <= .02f) tiny++;
+                    }
+                    if (reader.BaseStream.Position != reader.BaseStream.Length) return "the saved data is damaged";
+                    return SavedEditMisfitText.Points(count, matching, tiny, worst,
+                        "small differences in the game's normals", "the mesh's normals are different now");
+                }
+            }
+            catch (EndOfStreamException) { return "the saved data is damaged"; }
+        }
         // False when the patch belongs to another layout (vertex count or original normals differ).
         internal static bool TryApply(byte[] patch, Vector3[] baseline, out Vector3[] result)
         {

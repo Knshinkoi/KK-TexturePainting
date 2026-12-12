@@ -45,6 +45,34 @@ namespace ClothingFitPreview
             return loaded==null || TryApply(loaded,values,false,out values);
         }
 
+        // By Claude (0.50.233): why a saved UV edit does not fit, in plain words (see TryApplyCore).
+        internal static string DescribeMisfit(byte[] bytes, Vector2[] input)
+        {
+            if (input == null || input.Length == 0) return "this mesh has no data for this UV set";
+            if (bytes == null || bytes.Length < 24 || (bytes.Length - 4) % 20 != 0) return "the saved data is damaged";
+            using (var reader = new BinaryReader(new MemoryStream(bytes, false)))
+            {
+                int count = reader.ReadInt32();
+                if (count != input.Length) return "it was saved for a mesh with " + count + " points, this one has " + input.Length;
+                int total = 0, matching = 0, tiny = 0, previous = -1;
+                float worst = 0f;
+                while (reader.BaseStream.Position < bytes.Length)
+                {
+                    int index = reader.ReadInt32();
+                    var original = new Vector2(reader.ReadSingle(), reader.ReadSingle());
+                    var edited = new Vector2(reader.ReadSingle(), reader.ReadSingle());
+                    if (index <= previous || index >= input.Length || !Finite(original) || !Finite(edited)) return "the saved data is damaged";
+                    previous = index;
+                    total++;
+                    if (Equal(input[index], original) || Equal(input[index], edited)) { matching++; continue; }
+                    float off = Mathf.Min((input[index] - original).magnitude, (input[index] - edited).magnitude);
+                    if (off > worst) worst = off;
+                    if (off <= 1e-4f) tiny++;
+                }
+                return SavedEditMisfitText.Points(total, matching, tiny, worst,
+                    "tiny rounding differences", "the mesh's UV layout is different now");
+            }
+        }
         internal static bool TryApply(byte[] bytes, Vector2[] input, bool restoreOriginal, out Vector2[] result)
         { return TryApplyCore(bytes, input, restoreOriginal, false, out result); }
 

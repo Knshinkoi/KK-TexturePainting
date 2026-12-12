@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -93,18 +93,20 @@ namespace ClothingFitPreview
         }
 
         private MultiGpuGeometryBook lastMultiGpuGeometry;
-        private MultiGpuGeometryBook BuildMultiGpuGeometryBook(bool useWrap=false)
+        private MultiGpuGeometryBook BuildMultiGpuGeometryBook(bool useWrap=false, DrawingSession guided=null)
         {
             var camera=Camera.main;
             if (!camera) throw new NotSupportedException("There is no painting camera.");
             CollectMultiBlockers(camera);
+            var protectedShells=DrawingShells(guided);
             var receivers=new List<MultiGpuGeometryBook.Target>(multiViewTargets.Count);
             foreach(var targetPart in multiViewTargets)
             {
                 if(!targetPart.Visible) continue;
                 if(targetPart.Surface==null || targetPart.Surface.Surface==null)
                     throw new NotSupportedException("The selected mesh has no captured surface.");
-                receivers.Add(new MultiGpuGeometryBook.Target(targetPart.Document,targetPart.Surface));
+                receivers.Add(new MultiGpuGeometryBook.Target(targetPart.Document,targetPart.Surface,
+                    protectedShells!=null && protectedShells.Contains(targetPart.Surface)));
             }
             var blockers=new List<BrushSurface>(multiBlockers.Count);
             var closed=new List<Bounds>();
@@ -436,6 +438,7 @@ namespace ClothingFitPreview
                 marks.Clear();
                 if (packets != null) packets.BeginDab();
                 var lining=smear ? null : PairLining(sample,true);
+                if (sample.LiningOnly && lining == null) { NoteLiningMiss(); continue; }
                 MultiWrapGeometry.PreparedPatch patch = null;
                 var donorPatch = SmearDonorPatch(wrapping,sample,joinedSmear,wrap,shape,maximumBend);
                 bool changesOwner = sample.PreviousSmearSurface != null && !HasMultiSmearDelta(sample.PreviousSmearSurface, sample.OwnerSurface);
@@ -444,7 +447,7 @@ namespace ClothingFitPreview
                     if (donorPatch == null) continue;
                     patch = donorPatch;
                 }
-                else if (wrap)
+                else if (wrap && !sample.LiningOnly)
                 {
                     var prepared = new MultiStampPatch();
                     foreach (int work in PrepareMultiStampPatch(wrapping, sample, shape, maximumBend, fitStamp, stampAspect, prepared))
@@ -462,6 +465,7 @@ namespace ClothingFitPreview
                 // Include the actual mapped geometry in the blocker broad phase,
                 // including tiny accepted seam gaps and curved chart distortion.
                 if(patch!=null)reach=Mathf.Max(reach,patch.WorldReach);
+                if (!sample.LiningOnly)
                 foreach (var t in multiViewTargets)
                 {
                     var s=t.Surface; var doc=t.Document;
@@ -497,7 +501,7 @@ namespace ClothingFitPreview
                         if(prepared.Patch!=null) map=prepared.Patch.ForSurface(inner);
                     }
                     foreach(int work in inner.StampLiningCoverage(doc,lining.Hit,sample.View,sample.Radius,color,bits,DabFlow(sample,strokeFlow),DabOpacity(sample,strokeOpacity),DabSoftness(sample,feather),
-                        false,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,maximumBend,useOriginalColors,owner,null,map,0,sample.StableRound,lining)) yield return work;
+                        erase,shape,sample.Right,sample.Up,Vector3.zero,false,wrap,maximumBend,useOriginalColors,owner,null,map,0,sample.StableRound,lining)) yield return work;
                 }
                 if (packets != null && packets.Any)
                 {

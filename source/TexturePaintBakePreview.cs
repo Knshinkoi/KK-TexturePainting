@@ -37,6 +37,7 @@ namespace ClothingFitPreview
                         case NoiseEffect: return BakeNoiseTile;
                         case BodyNormalsEffect: return BakeBodyNormalsTile;
                         case GridEffect: return BakeGridTile; // By Claude (0.50.213)
+                        case WaterEffect: return BakeWaterTile; // By Claude (0.50.248)
                         default: return bakePreview.Effect;
                     }
                 }
@@ -44,6 +45,7 @@ namespace ClothingFitPreview
                 if (reliefRequest != null || reliefWaitingForTarget != null || (reliefSource != null && Busy)) return BakeReliefTile;
                 if (noiseRequest != null || (noiseSource != null && Busy)) return BakeNoiseTile;
                 if (gridRequest != null || gridCapturing) return BakeGridTile; // By Claude (0.50.213)
+                if (waterRequest != null || waterWaiting) return BakeWaterTile; // By Claude (0.50.248; 0.50.249 + waiting for the map)
                 if (BodyNormalsPending) return BakeBodyNormalsTile;
                 return -1;
             }
@@ -128,8 +130,12 @@ namespace ClothingFitPreview
                 glowDepthCm.ToString(c), glowSoften.ToString(c), hemWidthCm.ToString(c), hemSoften.ToString(c),
                 effect == BakeOmbre && ombreTwoPoints ? "points" + ombrePinRevision.ToString(c) : "",
                 ombreAxis.ToString(c), ombreFlip ? "1" : "0", ombreStart.ToString(c), ombreEnd.ToString(c),
-                dustSpread.ToString(c), dustSoften.ToString(c), wetHeightCm.ToString(c), wetEdgeCm.ToString(c),
-                effect == BakeCavity ? taperedInk + "/" + inkCreaseAngle.ToString(c) + "/" + inkTaperMm.ToString(c) : "",
+                dustSpread.ToString(c), dustSoften.ToString(c), wetHeightPct.ToString(c) + "%", wetEdgePct.ToString(c) + "%", wetHemPct.ToString(c),
+                effect == BakeWet ? (wetCling ? "cling" + wetClingMm.ToString(c) + "/" + wetFadeMm.ToString(c) + (wetSkinPicked || wetSeeThrough <= 0 ? "p" : "b") : "dry") : "", // By Claude (0.50.246)
+                effect == BakeCavity && CreaseShadows ? "crease/" + creaseMesh + "/" + bakeNormalMap[effect] + "/" + bakeDetailNormalMap[effect] +
+                    "/" + creaseRadiusMm.ToString(c) + "/" + creaseThreshold.ToString(c) +
+                    (CreaseUsesMaps ? "/" + creaseIgnoreDetailMm.ToString(c) : "") :
+                    effect == BakeCavity ? taperedInk + "/" + inkCreaseAngle.ToString(c) + "/" + inkTaperMm.ToString(c) : "",
                 UsesSurfaceNormalMaps(effect) ? bakeNormalMap[effect] + "/" + bakeDetailNormalMap[effect] : "",
                 effect == BakeGloss ? glossPlacementRevision.ToString(c) + "/" + glossWidth.ToString(c) + "/" + glossSoften.ToString(c) : "",
                 effect == BakeShading && formShading ? FormGeometryKey(c) : "",
@@ -149,6 +155,7 @@ namespace ClothingFitPreview
                     Color32 start = ombreFirstColor, end = ombreLastColor;
                     h = (start.r | start.g << 8 | start.b << 16) * 31 + (end.r | end.g << 8 | end.b << 16);
                 }
+                if (effect == BakeWet) { Color32 skin = wetSkinColor; h = h * 31 + Mathf.RoundToInt(wetSeeThrough) * 7919 + (skin.r | skin.g << 8 | skin.b << 16) + (wetRealTransparency ? 1 << 30 : 0); } // By Claude (0.50.246, 0.50.247)
                 return (h * 397 + Mathf.RoundToInt(BakeStrengthFor(effect) * 1000)) * 31 + BakeColorModeKey(effect); // By Claude (0.43.94)
             }
         }
@@ -225,14 +232,19 @@ namespace ClothingFitPreview
                 }
                 Dictionary<int, byte[]> tiles;
                 if (texture.Rgba != null) tiles = PatternTiles(texture.Image, texture.Rgba, texture.Width, texture.Height, strength, allows); // By Claude (0.50.5)
+                else if (effect == BakePattern && PatternCutsOut && doc.Property == "_MainTex") // By Claude (0.50.244): Cut out
+                    tiles = AmbientOcclusionBake.CutoutTiles(texture.Image, texture.Width, texture.Height, strength, allows);
                 else if (texture.TwoPointOmbre)
                     tiles = AmbientOcclusionBake.GradientTiles(texture.Image, texture.Width, texture.Height, ombreFirstColor, ombreLastColor, strength, allows);
-                else if (fromTexture)
+                else if (fromTexture || (effect == BakeWet && texture.WetCling != null && wetSeeThrough > 0)) // By Claude (0.50.246): Wet's skin needs the colors below
                 {
                     doc.DirtyAll();
                     tiles = ReadBelowBakePreview(preview, doc, pixels =>
-                        BakeTextureColor.Tiles(texture.Image, texture.Width, texture.Height, pixels, signed, bakeLighter[effect], bakeSaturation[effect] / 100f,
-                            bakeColors[effect], bakeTint[effect] / 100f, strength, allows));
+                    {
+                        if (effect == BakeWet) return WetLayerTiles(texture, pixels, strength, allows);
+                        return BakeTextureColor.Tiles(texture.Image, texture.Width, texture.Height, pixels, signed, bakeLighter[effect],
+                            bakeSaturation[effect] / 100f, bakeColors[effect], bakeTint[effect] / 100f, strength, allows);
+                    });
                 }
                 else tiles = signed ? TopLightTiles(texture.Image, texture.Width, texture.Height, bakeColors[effect], BakeShadeColor, strength, allows) :
                     AmbientOcclusionBake.Tiles(texture.Image, texture.Width, texture.Height, bakeColors[effect], strength, allows);
@@ -329,6 +341,7 @@ namespace ClothingFitPreview
             else if (NoisePreview) ReportBakeStatus(BakeNoiseTile,text);
             else if (GridPreview) ReportBakeStatus(BakeGridTile,text); // By Claude (0.50.213)
             else if (BodyNormalsPreview) ReportBakeStatus(BakeBodyNormalsTile,text);
+            else if (WaterPreview) ReportBakeStatus(BakeWaterTile,text);
             else Message(text);
         }
 

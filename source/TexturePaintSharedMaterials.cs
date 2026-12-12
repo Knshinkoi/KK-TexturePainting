@@ -75,9 +75,9 @@ namespace ClothingFitPreview
         // same image as soon as the texture is opened, instead of waiting until
         // that mesh is opened once. The shared-texture notice, Show other meshes,
         // live previews and saving then see all of them from the start.
-        private void AttachUnopenedSiblings(DocumentEntry entry,Material material,string property,Texture input)
+        private void AttachUnopenedSiblings(DocumentEntry entry,Material material,string property,Texture input, bool includeEmpty = false)
         {
-            if(entry==null || entry.Document==null || !ProjectOpen || !PaintRoot || !target || !material || !input ||
+            if(entry==null || entry.Document==null || !ProjectOpen || !PaintRoot || !target || !material || (!input && !includeEmpty) ||
                 property==ClothingMaskProperty || activeMaskBinding!=null)return;
             var owner=ProjectOwner(target);
             if(owner==null || !owner.Root || (owner.Character && owner.Slot<0))return;
@@ -89,7 +89,7 @@ namespace ClothingFitPreview
                 {
                     if(other==target && i==slot)continue;
                     string key=other.GetInstanceID()+":"+i+":"+property;
-                    if(documents.ContainsKey(key) || multiAliases.ContainsKey(key))continue;
+                    if(documents.ContainsKey(key) || (!includeEmpty && multiAliases.ContainsKey(key)))continue;
                     try
                     {
                         Material otherMaterial=MultiOriginalMaterial(other,i);

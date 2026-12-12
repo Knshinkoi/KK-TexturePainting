@@ -74,6 +74,17 @@ namespace ClothingFitPreview
             internal byte[] Mask;
             internal bool ByBrush, ByColor, Enabled, ClearMask;
             internal readonly Dictionary<HashSet<int>, int[]> Faces = new Dictionary<HashSet<int>, int[]>();
+            // By Claude (0.50.235): the area comes from the master selections (TexturePaintSelectionMaster.cs).
+            internal bool FromMasters;
+            internal SelectionSync Sync;
+        }
+
+        // By Claude (0.50.235): what a texture switch carries. Faces still follow from the texture
+        // being left; the area follows through the masters that texture holds.
+        private sealed class TextureSwitchCapture
+        {
+            internal readonly List<TextureSwitchSelection> Faces = new List<TextureSwitchSelection>();
+            internal readonly HashSet<SelectionMaster> Leaving = new HashSet<SelectionMaster>();
         }
 
         private void AddTextureSwitchSelection(List<TextureSwitchSelection> captured, bool viewed, Renderer renderer,
@@ -99,15 +110,20 @@ namespace ClothingFitPreview
             captured.Add(selection);
         }
 
-        private List<TextureSwitchSelection> CaptureTextureSwitchSelections(Renderer destination, int destinationSlot, bool switchingGroup)
+        private TextureSwitchCapture CaptureTextureSwitchSelections(Renderer destination, int destinationSlot, bool switchingGroup)
         {
             if (brushSelecting || selectingColors) return null;
             FlushSelectionRecord();
-            var captured = new List<TextureSwitchSelection>();
+            var capture = new TextureSwitchCapture();
+            var captured = capture.Faces;
+            var leaving = new List<SelectionSite>(); // By Claude (0.50.235)
             if (switchingGroup)
                 foreach (var item in multiTargets)
                     if (item.Visible && MultiTargetCurrent(item) && !IsPrimaryGroupPreview(item))
+                    {
                         AddTextureSwitchSelection(captured, false, item.Renderer, item.Slot, item.Original, item.Document, item.Surface);
+                        AddSelectionSite(leaving, item.Renderer, item.Slot, item.Original, item.Document, item.Surface);
+                    }
             if (destination == target && destinationSlot == slot && target && document != null)
                 AddTextureSwitchSelection(captured, true, target, slot, LookupOriginalMaskMaterial(target, slot), document, surface);
             else if (switchingGroup)
@@ -116,9 +132,16 @@ namespace ClothingFitPreview
                 if (IsPrimaryGroupPreview(primary) && primary.Visible && MultiTargetCurrent(primary))
                     AddTextureSwitchSelection(captured, false, primary.Renderer, primary.Slot, primary.Original, primary.Document, surface);
             }
-            return captured.Count > 0 ? captured : null;
+            // By Claude (0.50.235): the texture shown now is always kept, also when the switch goes to
+            // another mesh, so its selection is in the master when the user comes back.
+            if (target && document != null)
+                AddSelectionSite(leaving, target, slot, LookupOriginalMaskMaterial(target, slot), document, surface);
+            try { KeepLeavingSelections(leaving, capture.Leaving); }
+            catch (InvalidOperationException ex) { Message("The selection could not be kept for the other textures. " + ex.Message); }
+            return capture;
         }
 
+        // Faces follow from the texture being left, as before (0.50.235: the area now follows through the masters).
         private void PrepareTextureSwitchSelection(List<TextureSwitchSelection> captured,
             Dictionary<TexturePaintDocument, TextureSwitchSelectionEdit> edits, Renderer renderer, int materialSlot,
             Material material, TexturePaintDocument doc, TexturePaintSurface geometry, ref long preparedBytes)
@@ -126,50 +149,18 @@ namespace ClothingFitPreview
             if (doc == null || doc.InStroke || geometry == null || !renderer || !material) return;
             var old = captured.Find(item => item.Renderer == renderer && item.Slot == materialSlot && item.Material == material);
             if (old == null || old.Document == doc || !old.Mapping.MatchesTopology(geometry)) return;
-            byte[] mask = null;
-            if (old.Mask != null && CanTransferSelectionPixels(old.Mapping, geometry))
-            {
-                EnsureWorkspaceGrowth(preparedBytes + (long)doc.Width * doc.Height * 4);
-                mask = TransferSelectionPixels(old.Mask, old.Width, old.Height, old.Mapping, geometry, doc.Width, doc.Height);
-            }
-            if (mask == null && old.Faces.Length == 0) return;
-            bool facesChanged = !geometry.SelectedFaces.SetEquals(old.Faces);
-            bool clearMask = old.Mask == null && doc.ColorSelectionMask != null;
-            if (mask == null && !facesChanged && !clearMask) return;
+            bool areaFollows = old.Mask != null && CanTransferSelectionPixels(old.Mapping, geometry);
+            if (!areaFollows && old.Faces.Length == 0) return;
+            if (geometry.SelectedFaces.SetEquals(old.Faces)) return;
             TextureSwitchSelectionEdit edit;
             if (!edits.TryGetValue(doc, out edit))
             {
                 edit = new TextureSwitchSelectionEdit { Document = doc };
                 edits.Add(doc, edit);
             }
-            edit.ClearMask |= clearMask;
-            if (facesChanged)
-            {
-                EnsureWorkspaceGrowth(preparedBytes + (4L * old.Faces.Length) + (8L * geometry.SelectedFaces.Count));
-                preparedBytes += 4L * old.Faces.Length + 8L * geometry.SelectedFaces.Count;
-                edit.Faces[geometry.SelectedFaces] = old.Faces;
-            }
-            if (mask == null) return;
-            if (edit.Mask == null)
-            {
-                edit.Mask = mask;
-                preparedBytes += 3L * mask.Length; // selection result and its tile history
-            }
-            else
-                for (int i = 0; i < mask.Length; i++)
-                    if (mask[i] > edit.Mask[i]) edit.Mask[i] = mask[i];
-            edit.ByBrush |= old.ByBrush;
-            edit.ByColor |= old.ByColor;
-            edit.Enabled |= old.Enabled;
-        }
-
-        private static bool SameTextureSwitchMask(byte[] previous, byte[] next)
-        {
-            if (previous == next) return true;
-            if (previous == null || next == null || previous.Length != next.Length) return false;
-            for (int pixel = 0; pixel < previous.Length; pixel++)
-                if (previous[pixel] != next[pixel]) return false;
-            return true;
+            EnsureWorkspaceGrowth(preparedBytes + (4L * old.Faces.Length) + (8L * geometry.SelectedFaces.Count));
+            preparedBytes += 4L * old.Faces.Length + 8L * geometry.SelectedFaces.Count;
+            edit.Faces[geometry.SelectedFaces] = old.Faces;
         }
 
         private static void ApplyTextureSwitchSelection(TextureSwitchSelectionEdit edit, bool replaceMask)
@@ -195,12 +186,14 @@ namespace ClothingFitPreview
             doc.RecordSelection(before, null);
         }
 
-        private void CarryTextureSwitchSelections(List<TextureSwitchSelection> captured, Renderer destination, int destinationSlot,
+        private void CarryTextureSwitchSelections(TextureSwitchCapture capture, Renderer destination, int destinationSlot,
             string property, bool switchingGroup)
         {
-            if (captured == null || Busy || gesture) return;
+            if (capture == null || Busy || gesture) return;
+            var captured = capture.Faces;
             var edits = new Dictionary<TexturePaintDocument, TextureSwitchSelectionEdit>();
             var preparedGeometry = new HashSet<TexturePaintSurface>();
+            var entering = new List<SelectionSite>(); // By Claude (0.50.235)
             long preparedBytes = 0;
             try
             {
@@ -209,9 +202,15 @@ namespace ClothingFitPreview
                     {
                         if (!item.Visible || item.Property != property || !MultiTargetCurrent(item) || !preparedGeometry.Add(item.Surface)) continue;
                         PrepareTextureSwitchSelection(captured, edits, item.Renderer, item.Slot, item.Original, item.Document, item.Surface, ref preparedBytes);
+                        AddSelectionSite(entering, item.Renderer, item.Slot, item.Original, item.Document, item.Surface);
                     }
                 if (destination == target && destinationSlot == slot && document != null && document.Property == property && preparedGeometry.Add(surface))
-                    PrepareTextureSwitchSelection(captured, edits, target, slot, LookupOriginalMaskMaterial(target, slot), document, surface, ref preparedBytes);
+                {
+                    var material = LookupOriginalMaskMaterial(target, slot);
+                    PrepareTextureSwitchSelection(captured, edits, target, slot, material, document, surface, ref preparedBytes);
+                    AddSelectionSite(entering, target, slot, material, document, surface);
+                }
+                PrepareMasterSelections(entering, capture.Leaving, edits, ref preparedBytes);
             }
             catch (InvalidOperationException ex)
             {
@@ -224,12 +223,22 @@ namespace ClothingFitPreview
             foreach (var edit in edits.Values)
             {
                 var doc = edit.Document;
-                bool replaceMask = edit.Mask == null ? edit.ClearMask :
+                var install = edit;
+                bool replaceMask = !edit.FromMasters ? false : edit.Mask == null ? edit.ClearMask :
                     doc.SelectionByBrush != edit.ByBrush || doc.SelectionByColor != edit.ByColor ||
-                    doc.ColorSelectionEnabled != edit.Enabled || !SameTextureSwitchMask(doc.ColorSelectionMask, edit.Mask);
-                if (!replaceMask && edit.Faces.Count == 0) continue;
+                    doc.ColorSelectionEnabled != edit.Enabled || !SelectionResample.SameSelection(doc.ColorSelectionMask, edit.Mask);
+                if (!replaceMask && edit.Faces.Count == 0)
+                {
+                    // It already shows this selection: only the link to the masters is new.
+                    if (edit.Sync != null) LinkSelectionToMasters(doc, edit.Sync);
+                    continue;
+                }
                 changed.Add(doc);
-                installs.Add(delegate { ApplyTextureSwitchSelection(edit, replaceMask); });
+                installs.Add(delegate
+                {
+                    ApplyTextureSwitchSelection(install, replaceMask);
+                    if (install.Sync != null) LinkSelectionToMasters(install.Document, install.Sync);
+                });
             }
             if (installs.Count == 0) return;
             if (MultiMeshPainting) multiHistory.ApplyPreparedResizes(changed, installs, HistoryDocument);

@@ -25,7 +25,7 @@ namespace ClothingFitPreview
         private Action confirmationAction;
         private string confirmationMessage;
         private bool confirmationResumeEditing, confirmationUvReset;
-        internal bool HasPendingConfirmation { get { return brushEditor!=null || confirmationAction != null || projectPromptAction != null; } }
+        internal bool HasPendingConfirmation { get { return BorderEditorOpen || brushEditor!=null || confirmationAction != null || projectPromptAction != null; } }
 
         private static bool SectionHeader(string title, ref bool expanded, GUIStyle style)
         {
@@ -221,6 +221,11 @@ namespace ClothingFitPreview
         {
             // Outside the scrolling tools, so a long target/layer panel cannot
             // strand the Cancel action off screen while controls are disabled.
+            if (drawing != null)
+            {
+                if (drawing.Adjusting && !toolsFloating) DrawCurveButtons(theme,interactionAllowed);
+                return;
+            }
             if (!Busy && !composing) return;
             bool before = GUI.enabled;
             GUILayout.BeginVertical(theme.MeshPanel);
@@ -272,7 +277,7 @@ namespace ClothingFitPreview
                     new GUIContent("Paint transparency", (PaintAcrossCheckedMeshes
                         ? "Changes how see-through the main texture is on every checked mesh you paint across, keeping its color. Choose 50% Target opacity to make a red flower sheer. Its appearance on the clothing depends on the shader."
                         : "Changes how see-through the main texture is. Choose 50% Target opacity to make a red flower sheer while keeping its color. Its appearance on the clothing depends on the shader.")
-                        + " To reach the inside of a garment, select Paint, then turn on Also paint the lining under Stroke behavior.") },new[]{0,1},theme,"Paint mode");
+                        + " To reach the inside of a garment, choose Both sides or Lining only under Stroke behavior.") },new[]{0,1},theme,"Paint mode");
                 SetMainPaintTransparency(content == 1);
             }
             if (document == null) return;
@@ -538,7 +543,7 @@ namespace ClothingFitPreview
         {
             if(IsNormalTarget && tool==0)DrawNormalPaintOptions(theme);
             else if (!IsNormalTarget && UsesOriginalBrushColors)
-                GUILayout.Label(new GUIContent("Paint color · From brush", "Each impression uses the colors stored in this brush. Stroke opacity and flow control how strongly they are applied."), theme.MeshDetail);
+                GUILayout.Label(new GUIContent("Paint color · From brush", StretchDrawing ? "Use the colors stored in this brush. Stamp opacity controls their strength." : "Each impression uses the colors stored in this brush. Stroke opacity and flow control how strongly they are applied."), theme.MeshDetail);
             else if (!IsNormalTarget && (tool == 0 || tool == 2 || tool == 3))
             {
                 if (mode == 4) DrawColorMaskSwatches(theme);
@@ -604,7 +609,7 @@ namespace ClothingFitPreview
 
         private void DrawOpacitySlider(UiTheme theme,string label)
         {
-            opacity = PaintSlider(label, opacity * 100, 0, 100, "%",tool==4?"How strongly the stroke pulls existing paint along the surface. The base texture is kept.":tool==5?"How strongly each brush mark blends existing paint with its neighbours. The base texture is kept.":"The maximum amount of paint this stroke can apply. Lower it for a more subtle result.",theme) / 100;
+            opacity = PaintSlider(label, opacity * 100, 0, 100, "%",tool==4?"How strongly the stroke pulls existing paint along the surface. The base texture is kept.":tool==5?"How strongly each brush mark blends existing paint with its neighbours. The base texture is kept.":tool==1?"The maximum amount this stroke can erase. Lower it to erase more gently.":"The maximum amount of paint this stroke can apply. Lower it for a more subtle result.",theme) / 100;
         }
 
         private void DrawFlowSlider(UiTheme theme,string label)
@@ -616,7 +621,7 @@ namespace ClothingFitPreview
         {
             string softnessSuffix=mode==1?"% (your shader's alpha cutoff setting affects this)":"%";
             if(shortSuffix)softnessSuffix="%";
-            softness = PaintSlider(label, softness * 100, 0, 200, softnessSuffix,DragPainting?"Soften all four edges of the painted rectangle. Set to zero for a crisp edge. Higher values extend the fade toward the center.":mode==1?"Fade the brush's edges into the surrounding mask. The material's alpha cutoff determines whether those gray mask values look like a soft fade or a hard cutout in the game.":"Fade the brush's edges into the surrounding texture. Above 100%, the center also fades for a lighter touch.",theme) / 100;
+            softness = PaintSlider(label, softness * 100, 0, 200, softnessSuffix,SolidDrawing?"Soften the edges of the shape or stretched brush. Set to zero for a crisp edge.":mode==1?"Fade the brush's edges into the surrounding mask. The material's alpha cutoff determines whether those gray mask values look like a soft fade or a hard cutout in the game.":"Fade the brush's edges into the surrounding texture. Above 100%, the center also fades for a lighter touch.",theme) / 100;
         }
 
         private bool HasToolNote { get { return tool == 4 || tool == 3; } }

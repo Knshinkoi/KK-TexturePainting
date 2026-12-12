@@ -213,13 +213,113 @@ namespace ClothingFitPreview
                     V3 bitangent = V3.Cross(n, t);
                     if (Math.Abs(hand) <= 1e-5f) hand = V3.Dot(bitangent, frame.Dv);
 
-                    V3 mapped = main == null ? NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)) :
-                        NormalMath.Sample(main, Interpolate(mainUv, a, b, c, weights));
-                    if (main != null && detail != null)
-                        mapped = NormalMath.Blend(mapped, NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)));
+                    V3 mapped = MappedNormal(mainUv, detailUv, a, b, c, weights);
 
                     V3 delta = n * (mapped.Z - 1f) + t * mapped.X + bitangent * (mapped.Y * (hand < 0f ? -1f : 1f));
                     return new Vector3(delta.X, delta.Y, delta.Z);
+                };
+            }
+
+            private V3 MappedNormal(V2[] mainUv, V2[] detailUv, int a, int b, int c, Vector3 weights)
+            {
+                if (main == null) return NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights));
+                V3 primary = NormalMath.Sample(main, Interpolate(mainUv, a, b, c, weights));
+                return detail == null ? primary : NormalMath.Blend(primary, NormalMath.Sample(detail, Interpolate(detailUv, a, b, c, weights)));
+            }
+
+            internal long CreaseFilterBytes
+            {
+                get
+                {
+                    int count = (main == null ? 0 : 1) + (detail == null ? 0 : 1);
+                    return CreaseNormalFilter.WorkspaceBytes(main) + CreaseNormalFilter.WorkspaceBytes(detail) +
+                        (long)(mesh.Triangles.Length / 3) * count * 20;
+                }
+            }
+
+            private delegate V3 CreaseNormalSample(int face, int a, int b, int c, Vector3 weights);
+
+            private CreaseNormalSample FilteredCreaseMap(NormalMapInput map, V2[] uv, CreaseTriangle[] triangles, float radius, Func<bool> cancel)
+            {
+                var footprints = new CreaseNormalFilter.Footprint[triangles.Length];
+                int highest = 0;
+                for (int face = 0; face < triangles.Length; face++)
+                {
+                    if ((face & 1023) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
+                    CreaseTriangle tri = triangles[face];
+                    if (tri.Step <= 0f) continue;
+                    int at = face * 3, a = mesh.Triangles[at], b = mesh.Triangles[at + 1], c = mesh.Triangles[at + 2];
+                    var footprint = CreaseNormalFilter.Measure(map, uv[b] - uv[a], uv[c] - uv[a], tri.GradientB, tri.GradientC, radius);
+                    footprints[face] = footprint;
+                    highest = Math.Max(highest, footprint.Lower + (footprint.Blend > 0f ? 1 : 0));
+                }
+                var filter = new CreaseNormalFilter(map, highest, cancel);
+                return delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    return filter.Sample(Interpolate(uv, a, b, c, weights), footprints[face]);
+                };
+            }
+
+            internal AmbientOcclusionBake.TexelSample CreaseSampler(CreaseTriangle[] triangles, float radius, float filterRadius, Func<bool> cancel)
+            {
+                FaceFrame[] frames = CaptureFrames(cancel);
+                var gradientB = new Vector2[frames.Length];
+                var gradientC = new Vector2[frames.Length];
+                for (int face = 0; face < frames.Length; face++)
+                {
+                    if ((face & 1023) == 0 && cancel != null && cancel()) throw new OperationCanceledException();
+                    CreaseTriangle tri = triangles[face];
+                    if (tri.Step <= 0f) continue;
+                    FaceFrame f = frames[face];
+                    f.Normal = f.Normal * tri.Facing;
+                    V3 t = f.Du;
+                    float hand = 0f;
+                    if (f.HasVertexTangents)
+                    {
+                        int at = face * 3, a = mesh.Triangles[at], b = mesh.Triangles[at + 1], c = mesh.Triangles[at + 2];
+                        t = mesh.Tangents[a] + mesh.Tangents[b] + mesh.Tangents[c];
+                        hand = mesh.Handedness[a] + mesh.Handedness[b] + mesh.Handedness[c];
+                    }
+                    t = (t - f.Normal * V3.Dot(t, f.Normal)).Normalized;
+                    V3 bitangent = V3.Cross(f.Normal, t);
+                    if (hand == 0f) hand = V3.Dot(bitangent, f.Dv);
+                    if (hand < 0f) bitangent = bitangent * -1f;
+                    var tx = new Vector3(t.X, t.Y, t.Z);
+                    var ty = new Vector3(bitangent.X, bitangent.Y, bitangent.Z);
+                    float factor = -radius / tri.Step;
+                    gradientB[face] = factor * new Vector2(Vector3.Dot(tx, tri.GradientB), Vector3.Dot(ty, tri.GradientB));
+                    gradientC[face] = factor * new Vector2(Vector3.Dot(tx, tri.GradientC), Vector3.Dot(ty, tri.GradientC));
+                }
+                V2[] mainUv = main == null || main.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
+                V2[] detailUv = detail == null || detail.UvChannel == 0 ? mesh.UV0 : mesh.UV1;
+                CreaseNormalSample sample = delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    return MappedNormal(mainUv, detailUv, a, b, c, weights);
+                };
+                if (filterRadius > 0f)
+                {
+                    var primary = main == null ? null : FilteredCreaseMap(main, mainUv, triangles, filterRadius, cancel);
+                    var fine = detail == null ? null : FilteredCreaseMap(detail, detailUv, triangles, filterRadius, cancel);
+                    sample = primary ?? fine;
+                    if (primary != null && fine != null)
+                        sample = delegate(int face, int a, int b, int c, Vector3 weights)
+                        {
+                            return NormalMath.Blend(primary(face, a, b, c, weights), fine(face, a, b, c, weights));
+                        };
+                }
+                return delegate(int face, int a, int b, int c, Vector3 weights)
+                {
+                    // Center three probes around the texel, pulling the footprint
+                    // inside this triangle at its edges to avoid sampling another UV island.
+                    float step = triangles[face].Step;
+                    if (step <= 0f) return 0f;
+                    float inset = step / 3f;
+                    Vector3 baseWeights = new Vector3(Mathf.Max(0, weights.x - inset), Mathf.Max(0, weights.y - inset), Mathf.Max(0, weights.z - inset));
+                    baseWeights *= (1f - step) / (baseWeights.x + baseWeights.y + baseWeights.z);
+                    V3 left = sample(face, a, b, c, new Vector3(baseWeights.x + step, baseWeights.y, baseWeights.z));
+                    V3 db = sample(face, a, b, c, new Vector3(baseWeights.x, baseWeights.y + step, baseWeights.z)) - left;
+                    V3 dc = sample(face, a, b, c, new Vector3(baseWeights.x, baseWeights.y, baseWeights.z + step)) - left;
+                    return db.X * gradientB[face].x + db.Y * gradientB[face].y + dc.X * gradientC[face].x + dc.Y * gradientC[face].y;
                 };
             }
 

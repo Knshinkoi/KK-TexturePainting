@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -65,7 +65,7 @@ namespace ClothingFitPreview
 
             // GPU edge padding still uses the garment's UVs. Detect edits by
             // other tools (even on the same Mesh instance) without baking skin.
-            if (!preferGpu || !exportPadding) return false;
+            if (canvasPaintLimit == CanvasPaintLimit.Everywhere && (!preferGpu || !exportPadding)) return false;
             if (UsesHairGlossShaderMapping(material, document.Property)) return true;
             Mesh mesh = ClothingUvController.MeshForRenderer(target);
             int submesh = PaintingMeshIdentity.SubmeshForMaterial(mesh, slot);
@@ -94,14 +94,20 @@ namespace ClothingFitPreview
 
         private void HandleCanvasInput(Rect viewport,Rect image,Event e,int control)
         {
+            if (drawing != null)
+            {
+                if (drawing.Canvas) ContinueDrawing(e);
+                return;
+            }
             if(canvasStroke)
             {
                 ContinueCanvasStroke(viewport,image,e);
                 return;
             }
+            if(tool==PathTool){HandleCanvasPathInput(viewport,image,e,control);return;} // By Claude (0.50.238): the Path tool in the 2D view
             if(!GUI.enabled || !active || !enabled || !CanEditTarget || TargetHidden || makerFraming || picker.IsOpen || !textureGeometryReady ||
                 e.type!=EventType.MouseDown || e.button!=0 || e.alt || GUIUtility.hotControl!=0 ||
-                !viewport.Contains(e.mousePosition)||!image.Contains(e.mousePosition)||tool==3||tool==PathTool||tool==NormalsTool||PickingSelectionColor)return; // By Claude (0.43.62): the Path tool works on the model only for now; 0.50.49 (audit #8): so does Normals (X), whose Ctrl+Z only undoes normals
+                !viewport.Contains(e.mousePosition)||!image.Contains(e.mousePosition)||tool==3||tool==PathTool||tool==NormalsTool||PickingSelectionColor)return; // By Claude (0.43.62; 0.50.238: the Path tool is handled above); 0.50.49 (audit #8): so does Normals (X), whose Ctrl+Z only undoes normals
             if(BakeDecisionPending){Message(FinishBakeFirst);e.Use();return;}
             if(Busy||gesture||finishStroke)return;
             GUIUtility.keyboardControl=0;
@@ -124,7 +130,7 @@ namespace ClothingFitPreview
                 bool pixelBrush=selecting && selectionMethod==0;
                 float aspect=(float)document.Width/document.Height;
                 if(canvasPage==null||canvasPageAspect!=aspect){canvasPage=TexturePaintSurface.CanvasPage(aspect);canvasPageAspect=aspect;}
-                bool linked=!selecting && !PaintAcrossCheckedMeshes && PrepareCompanion() && tool!=CloneTool;
+                bool linked=!selecting && canvasPaintLimit!=CanvasPaintLimit.Outside && !PaintAcrossCheckedMeshes && PrepareCompanion() && tool!=CloneTool;
                 bool faces=(selecting && !pixelBrush) || surface.Restrict;
                 if(faces && surface.MissingHairGlossUvs)throw new InvalidOperationException(MissingHairGlossUvsMessage);
                 canvasFootprint=faces ? primaryCanvasLayout.Get(surface,surface,aspect):null;
@@ -139,7 +145,12 @@ namespace ClothingFitPreview
                 }
                 canvasBox=selecting && SelectingFacesOrIslands;canvasRemove=e.shift;canvasCursorAdd=e.control;canvasSelection=selecting;canvasPixelBrush=pixelBrush;
                 canvasStart=canvasLast=canvasPointer=canvasLastInput=e.mousePosition;canvasInside=true;canvasSpacing.Reset();
-                if(!selecting) BeginPaintStroke();
+                if (DrawingMode)
+                {
+                    BeginDrawing(e, control, null, new TexturePaintSurface.Hit { Point = CanvasPoint(canvasStart, image), Normal = Vector3.forward }, image);
+                    return;
+                }
+                if(!selecting) BeginCanvasPaintStroke();
                 canvasStroke=gesture=true;finishStroke=false;paintHotControl=control;GUIUtility.hotControl=control;
                 if(pixelBrush)StampCanvasSelection(image,canvasStart,canvasStart);
                 else if(selecting)
@@ -149,7 +160,7 @@ namespace ClothingFitPreview
                     if(!canvasBox)SelectCanvas(image,canvasStart,false);
                 }
                 else if(Spraying)SprayBegin(canvasStart); // By Claude (0.43.96)
-                else if(!straight)QueueCanvasLine(image,canvasStart,canvasStart,true);
+                else if(!StraightStroke)QueueCanvasLine(image,canvasStart,canvasStart,true);
             });
             e.Use();
         }
@@ -218,7 +229,7 @@ namespace ClothingFitPreview
                 if(canvasBox && release || !canvasBox && inside)
                     SelectCanvas(image,new Vector2(Mathf.Clamp(point.x,visible.xMin,visible.xMax),Mathf.Clamp(point.y,visible.yMin,visible.yMax)),release);
             }
-            else if(straight)
+            else if(StraightStroke)
             {
                 if(release && TexturePaintUvGuideMath.ClipLine(canvasStart,point,visible,out start,out endPoint))
                     QueueCanvasLine(image,start,endPoint,true);
@@ -328,7 +339,13 @@ namespace ClothingFitPreview
         private void DrawCanvasOverlay(Rect viewport,Rect image,Event e)
         {
             if(e.type!=EventType.Repaint||!enabled||makerFraming||MirrorPositioning||!CanEditTarget||BakeDecisionPending)return;
+            if (drawing != null)
+            {
+                if (drawing.Canvas) DrawCurveHandle();
+                return;
+            }
             Vector2 pointer = e.mousePosition;
+            if (tool == PathTool) DrawFlatPathOverlay(viewport, image, pointer); // By Claude (0.50.238)
             if (!viewport.Contains(pointer) && !canvasStroke) return;
             Rect visible = Rect.MinMaxRect(Mathf.Max(viewport.xMin,image.xMin),Mathf.Max(viewport.yMin,image.yMin),
                 Mathf.Min(viewport.xMax,image.xMax),Mathf.Min(viewport.yMax,image.yMax));
@@ -345,7 +362,7 @@ namespace ClothingFitPreview
             // By Claude (0.50.49, audit #8): no brush ring in 2D for the Path and Normals tools, which don't paint here.
             bool ring = visible.Contains(pointer) && tool!=3 && tool!=PathTool && tool!=NormalsTool && !PickingSelectionColor && !(tool==2 && SelectingFacesOrIslands) && !UsingBrushBox;
             if (ring && tool!=2 && brushShapePreview) DrawCanvasStampGhost(visible,pointer);
-            DrawCanvasOutline(visible,pointer,ring,canvasStroke && !canvasSelection && straight && !Spraying);
+            DrawCanvasOutline(visible,pointer,ring,canvasStroke && !canvasSelection && StraightStroke && !Spraying);
         }
 
         private void DrawCanvasStampGhost(Rect visible, Vector2 pointer)

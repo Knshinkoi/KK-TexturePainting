@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -158,7 +158,7 @@ namespace ClothingFitPreview
             return item;
         }
 
-        private bool PrepareMultiGpu(bool useWrap, bool requireStableRound = false, bool requireLining = false, bool smear = false)
+        private bool PrepareMultiGpu(bool useWrap, bool requireStableRound = false, bool requireLining = false, bool smear = false, DrawingSession guided = null)
         {
             if (gpuDecided) return gpuStroke;
             gpuDecided = true;
@@ -196,7 +196,7 @@ namespace ClothingFitPreview
                     }
                     catch (NotSupportedException) { useSmearLookup = false; }
                 }
-                else if (!smear) book = BuildMultiGpuGeometryBook(useWrap);
+                else if (!smear) book = BuildMultiGpuGeometryBook(useWrap,guided);
                 var textures = new Dictionary<TexturePaintDocument,bool>();
                 if (smear)
                 {
@@ -212,7 +212,7 @@ namespace ClothingFitPreview
                 foreach (var working in textures.Keys)
                 {
                     if (runningClone != null && book != null) bytes += CloneScratchBytes + (long)book.Scene.Length * 32;
-                    long workingBytes = (long)working.Width * working.Height * (smear && working.IsNormalMap ? 76 : 72) + ModelChannelGpuBytes(working);
+                    long workingBytes = (long)working.Width * working.Height * (smear && working.IsNormalMap ? 76 : 72) + GuideAndChannelGpuBytes(working);
                     if (book != null) workingBytes += (long)book.Scene.Length * 192 + book.PaintScene.ExtraBytes;
                     bytes += workingBytes;
                 }
@@ -366,8 +366,9 @@ namespace ClothingFitPreview
             foreach (var sample in samples)
             {
                 var lining=liningEnabled ? PairLining(sample,true) : null;
+                if (sample.LiningOnly && lining == null) { NoteLiningMiss(); continue; }
                 MultiWrapGeometry.PreparedPatch patch = null;
-                if (wrap)
+                if (wrap && !sample.LiningOnly)
                 {
                     var prepared = new MultiStampPatch();
                     foreach (int work in PrepareMultiStampPatch(multiGpuBook.WrapGeometry, sample, shape, maximumBend, fitStamp, stampAspect, prepared))
@@ -377,9 +378,14 @@ namespace ClothingFitPreview
                 }
                 foreach (var item in multiGpuStrokeTargets)
                 {
-                    var packets = multiGpuBook.Dab(item.Document,sample.Hit,sample.Radius,sample.Right,sample.Up,shape,sample.View,patch);
-                    foreach (int work in SubmitGpuPacket(item,packets,sample,color,bits,flow,opacity,softness,erase,false,shape,
-                        wrap,item.Repeat,originalColors,128u,patch==null?null:patch.Patch,blur,blur>0?MultiTexelMask(item.Document):null)) yield return work;
+                    bool primary = false;
+                    if (!sample.LiningOnly)
+                    {
+                        var packets = multiGpuBook.Dab(item.Document,sample.Hit,sample.Radius,sample.Right,sample.Up,shape,sample.View,patch);
+                        primary = packets.Length != 0;
+                        foreach (int work in SubmitGpuPacket(item,packets,sample,color,bits,flow,opacity,softness,erase,false,shape,
+                            wrap,item.Repeat,originalColors,128u,patch==null?null:patch.Patch,blur,blur>0?MultiTexelMask(item.Document):null)) yield return work;
+                    }
                     if(lining!=null && item.Document==lining.Document)
                     {
                         var reverse=LiningSample(sample,lining);
@@ -392,8 +398,8 @@ namespace ClothingFitPreview
                             innerPatch=prepared.Patch;
                         }
                         var innerPackets=multiGpuBook.Dab(item.Document,reverse.Hit,reverse.Radius,reverse.Right,reverse.Up,shape,reverse.View,innerPatch,lining.Inner);
-                        uint flags=128u | (packets.Length!=0 ? TexturePaintGpuNative.LiningSharesPrimaryFlag : 0u);
-                        foreach (int work in SubmitGpuPacket(item,innerPackets,reverse,color,bits,flow,opacity,softness,false,false,shape,
+                        uint flags=128u | (primary ? TexturePaintGpuNative.LiningSharesPrimaryFlag : 0u);
+                        foreach (int work in SubmitGpuPacket(item,innerPackets,reverse,color,bits,flow,opacity,softness,erase,false,shape,
                             wrap,item.Repeat,originalColors,flags,innerPatch==null?null:innerPatch.Patch)) yield return work;
                     }
                 }

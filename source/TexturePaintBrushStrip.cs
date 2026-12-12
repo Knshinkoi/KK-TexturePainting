@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -19,13 +19,15 @@ namespace ClothingFitPreview
         private Texture2D sessionMotifThumbnail;
         private TextureBrushShape sessionMotifThumbnailSource;
 
-        // Pressing Q twice within a second returns to the round brush and clears
-        // Flip brush. Key repeat while Q is held down does not count as a press.
+        // Pressing Q twice within a second returns to Freehand with the round brush.
+        // One physical press can appear in more than one IMGUI event.
         private float lastPaintShortcut = -10f;
+        private int lastPaintShortcutFrame = -1;
         private bool roundBrushRequested;
         private void NotePaintShortcut()
         {
-            if (!Input.GetKeyDown(KeyCode.Q)) return;
+            if (!Input.GetKeyDown(KeyCode.Q) || lastPaintShortcutFrame == Time.frameCount) return;
+            lastPaintShortcutFrame = Time.frameCount;
             float now = Time.realtimeSinceStartup;
             if (now - lastPaintShortcut < RapidToolPressSeconds) { roundBrushRequested = true; lastPaintShortcut = -10f; }
             else lastPaintShortcut = now;
@@ -38,8 +40,15 @@ namespace ClothingFitPreview
             if (!roundBrushRequested) return;
             roundBrushRequested = false;
             if (!allowed) return;
-            // By Claude (0.39.0): also leaves Straight-line strokes.
-            try { ChooseBrush(0); SetBrushFlipped(false); straight = false; }
+            try
+            {
+                pendingBrushChoice = -1;
+                queuedBrushSteps = 0;
+                ChooseDrawingMode(DrawMode.Freehand);
+                ChooseBrush(0);
+                SetBrushFlipped(false);
+                straight = false;
+            }
             catch (Exception ex) { Message("Could not select brush: " + ex.Message); }
         }
 
@@ -52,7 +61,7 @@ namespace ClothingFitPreview
         // Brush changes from this row add or remove the Save button, so they
         // apply at the next Layout event instead of inside the click's pass.
         private int pendingBrushChoice = -1;
-        private bool pendingBrushDelete, toggleDragPaint;
+        private bool pendingBrushDelete;
 
         // By Claude (0.39.0): Delete removes the selected brush right away and
         // returns to the round brush. A brush file is deleted from the brushes
@@ -84,12 +93,7 @@ namespace ClothingFitPreview
         private void DrawBrushSelector(UiTheme theme)
         {
             Event e = Event.current;
-            if (toggleDragPaint && e.type == EventType.Layout)
-            {
-                toggleDragPaint = false;
-                if (tool == 0 && DragPaintSupported)
-                    dragPaintMode = !dragPaintMode;
-            }
+            if (e.type == EventType.Layout) ApplyDrawingChoice();
             if (pendingBrushChoice >= 0 && e.type == EventType.Layout)
             {
                 int choice = pendingBrushChoice; pendingBrushChoice = -1;
@@ -126,27 +130,20 @@ namespace ClothingFitPreview
             if (e.type == EventType.Repaint) DrawHoveredBrushPreview(previewArea, hovered, theme);
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(new GUIContent("Round brush", "Return to the round brush in one click. Keeps your size, opacity and softness. Shortcut: press Q twice quickly."),
-                brushShape == null && !DragPainting ? theme.SubTabSelected : theme.WrappedButton, GUILayout.Height(30), GUILayout.ExpandWidth(true)))
+            if (GUILayout.Button(new GUIContent("Round brush", "Return to the round brush. Keeps your size, opacity and softness. Press Q twice quickly to select Freehand and the round brush together."),
+                brushShape == null ? theme.SubTabSelected : theme.WrappedButton, GUILayout.Height(30), GUILayout.ExpandWidth(true)))
                 pendingBrushChoice = 0;
-            if (tool == 0 && DragPaintSupported && GUILayout.Button(new GUIContent("Drag paint",
-                "Drag a box on the model or the 2D texture. Release to paint it once with the current paint value, stroke opacity and softness. Press Esc while dragging to cancel."),
-                DragPainting ? theme.SubTabSelected : theme.WrappedButton, GUILayout.Height(30), GUILayout.ExpandWidth(true)))
-                toggleDragPaint = true;
             // By Claude (0.43.73): Edit brush sits beside Round brush (the floating toolbar has its own).
-            if (!toolbarPopupDrawing) DrawEditBrushButton(GUILayout.Width(tool == 0 && DragPaintSupported ? 75 : 90), GUILayout.Height(30));
+            if (!toolbarPopupDrawing) DrawEditBrushButton(GUILayout.Width(90), GUILayout.Height(30));
             theme.PrepareToolStyles(); // By Claude (0.43.84): compact buttons with icons
-            bool flipEnabled = GUI.enabled;
-            GUI.enabled = flipEnabled && !DragPainting;
             if (GUILayout.Button(new GUIContent(" Flip", theme.IconFlip, "Mirror the brush left to right, as if seen in a mirror. Stays on when you change brushes; pressing Q twice quickly turns it off."),
                 brushFlipped ? theme.SubTabSelected : theme.LayerTool, GUILayout.ExpandWidth(false), GUILayout.Height(30)))
                 Attempt(delegate { SetBrushFlipped(!brushFlipped); });
-            GUI.enabled = flipEnabled;
             if (GUILayout.Button(new GUIContent(theme.IconReset, "Refresh: read the painting brushes folder again, for example after adding PNG files."), theme.LayerTool, GUILayout.Width(34), GUILayout.Height(30)))
                 Attempt(RefreshBrushFiles);
             if (GUILayout.Button(new GUIContent(theme.IconFolder, "Open folder: open the painting brushes folder. Add grayscale or colored PNG files there to use them as brushes."), theme.LayerTool, GUILayout.Width(34), GUILayout.Height(30)))
                 Attempt(delegate { Directory.CreateDirectory(PluginOutputPaths.PaintingBrushes); System.Diagnostics.Process.Start(PluginOutputPaths.PaintingBrushes); });
-            bool canDelete = !DragPainting && brushShape != null && !IsBuiltInShape(brushShape); // By Claude (0.50.22)
+            bool canDelete = brushShape != null && !IsBuiltInShape(brushShape); // By Claude (0.50.22)
             bool deleteEnabled = GUI.enabled;
             GUI.enabled = deleteEnabled && canDelete;
             if (GUILayout.Button(new GUIContent(theme.IconDelete, "Delete: " + (canDelete
@@ -156,7 +153,7 @@ namespace ClothingFitPreview
                 pendingBrushDelete = true;
             GUI.enabled = deleteEnabled;
             GUILayout.EndHorizontal();
-            if (!DragPainting && sessionMotif != null && brushShape == sessionMotif && !sessionMotifSaved &&
+            if (sessionMotif != null && brushShape == sessionMotif && !sessionMotifSaved &&
                 GUILayout.Button(new GUIContent("Save this brush", "Save the brush you just tried to the painting brushes folder. It will be available the next time you start the game.")))
                 Attempt(SaveEquippedMotif);
         }
@@ -177,7 +174,7 @@ namespace ClothingFitPreview
             bool over = view.Contains(e.mousePosition) && PointerOverBrushControl(view);
             brushStripScroll.x = Mathf.Clamp(brushStripScroll.x, 0, maxScroll);
             brushStripScroll.y = 0;
-            int hovered = -1, current = DragPainting ? -1 : CurrentBrushChoice();
+            int hovered = -1, current = CurrentBrushChoice();
             bool loadedOne = false;
             Rect content = new Rect(0, 0, contentWidth, BrushTileGap * 3 + BrushTile * 2);
             // Never show a vertical bar: two rows always fit above the sideways scrollbar.
@@ -210,13 +207,6 @@ namespace ClothingFitPreview
 
         private void DrawHoveredBrushPreview(Rect area, int hovered, UiTheme theme)
         {
-            if (DragPainting && hovered < 0)
-            {
-                Rect box = new Rect(area.x + 15, area.y + 19, area.width - 30, area.height - 51);
-                OutlineCanvasRect(box.min, box.max, Color.white);
-                ScaledWindowControls.Label(new Rect(area.x + 4, box.yMax + 4, area.width - 8, 22), "Drag paint", theme.MeshDetail);
-                return;
-            }
             TextureBrushShape shape = brushShape;
             string caption = brushShape == null ? "Round" : brushShapeName;
             string path = hovered >= FileChoiceStart ? brushFiles[hovered - FileChoiceStart] : null;

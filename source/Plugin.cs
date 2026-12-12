@@ -11,14 +11,14 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.228")]
+    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.274")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess(PaintGameTarget.Maker)]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {
-        internal const string DisplayTitle="Texture Painting 0.50.228";
+        internal const string DisplayTitle="Texture Painting 0.50.274";
         private const string InitialMessage="Choose a character or Studio item, then create or open a texture painting project.";
         // Existing hover descriptions use section 5 for Texture Painting.
         private const int PaintingExplanations = 5;
@@ -239,7 +239,9 @@ namespace ClothingFitPreview
                 GUI.enabled=previousEnabled;
                 if (texturePainting != null) texturePainting.DrawQuickColor(theme, !hadConfirmation && !closeRequested);
                 if (texturePainting != null && !minimized) texturePainting.DrawLayerSwitchToast(theme); // By Claude (0.50.109): F / V layer name
-                if(texturePainting!=null && texturePainting.BrushEditorOpen)
+                if(texturePainting!=null && texturePainting.BorderEditorOpen)
+                    texturePainting.DrawBorderEditor(theme,enableExplanations);
+                else if(texturePainting!=null && texturePainting.BrushEditorOpen)
                 {
                     texturePainting.DrawBrushEditor(theme,enableExplanations);
                 }

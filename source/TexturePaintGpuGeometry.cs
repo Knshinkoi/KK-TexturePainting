@@ -134,6 +134,15 @@ namespace ClothingFitPreview
                 if (patch != null)
                 {
                     if (!patch.TryGetTriangle(face, out pa, out pb, out pc)) continue;
+                    if (patch.Mode == TexturePaintWrapMode.Drawing)
+                    {
+                        if (Math.Min(pa.x,Math.Min(pb.x,pc.x))>searchRadius || Math.Max(pa.x,Math.Max(pb.x,pc.x))< -searchRadius ||
+                            Math.Min(pa.y,Math.Min(pb.y,pc.y))>searchRadius || Math.Max(pa.y,Math.Max(pb.y,pc.y))< -searchRadius) continue;
+                        // Drawing coverage is evaluated in the chart. The
+                        // clicked point can lie far outside this face's plane.
+                        centerUv=ua;
+                        gradientU=gradientV=float.PositiveInfinity;
+                    }
                     if (patch.Mode == TexturePaintWrapMode.Legacy)
                     {
                     float pd = Cross(pb - pa, pc - pa); if (Mathf.Abs(pd) < 1e-18f) continue;
@@ -157,7 +166,7 @@ namespace ClothingFitPreview
                 float vmin = Mathf.Max(Mathf.Min(ua.y, Mathf.Min(ub.y, uc.y)), centerUv.y - searchRadius * gradientV);
                 float vmax = Mathf.Min(Mathf.Max(ua.y, Mathf.Max(ub.y, uc.y)), centerUv.y + searchRadius * gradientV);
                 var triangle = new TexturePaintGpuNative.Triangle { A = a, B = b, C = c, Ua = ua, Ub = ub, Uc = uc, Pa = pa, Pb = pb, Pc = pc, Det = det, Pad0 = face + 1 };
-                if(patch!=null)
+                if(patch!=null && patch.Mode!=TexturePaintWrapMode.Drawing)
                 {
                     float da,db,dc;
                     if(!patch.TryGetSurfaceDistances(face,out da,out db,out dc))

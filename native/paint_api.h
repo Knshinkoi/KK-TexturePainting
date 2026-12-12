@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include <stdint.h>
 #ifdef CFMP_BUILD
 #define CFMP_API extern "C" __declspec(dllexport)
@@ -38,6 +38,7 @@ struct CfmpLayerInfo { float opacity; uint32_t visible; float saturation; uint32
 // triangle packets so older libraries can paint them without the fast path.
 // 524288 enables integrated coverage for round paint and erase on coarse texels.
 // It requires stroke quality capability 13. The brush radius remains in world units.
+// With mode 3, 0x10000000 erases coverage under the fill mask.
 // Geometry coordinates are world units; pa/pb/pc are brush-local.
 struct CfmpParams {
     uint32_t width,height,triangleCount,channels;
@@ -49,6 +50,15 @@ struct CfmpParams {
     float smearDelta[3],reserved;
     float brushRight[3],reserved2;
     float brushUp[3],reserved3;
+};
+// Screen-space dimensions in pixels. The two axes of CfmpParams form the drawing plane.
+// CFMP_DrawShapeV2: filled 0 = outline, 1 = solid, 2 = single stamp. A stamp
+// uses end for signed half extents and bend for source width/height divided
+// by the longer side. Image shapes use shapeLod at a one-pixel pen radius.
+struct CfmpDrawing {
+ float end[2],bend[2];
+ float kind,filled,penRadius,unitsPerPixel;
+ float spacing,angle,projection,aspect;
 };
 // By Codex: source lookup in original face order; coordinates are donor texel centres.
 struct CfmpCloneFace {float a[2],b[2],c[2];uint32_t document,repeat;};
@@ -124,6 +134,8 @@ CFMP_API int __cdecl CFMP_Create(void* anchorTexture,int width,int height,int sr
 // tileIndices has layerCount*ceil(width/32)*ceil(height/32) entries. -1 means
 // empty, otherwise the index of an 8192-byte tile in tileBytes. Copies inputs.
 CFMP_API int __cdecl CFMP_Reset(int id,const void* rgba,int byteCount,const CfmpLayerInfo* layers,int layerCount,int activeLayer,const int32_t* tileIndices,int indexCount,const void* tileBytes,int tileByteCount);
+// By Claude (0.50.237): new settings for the layers of the last CFMP_Reset (same count), without their pixels.
+CFMP_API int __cdecl CFMP_SetLayerInfo(int id,const CfmpLayerInfo* layers,int layerCount);
 CFMP_API int __cdecl CFMP_SetGeometry(int id,const CfmpSurfaceTriangle* triangles,int count);
 CFMP_API int __cdecl CFMP_SetAlphaGeometry(int id,const CfmpSurfaceTriangle* triangles,int count,const CfmpAlphaFace* faces,const CfmpAlphaMap* maps,int mapCount,const uint8_t* coverage,int byteCount);
 // Upload mip 0 coverage bytes; native builds the same rounded box mip chain.
@@ -142,6 +154,8 @@ CFMP_API int __cdecl CFMP_SetTransparencyBase(int id,const void* rgba,int byteCo
 // -1 hides/disables thumbnail work; 0 RGB, 1 R, 2 G, 3 B, 4 A, 5 checker transparency.
 // Modes 9..12 select R/G/B/A at the full document dimensions for 3D inspection.
 CFMP_API int __cdecl CFMP_SetInspectionMode(int id,int mode);
+CFMP_API int __cdecl CFMP_SetGuideVisibility(int id,int enabled);
+CFMP_API void* __cdecl CFMP_GetGuideVisibilityTexture(int id);
 CFMP_API int __cdecl CFMP_BeginStroke(int id);
 CFMP_API int __cdecl CFMP_BeginSkinStroke(int id);
 CFMP_API int __cdecl CFMP_GetGroupedSmearVersion();
@@ -152,6 +166,8 @@ CFMP_API int __cdecl CFMP_GetGroupedSmearVersion();
 CFMP_API int __cdecl CFMP_GroupedSmearDab(const int* ids,int contextCount,
     const CfmpSmearGroup* groups,int groupCount,const CfmpSmearTap* taps,int tapCount);
 CFMP_API int __cdecl CFMP_Dab(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters);
+CFMP_API int __cdecl CFMP_DrawShapeV2(int id,const CfmpTriangle* triangles,int count,const CfmpParams* parameters,const CfmpDrawing* drawing);
+CFMP_API int __cdecl CFMP_RewindDrawing(int id,int stroke);
 // Commit performs changed-tile readback, retaining the pre-stroke snapshot until
 // a newer Begin or Reset, so cancelling a just-finished stroke is still exact.
 CFMP_API int __cdecl CFMP_SetCloneSource(int id,const CfmpCloneView* view,const CfmpCloneFace* faces,int faceCount,const int* donors,int donorCount);

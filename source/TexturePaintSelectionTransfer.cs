@@ -93,6 +93,20 @@ namespace ClothingFitPreview
             }
 
             internal Vector2 UvAt(int vertex) { return mappedUv[vertex]; }
+
+            // By Claude (0.50.235): for the master selection (TexturePaintSelectionMaster.cs). Read only.
+            internal Vector2[] Uvs { get { return mappedUv; } }
+            internal int[] Triangles { get { return triangles; } }
+            internal bool SameTopology(SelectionTransferMapping other)
+            {
+                return other != null && (other == this || (other.vertexCount == vertexCount &&
+                    SameSelectionIndices(triangles, other.triangles) && SameSelectionIndices(sourceFaces, other.sourceFaces)));
+            }
+            internal bool SameUvs(SelectionTransferMapping other)
+            {
+                return other != null && other.mappedUv != null && mappedUv != null && SameTopology(other) &&
+                    MatchesUvs(other.mappedUv, other.Repeat);
+            }
         }
 
         private static bool SameSelectionIndices(int[] source, int[] destination)
@@ -141,10 +155,24 @@ namespace ClothingFitPreview
                 HasSelectionTransferUvs(destination);
         }
 
+        // By Claude (0.50.235): saved selections load through the fair conversion of the master
+        // selection (a pixel is selected when at least half of what it covers is) instead of
+        // taking the one source pixel under its centre.
         private static byte[] TransferSelectionPixels(byte[] sourceMask, int sourceWidth, int sourceHeight,
             SelectionTransferMapping source, TexturePaintSurface destination, int destinationWidth, int destinationHeight)
         {
-            return TransferAreaPixels(sourceMask,sourceWidth,sourceHeight,source,destination,destinationWidth,destinationHeight,false);
+            if (sourceMask == null || !ValidSelectionTransferSize(sourceWidth, sourceHeight) ||
+                sourceMask.Length != sourceWidth * sourceHeight || !ValidSelectionTransferSize(destinationWidth, destinationHeight) ||
+                !CanTransferSelectionPixels(source, destination))
+                return null;
+            var view = CaptureSelectionTransferMapping(destination);
+            if (view == null || !view.HasUvs) return null;
+            bool any = SelectionResample.Any(sourceMask);
+            uint[] covered;
+            byte[] result = DeriveSelectionView(sourceMask, sourceWidth, sourceHeight, source, view, destinationWidth, destinationHeight, out covered);
+            if (result == null) return null;
+            if (!any) return result;
+            return SelectionResample.Any(result) ? result : null;
         }
 
         private static byte[] TransferAreaPixels(byte[] sourceMask, int sourceWidth, int sourceHeight,

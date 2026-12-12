@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 namespace ClothingFitPreview
@@ -21,16 +21,51 @@ namespace ClothingFitPreview
         // (up to 2048x2048) on every mouse move. Now only the changed rectangle is
         // rendered into one reused buffer. "dirty" still means "redo everything".
         private bool dirty = true;
-        private int dirtyX0 = int.MaxValue, dirtyY0 = int.MaxValue, dirtyX1 = -1, dirtyY1 = -1;
+        private struct PreviewPatch
+        {
+            internal bool Used;
+            internal int Left, Bottom, Right, Top;
+        }
+        // Each mirror impression gets its own dirty rectangles, even on opposite corners.
+        private readonly PreviewPatch[] patches = new PreviewPatch[16*16];
+        private int patchCount, patchPixels;
         private byte[] previewPixels;
         // False while every displacement is zero (always true right after drawing
         // flattens the canvas); then a canvas pixel shows exactly one source pixel.
         private bool warped;
+        private float lastCanvasScale;
+        private const int UploadSize = 128;
+        private Texture2D uploadTile;
+        private byte[] uploadBytes;
+        internal Texture2D Preview { get { return preview; } }
+        internal Vector2 ArtworkPoint(Rect view, Vector2 mouse) { return Point(view,mouse) + Vector2.one*origin; }
+        internal Vector2 ToScreen(Rect view,Vector2 point)
+        {
+            Vector2 offset = point - Vector2.one*(origin + sourceSize*.5f);
+            return view.center + viewPan + new Vector2(offset.x,-offset.y)*ViewScale(view);
+        }
         private Vector2[] warpWindow = new Vector2[0];
         private void MarkDirty(int x0, int y0, int x1, int y1)
         {
-            dirtyX0 = Math.Min(dirtyX0, Math.Max(0, x0)); dirtyY0 = Math.Min(dirtyY0, Math.Max(0, y0));
-            dirtyX1 = Math.Max(dirtyX1, Math.Min(Size - 1, x1)); dirtyY1 = Math.Max(dirtyY1, Math.Min(Size - 1, y1));
+            if (dirty || x1<x0 || y1<y0) return;
+            x0=Math.Max(0,x0); y0=Math.Max(0,y0); x1=Math.Min(Size-1,x1); y1=Math.Min(Size-1,y1);
+            for (int ty=y0/UploadSize;ty<=y1/UploadSize;ty++)
+            for (int tx=x0/UploadSize;tx<=x1/UploadSize;tx++)
+            {
+                int index=ty*16+tx;
+                PreviewPatch p=patches[index];
+                int left=Math.Max(tx*UploadSize,x0),bottom=Math.Max(ty*UploadSize,y0);
+                int right=Math.Min((tx+1)*UploadSize-1,x1),top=Math.Min((ty+1)*UploadSize-1,y1);
+                if (p.Used)
+                {
+                    patchPixels-=(p.Right-p.Left+1)*(p.Top-p.Bottom+1);
+                    left=Math.Min(left,p.Left); bottom=Math.Min(bottom,p.Bottom);
+                    right=Math.Max(right,p.Right); top=Math.Max(top,p.Top);
+                }
+                else patchCount++;
+                patches[index]=new PreviewPatch { Used=true, Left=left, Bottom=bottom, Right=right, Top=top };
+                patchPixels+=(right-left+1)*(top-bottom+1);
+            }
         }
         private sealed class State
         {
@@ -45,7 +80,7 @@ namespace ClothingFitPreview
             origin = (Size - sourceSize) / 2;
             Colors = shape != null && shape.HasColors;
             source = new byte[sourceSize * sourceSize * 4];
-            displacement = new Vector2[Size * Size];
+            displacement = null;
             for (int y = 0; y < sourceSize; y++)
                 for (int x = 0; x < sourceSize; x++)
                 {
@@ -99,7 +134,7 @@ namespace ClothingFitPreview
             Size = state.Size;
             origin = state.Origin;
             warped = state.Values != null;
-            displacement = state.Values ?? new Vector2[state.Size * state.Size];
+            displacement = state.Values;
             source = state.Source;
             sourceSize = state.SourceSize;
             Colors = state.Colors;
@@ -110,7 +145,7 @@ namespace ClothingFitPreview
         }
         internal void Reset()
         {
-            Array.Clear(displacement, 0, displacement.Length);
+            displacement = null;
             warped = false;
             dirty = true;
             Limit = false;
@@ -149,8 +184,9 @@ namespace ClothingFitPreview
         }
         internal void Draw(Rect view)
         {
-            bool partial = !dirty && dirtyX1 >= dirtyX0 && dirtyY1 >= dirtyY0;
-            if (dirty || partial)
+            lastCanvasScale = ViewScale(view);
+            if (Event.current.type != EventType.Repaint) return;
+            if (dirty || patchCount>0)
             {
                 if (previewPixels == null || previewPixels.Length != Size * Size * 4) { previewPixels = new byte[Size * Size * 4]; dirty = true; }
                 if (!preview || preview.width != Size)
@@ -161,16 +197,24 @@ namespace ClothingFitPreview
                     preview.hideFlags = HideFlags.HideAndDontSave;
                     dirty = true;
                 }
-                int x0 = dirty ? 0 : dirtyX0, y0 = dirty ? 0 : dirtyY0, x1 = dirty ? Size - 1 : dirtyX1, y1 = dirty ? Size - 1 : dirtyY1;
-                RenderRegion(previewPixels, x0, y0, x1, y1);
-                if (!Colors)
-                    for (int y = y0; y <= y1; y++)
-                        for (int i = (y * Size + x0) * 4, end = (y * Size + x1) * 4; i <= end; i += 4)
-                            previewPixels[i] = previewPixels[i + 1] = previewPixels[i + 2] = 240;
-                preview.LoadRawTextureData(previewPixels);
-                preview.Apply(false, false);
+                bool partialUpload=!dirty && patchPixels<Size*Size/3 && patchCount<=40 &&
+                    (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic)!=0;
+                if (dirty) RenderPreviewRegion(0,0,Size-1,Size-1);
+                else for (int i=0;i<patches.Length;i++)
+                {
+                    PreviewPatch p=patches[i];
+                    if (!p.Used) continue;
+                    RenderPreviewRegion(p.Left,p.Bottom,p.Right,p.Top);
+                    if (partialUpload) UploadRegion(p.Left,p.Bottom,p.Right,p.Top);
+                }
+                if (!partialUpload)
+                {
+                    preview.LoadRawTextureData(previewPixels);
+                    preview.Apply(false, false);
+                }
                 dirty = false;
-                dirtyX0 = dirtyY0 = int.MaxValue; dirtyX1 = dirtyY1 = -1;
+                Array.Clear(patches,0,patches.Length);
+                patchPixels=patchCount=0;
             }
             if (Event.current.type != EventType.Repaint)
                 return;
@@ -179,6 +223,34 @@ namespace ClothingFitPreview
             var rect = new Rect(view.width / 2 + viewPan.x - (sourceSize * .5f + origin) * zoom, view.height / 2 + viewPan.y - (sourceSize * .5f + origin) * zoom, Size * zoom, Size * zoom);
             GUI.DrawTexture(rect, preview);
             GUI.EndGroup();
+        }
+        private void RenderPreviewRegion(int x0,int y0,int x1,int y1)
+        {
+            RenderRegion(previewPixels,x0,y0,x1,y1);
+            if (Colors) return;
+            for (int y=y0;y<=y1;y++)
+                for (int i=(y*Size+x0)*4,end=(y*Size+x1)*4;i<=end;i+=4)
+                    previewPixels[i]=previewPixels[i+1]=previewPixels[i+2]=240;
+        }
+
+        private void UploadRegion(int x0,int y0,int x1,int y1)
+        {
+            if (!uploadTile)
+            {
+                uploadBytes = new byte[UploadSize*UploadSize*4];
+                uploadTile = new Texture2D(UploadSize,UploadSize,TextureFormat.RGBA32,false,true);
+                uploadTile.hideFlags = HideFlags.HideAndDontSave;
+            }
+            for (int y=y0; y<=y1; y+=UploadSize)
+            for (int x=x0; x<=x1; x+=UploadSize)
+            {
+                int width=Math.Min(UploadSize,x1-x+1),height=Math.Min(UploadSize,y1-y+1);
+                for (int row=0; row<height; row++)
+                    Buffer.BlockCopy(previewPixels,((y+row)*Size+x)*4,uploadBytes,row*UploadSize*4,width*4);
+                uploadTile.LoadRawTextureData(uploadBytes);
+                uploadTile.Apply(false,false);
+                Graphics.CopyTexture(uploadTile,0,0,0,0,width,height,preview,0,0,x,y);
+            }
         }
         private Vector2 Sample(Vector2[] data, float x, float y)
         {
@@ -191,6 +263,7 @@ namespace ClothingFitPreview
         internal void Warp(Vector2 point, Vector2 last, float diameter, float strength, float softness, int mode)
         {
             float r = diameter * .5f;
+            if (displacement == null) displacement = new Vector2[Size*Size];
             Vector2 p = point + Vector2.one * origin;
             if (p.x - r < 16 || p.y - r < 16 || p.x + r > Size - 16 || p.y + r > Size - 16)
                 if (Size >= 2048) Limit = true; // At the canvas limit the visible area remains editable.
@@ -277,6 +350,19 @@ namespace ClothingFitPreview
         // Renders canvas pixels x0..x1, y0..y1 (inclusive) into result (Size x Size RGBA).
         private void RenderRegion(byte[] result, int x0, int y0, int x1, int y1)
         {
+            if (!warped)
+            {
+                int left=Math.Max(x0,origin), right=Math.Min(x1,origin+sourceSize-1);
+                for (int y=y0;y<=y1;y++)
+                {
+                    int dest=(y*Size+x0)*4;
+                    if (left>x0 || right<x1 || y<origin || y>=origin+sourceSize)
+                        Array.Clear(result,dest,(x1-x0+1)*4);
+                    if (right>=left && y>=origin && y<origin+sourceSize)
+                        Buffer.BlockCopy(source,((y-origin)*sourceSize+left-origin)*4,result,(y*Size+left)*4,(right-left+1)*4);
+                }
+                return;
+            }
             for (int y = y0; y <= y1; y++)
                 for (int x = x0; x <= x1; x++)
                 {
@@ -319,6 +405,7 @@ namespace ClothingFitPreview
         {
             if (preview)
                 UnityEngine.Object.Destroy(preview);
+            if (uploadTile) UnityEngine.Object.Destroy(uploadTile);
             preview = null;
         }
     }

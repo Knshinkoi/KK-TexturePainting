@@ -100,7 +100,7 @@ namespace ClothingFitPreview
             foreach (RawTextureSource source in sources)
             {
                 if (opacity > 0f) DrawRawLayer(camera, source, opacity, false);
-                else if (source.PaintCoverage)
+                else if (source.PaintCoverage || (source.SeparateGuideMask && source.GuideVisibility))
                     DrawRawLayer(camera, source, 1f, false);
             }
             foreach (RawTextureSource source in sources)

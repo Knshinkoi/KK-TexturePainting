@@ -273,7 +273,7 @@ namespace ClothingFitPreview
             finally { GUI.color = previous; }
             GUI.EndGroup();
         }
-        private void AppendImageMirrors(List<PaintSample> samples, PaintSample original)
+        private void AppendImageMirrors(List<PaintSample> samples, PaintSample original, bool drawingShape = false)
         {
             if (document == null) // By Claude (0.50.129): 2D strokes in multi-mesh painting reach only the shown texture
                 return;
@@ -289,7 +289,7 @@ namespace ClothingFitPreview
                 {
                     p.x = 2 * document.MirrorU * aspect - p.x;
                     m.Delta.x = -m.Delta.x;
-                    if (document.TrueMirror)
+                    if (drawingShape || document.TrueMirror)
                     {
                         m.Right.x = -m.Right.x;
                         m.Up.x = -m.Up.x;
@@ -299,7 +299,7 @@ namespace ClothingFitPreview
                 {
                     p.y = 2 * document.MirrorV - p.y;
                     m.Delta.y = -m.Delta.y;
-                    if (document.TrueMirror)
+                    if (drawingShape || document.TrueMirror)
                     {
                         m.Right.y = -m.Right.y;
                         m.Up.y = -m.Up.y;
@@ -314,7 +314,7 @@ namespace ClothingFitPreview
                         duplicate = true;
                         break;
                     }
-                if (!duplicate)
+                if (!duplicate || drawingShape)
                 {
                     m.Hit.Point = p;
                     samples.Add(m);

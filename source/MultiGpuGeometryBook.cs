@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -12,8 +12,9 @@ namespace ClothingFitPreview
         {
             internal readonly TexturePaintDocument Document;
             internal readonly TexturePaintSurface Surface;
-            internal Target(TexturePaintDocument doc, TexturePaintSurface surface)
-            { Document=doc; Surface=surface; }
+            internal readonly bool ProtectLining;
+            internal Target(TexturePaintDocument doc, TexturePaintSurface surface, bool protectLining=false)
+            { Document=doc; Surface=surface; ProtectLining=protectLining; }
         }
 
         private sealed class Part
@@ -126,7 +127,8 @@ namespace ClothingFitPreview
                     // By Claude (0.41.14): Ua.y is how far in front this surface may be
                     // and still let the brush through (helper 2026-11-07c and later
                     // read it for every surface; older helpers only for the body).
-                    Scene[cursor].Ua.y=bodyBlocker ? BrushSurface.BodyContactDistance : BrushSurface.MeshContactDistance;
+                    Scene[cursor].Ua.y=bodyBlocker ? BrushSurface.BodyContactDistance :
+                        receiver && targets[i].ProtectLining ? 0f : BrushSurface.MeshContactDistance;
                     // By Claude (0.43.89): a mesh limited to its selected faces paints only those
                     // (the others still block, as in painting one mesh).
                     bool selected=receiver;
@@ -186,6 +188,7 @@ namespace ClothingFitPreview
                 if(i<targets.Count)
                 {
                     var p=parts[i];var s=targets[i].Surface;var doc=targets[i].Document;
+                    if(p.Target.ProtectLining!=targets[i].ProtectLining)return "lining protection changed";
                     if(p.Target.Document!=doc || p.Target.Surface!=s || p.Width!=doc.Width || p.Height!=doc.Height ||
                         !SameFaces(p,s) || p.UV!=s.UV || !p.Scale.Equals(s.Scale) || !p.Shift.Equals(s.Offset) || p.Repeat!=s.Repeat) return "checked mesh #"+i+" texture or mapping changed";
                     tree=s.Surface;
@@ -261,7 +264,8 @@ namespace ClothingFitPreview
                 if(i<targets.Count)
                 {
                     var p=parts[i];var s=targets[i].Surface;var doc=targets[i].Document;
-                    if(p.Target.Document!=doc || p.Target.Surface!=s || p.Width!=doc.Width || p.Height!=doc.Height ||
+                    if(p.Target.ProtectLining!=targets[i].ProtectLining ||
+                        p.Target.Document!=doc || p.Target.Surface!=s || p.Width!=doc.Width || p.Height!=doc.Height ||
                         !SameFaces(p,s) || p.UV!=s.UV || !p.Scale.Equals(s.Scale) || !p.Shift.Equals(s.Offset) || p.Repeat!=s.Repeat) return false;
                     tree=s.Surface;
                 }
@@ -291,6 +295,25 @@ namespace ClothingFitPreview
         {
             // Selection uses a hard sphere in world space. Existing face selections limit paint only.
             return CollectDab(doc,hit,radius,Vector3.zero,Vector3.zero,null,view,null,null,false,true);
+        }
+
+        internal TexturePaintGpuNative.Triangle[] ProjectedDrawing(TexturePaintDocument doc,TexturePaintSurface.Hit hit,
+            float radius,Vector3 right,Vector3 up,TextureBrushShape shape,Vector3 view,float depth,TexturePaintSurface only=null)
+        {
+            ValidateView(view);
+            var all = new List<TexturePaintGpuNative.Triangle>();
+            foreach (var part in groups[doc])
+            {
+                if (only!=null && part.Target.Surface!=only) continue;
+                var faces=TexturePaintProjectionChart.Project(part.Target.Surface,doc,hit,radius,right,up,shape,depth);
+                for (int j=0;j<faces.Length;j++)
+                {
+                    faces[j].Pad0+=part.Offset;
+                    faces[j].Pad1=part.Owner;
+                    all.Add(faces[j]);
+                }
+            }
+            return all.ToArray();
         }
 
         private TexturePaintGpuNative.Triangle[] CollectDab(TexturePaintDocument doc,TexturePaintSurface.Hit hit,

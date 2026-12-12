@@ -480,7 +480,8 @@ namespace ClothingFitPreview
             else if (tool == 3) action = "Click to sample";
             else if (tool == PathTool) action = "Place path points on the model";
             else if (tool == NormalsTool) action = "Edit mesh normals on the model";
-            else if (DragPainting) action = "Drag a box and release to paint · Esc cancels";
+            else if (DrawingMode) action = DrawingHelp;
+            else if (Spraying) action = "Hold the left mouse button to spray";
             else if (SelectingBrushBox) action = "Drag a box to select texture pixels · Ctrl adds · Shift removes";
             else if (tool == 2 && SelectingFacesOrIslands) action = SelectingUvIslands ? "Click or drag a box to select UV islands" : "Click or drag a box to select faces";
             else if (tool == CloneTool)
@@ -496,8 +497,9 @@ namespace ClothingFitPreview
             if (BrushAdjustTool)
             {
                 string horizontal = tool == 5 ? "Blur strength" : tool == 4 ? "Smear strength" : "stroke opacity";
-                hint += " · Hold right button: drag sideways for " + horizontal + ", up/down for softness";
-                if (tool != 4 && tool != 5 && !DragPainting) hint += ", wheel for flow";
+                hint += " · Hold right button: drag sideways for " + horizontal;
+                if (BrushUsesSoftness) hint += ", up/down for softness";
+                if (tool != 4 && tool != 5 && !SolidDrawing) hint += ", wheel for flow";
             }
             string setting = ContextualBrushSettingName;
             if (setting != null) hint += " · Left Shift + middle-drag up/down: " + setting;
@@ -603,7 +605,7 @@ namespace ClothingFitPreview
             if(GUILayout.Button(new GUIContent(inspectionTall ? "Standard height" : "Double height", "Switch the preview between 256 and 512 pixels tall. The controls below move with it."), GUILayout.Width(116))) inspectionTall=!inspectionTall;
             if(GUILayout.Button(new GUIContent("Reset view","Reset zoom and position to show the entire texture again. Your image and painted layers stay unchanged."),GUILayout.Width(95)))ResetInspectionView();
             GUILayout.EndHorizontal();
-            DrawInspectionUvOption();
+            DrawInspectionUvOption(theme);
             if(empty==null)
             {
                 DrawInspectionGuideOption(theme);
@@ -688,7 +690,7 @@ namespace ClothingFitPreview
             }
             if (!MirrorPositioning && !UvEditing && !makerFraming && !placing) HandleCanvasInput(viewport,imageRect,e,control);
             if (UpdateInspectionZoomFocus(viewport, e, canNavigate && !UvEditing && !makerFraming)) e.Use();
-            bool canvasBrush = !BakeDecisionPending && !DragPainting && !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
+            bool canvasBrush = !BakeDecisionPending && !SolidDrawing && !placing && !UvEditing && !makerFraming && enabled && CanEditTarget &&
                 (tool==0 || tool==1 || tool==4 || tool==5 || tool==CloneTool || (tool==2 && selectionMethod==0 && !SelectingBrushBox));
             if(canNavigate && canvasBrush && e.type==EventType.ScrollWheel && e.shift && !e.alt && !e.control &&
                 GUIUtility.hotControl==0 && viewport.Contains(e.mousePosition) && imageRect.Contains(e.mousePosition))
@@ -783,7 +785,7 @@ namespace ClothingFitPreview
                 GUI.EndGroup();
                 if (UvEditing) DrawUvEditorOverlay(viewport,imageRect);
                 else {
-                    DrawInspectionUvs(viewport,imageRect);
+                    DrawInspectionUvs(viewport,imageRect);DrawNoTextureBadge(viewport,imageRect); // By Claude (0.50.242)
                     if (placing) { DrawPlacementGrid2D(viewport,imageRect); DrawPlacementOverlay(viewport,imageRect,e); } // By Claude (0.50.219): guide grid under the frame
                     else if (!makerFraming && inspectionPanControl!=control) DrawCanvasOverlay(viewport,imageRect,e);
                 }
@@ -814,6 +816,7 @@ namespace ClothingFitPreview
             DrawTextureSizing(theme);
             DrawTiledPaintWarning();
             GUILayout.Label("Transparency depends on the destination shader.");
+            DrawCanvasPaintLimitMenu();
         }
 #endif
     }

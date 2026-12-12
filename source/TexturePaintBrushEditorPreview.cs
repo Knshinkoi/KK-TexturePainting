@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -106,7 +106,7 @@ namespace ClothingFitPreview
                             pass == 0 ? Color.black : Color.white, pass == 0 ? 3f : 1f);
                     }
                 if (editorTab == 2)
-                    ToolCursorBadge.Draw(pointer, editorErase ? ToolCursorKind.Eraser : ToolCursorKind.Paint);
+                    ToolCursorBadge.Draw(pointer, editorTool == ArtworkTool.Eraser ? ToolCursorKind.Eraser : ToolCursorKind.Paint);
                 else if (editorMode == 1 || editorMode == 2)
                     ToolCursorBadge.Draw(pointer, editorMode == 1 ? ToolCursorKind.GrowShape : ToolCursorKind.ShrinkShape);
                 else

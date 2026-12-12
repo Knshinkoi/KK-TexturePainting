@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using BepInEx.Configuration;
@@ -103,7 +103,7 @@ namespace ClothingFitPreview
         // Raw pressure 0..1 for painting; full strength for the mouse.
         internal static float Current { get { return PenNear ? raw : 1f; } }
 
-        private static float Shaped(float pressure) { return Mathf.Pow(Mathf.Clamp01(pressure), Mathf.Clamp(Curve, .2f, 4f)); }
+        internal static float Shaped(float pressure) { return Mathf.Pow(Mathf.Clamp01(pressure), Mathf.Clamp(Curve, .2f, 4f)); }
         internal static float SizeScale(float pressure) { return Size && pressure < 1f ? Mathf.Lerp(MinimumSize, 1f, Shaped(pressure)) : 1f; }
         internal static float OpacityScale(float pressure) { return Opacity && pressure < 1f ? Mathf.Lerp(MinimumOpacity, 1f, Shaped(pressure)) : 1f; }
         internal static float FlowScale(float pressure) { return Flow && pressure < 1f ? Mathf.Lerp(MinimumFlow, 1f, Shaped(pressure)) : 1f; }

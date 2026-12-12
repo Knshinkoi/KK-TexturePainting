@@ -15,6 +15,10 @@ namespace ClothingFitPreview
             internal Ink Kind;
             internal bool Linear, UseGrainColor;
             internal Color32 GrainColor;
+            // By Claude (0.50.245): Pattern 0 = grain, 1 = cells (Voronoi: cracks, crackle, giraffe, mosaic).
+            // CellDraw 0 lines, 1 filled cells, 2 both; CellLine in pixels; Irregularity 0..1.
+            internal int Pattern, CellDraw;
+            internal float CellLine, Irregularity;
         }
 
         private static float Corner(int x, int y, int seed)
@@ -42,6 +46,47 @@ namespace ClothingFitPreview
             return a + (b - a) * u + (c - a) * v + cross * u * v;
         }
 
+        // By Claude (0.50.245): cell noise. One point per cell of a grid (rows offset by half a cell, so
+        // Irregularity 0 gives an even honeycomb), moved at random inside its cell by Irregularity. A pixel
+        // on the border between its two nearest points is on a line. Returns -1 on a line (dark, or
+        // see-through), and with filled cells a different shade per cell in between.
+        internal static float Cells(float x, float y, int seed, float irregular, float halfLine, int draw, float footprint)
+        {
+            int ix = (int)Math.Floor(x), iy = (int)Math.Floor(y);
+            float best = float.MaxValue, second = float.MaxValue, bx = 0, by = 0, sx = 0, sy = 0; int bcx = 0, bcy = 0;
+            for (int j = -1; j <= 1; j++)
+                for (int i = -2; i <= 2; i++)
+                {
+                    int cx = ix + i, cy = iy + j;
+                    float px = cx + .5f + ((cy & 1) != 0 ? .5f : 0) + Corner(cx, cy, seed ^ 0x2C1B3C6D) * .5f * irregular;
+                    float py = cy + .5f + Corner(cx, cy, seed ^ 0x297A2D39) * .5f * irregular;
+                    float d = (px - x) * (px - x) + (py - y) * (py - y);
+                    if (d < best) { second = best; sx = bx; sy = by; best = d; bx = px; by = py; bcx = cx; bcy = cy; }
+                    else if (d < second) { second = d; sx = px; sy = py; }
+                }
+            float ex = sx - bx, ey = sy - by, length = (float)Math.Sqrt(ex * ex + ey * ey);
+            float edge = length > 1e-6f ? Math.Abs(((x - (bx + sx) * .5f) * ex + (y - (by + sy) * .5f) * ey) / length) : 0;
+            float line = draw == 1 ? 0 : Math.Max(0, Math.Min(1, (halfLine - edge) / Math.Max(1e-4f, footprint) + .5f));
+            float shade = draw == 0 ? 0 : Corner(bcx, bcy, seed ^ 0x51ED270B) * .6f;
+            return shade * (1 - line) - line;
+        }
+
+        private static float Pattern(float x, float y, Settings ink, float halfLine, float footprint, out float dx, out float dy)
+        {
+            if (ink.Pattern != 1) return Grain(x, y, ink.Seed, out dx, out dy);
+            float irregular = Math.Max(0, Math.Min(1, ink.Irregularity));
+            float f = Cells(x, y, ink.Seed, irregular, halfLine, ink.CellDraw, footprint);
+            dx = dy = 0;
+            if (ink.Kind == Ink.Normal)
+            {
+                // Slopes for the normal map from neighbouring samples (grooves along the lines).
+                float e = Math.Max(1e-4f, footprint);
+                dx = Math.Max(-3, Math.Min(3, (Cells(x + e, y, ink.Seed, irregular, halfLine, ink.CellDraw, footprint) - f) / e * footprint * 2));
+                dy = Math.Max(-3, Math.Min(3, (Cells(x, y + e, ink.Seed, irregular, halfLine, ink.CellDraw, footprint) - f) / e * footprint * 2));
+            }
+            return f;
+        }
+
         private static byte Byte(float v) { return (byte)Math.Max(0, Math.Min(255, (int)(v + .5f))); }
 
         internal static IEnumerable<int> Build(byte[] mask, int w, int h, byte[] below, Settings ink,
@@ -57,6 +102,7 @@ namespace ClothingFitPreview
             float grain = Math.Max(1, ink.Size), stretch = Math.Max(1, ink.Stretch);
             float xx = cos / (grain * stretch), xy = sin / (grain * stretch);
             float yx = -sin / grain, yy = cos / grain;
+            float footprint = 1f / grain, halfLine = Math.Max(.25f, ink.CellLine) * .5f / grain; // By Claude (0.50.245): cells, in cell units
             bool tinted = ink.UseGrainColor && (ink.Kind == Ink.Overlay || (ink.Kind == Ink.Channels && ink.Channels == 7));
             for (int y = 0; y < h; ++y)
             {
@@ -66,7 +112,7 @@ namespace ClothingFitPreview
                     int p = y * w + x, k = p * 4;
                     if (mask[p] == 0) continue;
                     float dx, dy;
-                    float f = Grain(.371f + (x+.5f)*xx + (y+.5f)*xy, .729f + (x+.5f)*yx + (y+.5f)*yy, ink.Seed, out dx,out dy);
+                    float f = Pattern(.371f + (x+.5f)*xx + (y+.5f)*xy, .729f + (x+.5f)*yx + (y+.5f)*yy, ink, halfLine, footprint, out dx,out dy); // By Claude (0.50.245)
                     int bits = ink.Channels;
                     byte r, g, b, a, colorWeight, alphaWeight;
                     if (ink.Kind == Ink.Normal)

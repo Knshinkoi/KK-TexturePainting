@@ -105,7 +105,7 @@ namespace ClothingFitPreview
         {
             output.Clear();
             if (diamonds != null) diamonds.Clear();
-            if (!ValidatePath() || paintPath.Points.Count == 0) return false;
+            if (!ValidatePath() || paintPath.Points.Count == 0 || paintPath.Flat) return false; // By Claude (0.50.238): a 2D path has no place on the mesh
             step = Mathf.Max(step, PathRoughLength() / PathMaximumSamples, 1e-6f);
             var firstPatch = new TexturePaintPathPatch();
             var lastPatch = new TexturePaintPathPatch();
@@ -182,7 +182,7 @@ namespace ClothingFitPreview
 
         private List<PathDab> PreviewSurfacePath()
         {
-            if (!ValidatePath() || paintPath.Points.Count == 0)
+            if (!ValidatePath() || paintPath.Points.Count == 0 || paintPath.Flat) // By Claude (0.50.238)
             { pathSurface.Clear(); pathSurfaceKey.Clear(); pathDiamonds.Clear(); return pathSurface; }
             PathShapeKey(pathSurfaceKeyNow);
             bool same = pathSurfaceKeyNow.Count == pathSurfaceKey.Count;
@@ -321,15 +321,15 @@ namespace ClothingFitPreview
                 var thin = WorldPaintDab(worldRadius, owner, hit.Face, ownerDoc);
                 Vector3 delta = hasPrevious ? hit.Point - previous : Vector3.zero;
                 if (delta.magnitude > worldRadius * 2) delta = Vector3.zero;
-                var sample = new PaintSample { Hit = hit, OwnerSurface = owner, View = view, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum, Right = right, Up = up, Delta = delta };
+                var sample = new PaintSample { Hit = hit, OwnerSurface = owner, View = view, Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningOnly = thin.LiningOnly, LiningMaximum = thin.LiningMaximum, Right = right, Up = up, Delta = delta };
                 ApplyPen(ref sample, 1f); samples.Add(sample);
                 previous = hit.Point; hasPrevious = true;
                 if (showMirror) // By Claude (0.50.2): also across several meshes
                 {
                     TexturePaintSurface.Hit mirror; TexturePaintSurface mirrorOwner;
-                    if (MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner))
+                    if (MirrorDabHit(hit, worldRadius, out mirror, out mirrorOwner, brushSource:owner))
                     {
-                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(view, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningMaximum = thin.LiningMaximum,
+                        var mirrored = new PaintSample { Hit = mirror, OwnerSurface = PaintAcrossCheckedMeshes ? mirrorOwner : null, View = TexturePaintSurface.ReflectPoint(view, MirrorOrigin, MirrorNormal), Radius = thin.Radius, Fade = thin.Fade, StableRound = thin.StableRound, LiningOnly = thin.LiningOnly, LiningMaximum = thin.LiningMaximum,
                             Right = TexturePaintSurface.ReflectDirection(right, MirrorNormal), Up = TexturePaintSurface.ReflectDirection(up, MirrorNormal), Delta = TexturePaintSurface.ReflectDirection(delta, MirrorNormal) };
                         ApplyPen(ref mirrored, 1f); samples.Add(mirrored);
                     }

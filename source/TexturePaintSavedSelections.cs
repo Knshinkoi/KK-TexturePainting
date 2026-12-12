@@ -180,8 +180,10 @@ namespace ClothingFitPreview
         {
             var saved = new SelectionSlot();
             var areas = new Dictionary<TexturePaintDocument, SlotArea>();
+            var slotTargets = SelectionSlotTargets();
+            var fromMaster = new Dictionary<TexturePaintDocument, SelectionMaster>(); // By Claude (0.50.235)
             bool any = false;
-            foreach (var t in SelectionSlotTargets())
+            foreach (var t in slotTargets)
             {
                 SlotArea area;
                 if (!areas.TryGetValue(t.Document, out area))
@@ -189,7 +191,21 @@ namespace ClothingFitPreview
                     area = new SlotArea { SourceDocument = new WeakReference(t.Document), Width = t.Document.Width, Height = t.Document.Height, ByBrush = t.Document.SelectionByBrush, ByColor = t.Document.SelectionByColor };
                     areas.Add(t.Document, area);
                     saved.Areas.Add(area);
-                    if (t.Document.ColorSelectionMask != null && t.Document.ColorSelectionCount > 0)
+                    // By Claude (0.50.235): a finer master selection is saved instead of this texture's copy of it.
+                    var master = SavedSelectionMaster(t, slotTargets);
+                    if (master != null)
+                    {
+                        EnsureWorkspaceGrowth(saved.Bytes + 6L * master.Mask.Length);
+                        area.Width = master.Width; area.Height = master.Height;
+                        area.Packed = SelectionPack.Pack(master.Mask);
+                        int count = 0;
+                        foreach (byte value in master.Mask) if (value != 0) count++;
+                        area.Count = count;
+                        saved.Bytes += area.Packed.Length;
+                        fromMaster.Add(t.Document, master);
+                        any = true;
+                    }
+                    else if (t.Document.ColorSelectionMask != null && t.Document.ColorSelectionCount > 0)
                     {
                         EnsureWorkspaceGrowth(saved.Bytes + 6L * t.Document.ColorSelectionMask.Length);
                         area.Packed = SelectionPack.Pack(t.Document.ColorSelectionMask);
@@ -204,7 +220,8 @@ namespace ClothingFitPreview
                 if (t.Surface.Positions != null && t.Surface.Triangles != null)
                     EnsureWorkspaceGrowth(saved.Bytes + 8L * t.Surface.Positions.Length + 4L * t.Surface.Triangles.Length +
                         4L * (t.Surface.SourceFaces == null ? 0 : t.Surface.SourceFaces.Length) + 4L * t.Surface.SelectedFaces.Count);
-                var mapping = CaptureSelectionTransferMapping(t.Surface);
+                SelectionMaster savedMaster;
+                var mapping = fromMaster.TryGetValue(t.Document, out savedMaster) ? savedMaster.Mapping : CaptureSelectionTransferMapping(t.Surface);
                 if (mapping == null) continue;
                 var binding = new SlotBinding { Mapping = mapping, TargetKey = t.TargetKey };
                 area.Bindings.Add(binding);
@@ -332,6 +349,7 @@ namespace ClothingFitPreview
             }
 
             var areaLoads = new List<SlotAreaLoad>();
+            var masterCommits = new List<Action>(); // By Claude (0.50.235)
             var loadedAreas = new HashSet<SlotArea>();
             var seen = new HashSet<TexturePaintDocument>();
             long stagedBytes = 0;
@@ -339,6 +357,7 @@ namespace ClothingFitPreview
             {
                 TexturePaintDocument into = t.Document;
                 if (!seen.Add(into)) continue;
+                var contributing = new List<SlotArea>(); // By Claude (0.50.235)
                 byte[] mask = null;
                 bool byBrush = false, byColor = false;
                 bool compatibleEmptyArea = false, failedRemap = false;
@@ -366,6 +385,7 @@ namespace ClothingFitPreview
                     }
                     if (next == null) continue;
                     loadedAreas.Add(area);
+                    contributing.Add(area);
                     mask = UnionSavedAreaMasks(mask, next);
                     byBrush |= area.ByBrush;
                     byColor |= area.ByColor;
@@ -379,6 +399,10 @@ namespace ClothingFitPreview
                 if (mode == 2 && current == null) continue;
                 if (mode != 0) EnsureWorkspaceGrowth(stagedBytes + 2 * pixels);
                 byte[] result = mode == 0 ? mask : SelectionPack.Combine(current, mask, mode);
+                // By Claude (0.50.235): into the master selection at full detail, when this texture shows one.
+                byte[] fromMaster;
+                if (LoadSavedAreasIntoMaster(into, targets, contributing, mode, stagedBytes, masterCommits, out fromMaster))
+                    result = fromMaster;
                 if (result != null) stagedBytes += result.Length;
                 areaLoads.Add(new SlotAreaLoad
                 {
@@ -414,6 +438,7 @@ namespace ClothingFitPreview
                         if (mode == 2) load.Surface.SelectedFaces.Remove(face); else load.Surface.SelectedFaces.Add(face);
                     }
                 }
+                foreach (var commit in masterCommits) commit();
             };
             string verb = mode == 0 ? "Loaded" : mode == 1 ? "Added" : "Subtracted";
             string note = verb + " “" + saved.Name + "”" + (applied < total ? " (" + applied + " of " + total + " parts applied)" : "") + ". " + PaintUndoShortcut.Label + " undoes it.";
@@ -483,13 +508,11 @@ namespace ClothingFitPreview
             GUILayout.BeginVertical(theme.ToolCard(1, accent));
             GUILayout.Label("Saved selections", theme.ToolTitle(accent));
             bool before = GUI.enabled, idle = SelectionSlotsIdle;
+            // By Claude (0.50.236): the green Save current tile is the one way to save (user's choice). The
+            // "Save selection" button beside this box did exactly the same, which made it unclear what saves.
             GUILayout.BeginHorizontal();
-            UiExplanations.RememberLabel("Selection name", "Name for the next saved selection (for example “left nail”). Leave it empty to number it.");
+            UiExplanations.RememberLabel("Selection name", "Name for the next saved selection (for example “left nail”). Nothing is saved until you click the green Save current tile below. Leave it empty to number it.");
             selectionSlotName = GUILayout.TextField(selectionSlotName ?? "", 40, GUILayout.MinWidth(110));
-            GUI.enabled = before && idle;
-            if (GUILayout.Button(new GUIContent("Save selection", "Keep everything selected now (brushed and color-picked areas, and picked faces" + (PaintAcrossCheckedMeshes ? ", on every checked mesh" : "") + ") in a named slot. You can load it on other texture maps of the same material and mesh. Use Save project to keep it for next time."), GUILayout.ExpandWidth(false)))
-                pendingSlotSave = true;
-            GUI.enabled = before;
             GUILayout.EndHorizontal();
             // The grid wraps by the card's width, measured on the last repaint from this full-width row.
             if (Event.current.type == EventType.Repaint) { float w = GUILayoutUtility.GetLastRect().width; if (w > 50) slotGridWidth = w; }
@@ -506,7 +529,7 @@ namespace ClothingFitPreview
                     if (i == selectionSlots.Count)
                     {
                         GUI.enabled = before && idle;
-                        if (GUILayout.Button(new GUIContent("Save current", theme.SlotPlus, "Save everything selected now as a new slot. You can use it again on another texture map of the same material and mesh."), theme.SlotTileAdd)) pendingSlotSave = true;
+                        if (GUILayout.Button(new GUIContent("Save current", theme.SlotPlus, "Save everything selected now (brushed and color-picked areas, and picked faces" + (PaintAcrossCheckedMeshes ? ", on every checked mesh" : "") + ") as a new slot, named with the box above (empty: numbered). You can use it again on another texture map of the same material and mesh. Use Save project to keep it for next time."), theme.SlotTileAdd)) pendingSlotSave = true;
                         GUI.enabled = before;
                         GUILayout.Label(" ", theme.SlotName);
                     }

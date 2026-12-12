@@ -43,6 +43,7 @@ namespace ClothingFitPreview
             if (use) penSettingsOpen = GUILayout.Toggle(penSettingsOpen, new GUIContent("Settings", "Show what pen pressure changes and how it responds."), GUI.skin.button, GUILayout.Width(80));
             GUILayout.EndHorizontal();
             if (!use) return;
+            if (DrawingMode) GUILayout.Label(SolidDrawing ? "Pen pressure controls opacity." : "Pen pressure controls stroke thickness.", theme.MeshDetail);
             GUILayout.Label(new GUIContent(PenPressure.Status, "The bar shows the pen pressure right now."), theme.MeshDetail);
             Rect bar = GUILayout.GetRect(10, 6, GUILayout.ExpandWidth(true));
             if (Event.current.type == EventType.Repaint)
@@ -57,25 +58,28 @@ namespace ClothingFitPreview
                 GUI.color = old;
             }
             if (!penSettingsOpen) { GUI.enabled = previous; return; }
-            GUILayout.BeginHorizontal();
-            bool size = GUILayout.Toggle(PenPressure.Size, new GUIContent("Size", "Pressing harder makes the brush bigger, up to Brush size. Also used by Brush selection."));
-            bool strength = GUILayout.Toggle(PenPressure.Opacity, new GUIContent("Opacity", "Pressing harder makes the stroke more opaque, up to Stroke opacity."));
-            bool flow = GUILayout.Toggle(PenPressure.Flow, new GUIContent("Flow", "Pressing harder builds up paint faster, up to Flow."));
-            GUILayout.EndHorizontal();
-            if (size != PenPressure.Size || strength != PenPressure.Opacity || flow != PenPressure.Flow)
-            { PenPressure.Size = size; PenPressure.Opacity = strength; PenPressure.Flow = flow; PenPressure.MarkChanged(); }
+            if (!DrawingMode)
+            {
+                GUILayout.BeginHorizontal();
+                bool size = GUILayout.Toggle(PenPressure.Size, new GUIContent("Size", "Pressing harder makes the brush bigger, up to Brush size. Also used by Brush selection."));
+                bool strength = GUILayout.Toggle(PenPressure.Opacity, new GUIContent("Opacity", "Pressing harder makes the stroke more opaque, up to Stroke opacity."));
+                bool flow = GUILayout.Toggle(PenPressure.Flow, new GUIContent("Flow", "Pressing harder builds up paint faster, up to Flow."));
+                GUILayout.EndHorizontal();
+                if (size != PenPressure.Size || strength != PenPressure.Opacity || flow != PenPressure.Flow)
+                { PenPressure.Size = size; PenPressure.Opacity = strength; PenPressure.Flow = flow; PenPressure.MarkChanged(); }
+            }
             float value;
-            if (PenPressure.Size)
+            if (DrawingMode ? !SolidDrawing : PenPressure.Size)
             {
                 value = PaintSlider("Smallest size", PenPressure.MinimumSize * 100, 0, 100, "%", "Brush size at the lightest touch, as a share of Brush size.", theme, false) / 100;
                 if (value != PenPressure.MinimumSize) { PenPressure.MinimumSize = value; PenPressure.MarkChanged(); }
             }
-            if (PenPressure.Opacity)
+            if (DrawingMode ? SolidDrawing : PenPressure.Opacity)
             {
                 value = PaintSlider("Lowest opacity", PenPressure.MinimumOpacity * 100, 0, 100, "%", "Stroke opacity at the lightest touch, as a share of Stroke opacity.", theme, false) / 100;
                 if (value != PenPressure.MinimumOpacity) { PenPressure.MinimumOpacity = value; PenPressure.MarkChanged(); }
             }
-            if (PenPressure.Flow)
+            if (!DrawingMode && PenPressure.Flow)
             {
                 value = PaintSlider("Lowest flow", PenPressure.MinimumFlow * 100, 0, 100, "%", "Flow at the lightest touch, as a share of Flow.", theme, false) / 100;
                 if (value != PenPressure.MinimumFlow) { PenPressure.MinimumFlow = value; PenPressure.MarkChanged(); }

@@ -18,7 +18,7 @@ namespace ClothingFitPreview
 
     // A shared patch can be partitioned into local face lists for several
     // painting targets without generating a different brush on each target.
-    internal enum TexturePaintWrapMode { Legacy, DistanceRound, FlexibleImage, AutoImage }
+    internal enum TexturePaintWrapMode { Legacy, DistanceRound, FlexibleImage, AutoImage, Drawing }
 
     internal interface ITexturePaintWrapMap
     {

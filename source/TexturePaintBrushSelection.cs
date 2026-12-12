@@ -112,7 +112,7 @@ namespace ClothingFitPreview
                 dabs.Add(new SelectionDab { Hit = hit, Radius = worldRadius, View = camera.transform.position, Right = right, Up = up });
                 // By Claude (0.43.23): the 3D mirror also selects the other side.
                 TexturePaintSurface.Hit mirror;
-                if (showMirror && !PaintAcrossCheckedMeshes && surface.MirrorHit(hit, MirrorOrigin, MirrorNormal, worldRadius, out mirror) && (mirror.Point - hit.Point).sqrMagnitude > 1e-10f)
+                if (showMirror && !PaintAcrossCheckedMeshes && surface.MirrorBrushHit(hit, MirrorOrigin, MirrorNormal, worldRadius, out mirror, surface) && (mirror.Point - hit.Point).sqrMagnitude > 1e-10f)
                     dabs.Add(new SelectionDab { Hit = mirror, Radius = worldRadius, View = TexturePaintSurface.ReflectPoint(camera.transform.position, MirrorOrigin, MirrorNormal), Mirrored = true,
                         Right = TexturePaintSurface.ReflectDirection(right, MirrorNormal), Up = TexturePaintSurface.ReflectDirection(up, MirrorNormal) });
             }
@@ -204,7 +204,13 @@ namespace ClothingFitPreview
         // By Claude (0.43.18): selected faces always limit painting and Fill.
         // This replaces the old "Paint only selected faces" checkbox.
         private bool restrict { get { return surface != null && surface.SelectedFaces.Count > 0; } }
-        private void SyncFaceRestriction() { if (surface != null) surface.Restrict = restrict; }
+        private void SyncFaceRestriction()
+        {
+            // Tick also syncs the focused surface during queued painting. Keep
+            // its group restriction until the multi-mesh operation finishes.
+            if (surface != null && !(multiHistory != null && multiHistory.IsOpen && PaintAcrossCheckedMeshes))
+                surface.Restrict = restrict;
+        }
 
         private bool AnySelectionLimitsPainting
         {
@@ -212,10 +218,7 @@ namespace ClothingFitPreview
             {
                 if (restrict || (document != null && document.HasColorRestriction)) return true;
                 // By Claude (0.50.113): across meshes, a selection on any checked mesh lights Select area too.
-                if (PaintAcrossCheckedMeshes)
-                    foreach (var item in multiTargets)
-                        if ((item.Document != null && item.Document.HasColorRestriction) || (item.Surface != null && item.Surface.SelectedFaces.Count > 0)) return true;
-                return false;
+                return PaintAcrossCheckedMeshes && HasCheckedPaintSelection();
             }
         }
         private GUIContent SelectAreaToolContent()

@@ -180,12 +180,14 @@ namespace ClothingFitPreview
             toolsSection = true;
             if (toolsFloating && floatingMinimized) floatingRequest = FloatingWindowRequest.Restore;
             Message("Path stamp ready: " + name + ". " + (enabled ? "Add" : "Turn editing on, then add") +
-                " points on the model and choose Repeat along path.");
+                " points on the model or in the 2D view and choose Repeat along path.");
         }
 
-        private void EnsurePathRepeatLayers()
+        // By Claude (0.50.238): shownOnly = a 2D path, which paints only the texture shown in 2D.
+        private void EnsurePathRepeatLayers(bool shownOnly = false)
         {
-            var docs = PaintAcrossCheckedMeshes ? MultiSelectDocuments() : new List<TexturePaintDocument> { document };
+            bool across = PaintAcrossCheckedMeshes && !shownOnly;
+            var docs = across ? MultiSelectDocuments() : new List<TexturePaintDocument> { document };
             if (docs.Count == 0) throw new InvalidOperationException("Choose a visible paint target first.");
             var changes = new List<Action>();
             var destinations = new List<TexturePaintDocument>();
@@ -202,7 +204,7 @@ namespace ClothingFitPreview
             string name = brushShapeName;
             if (name.Length > 65) name = name.Substring(0,65);
             foreach (var doc in destinations) changes.Add(doc.PreparePathRepeatLayer(name + " (path)", pathResultOwner));
-            if (PaintAcrossCheckedMeshes) multiHistory.ApplyPreparedResizes(destinations, changes, HistoryDocument);
+            if (across) multiHistory.ApplyPreparedResizes(destinations, changes, HistoryDocument);
             else changes[0]();
             rename = document.Active.Name; layerRenaming = false;
         }

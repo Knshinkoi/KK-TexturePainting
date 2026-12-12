@@ -33,7 +33,9 @@ namespace ClothingFitPreview
             internal Renderer Renderer;
             internal Material Material;
             internal int Slot, Mode, Bits;
-            internal bool Canvas, Multiple, Alpha;
+            internal bool Canvas, Multiple, Alpha, LiningOnly, LiningBlocked;
+            internal byte[] LimitMask;
+            internal CanvasPaintLimit Limit;
             internal float Softness, Opacity, LiningMaximum;
             internal Color32 Ink;
             internal TexturePaintDocument Main, Companion;
@@ -58,14 +60,16 @@ namespace ClothingFitPreview
             if (MultiMeshPainting) AdoptCopiedMultiMaterials();
             Material material = SourceMaterial();
             if ((onCanvas && NeedsCanvasSurfaceCapture(false)) || (!groupedModel && paintOvertex1 && mode == 0 && !mainTransparency)) CaptureSurface();
-            if (MultiMeshPainting) SyncMultiRestrictions(); else SyncFaceRestriction();
+            if (groupedModel) SyncMultiRestrictions(); else SyncFaceRestriction();
             var settings = new DragPaintSettings {
                 Project = activeProject, Renderer = target, Material = material, Slot = slot, Main = document,
+                Limit = canvasPaintLimit, LimitMask = onCanvas ? GetCanvasPaintMask() : null,
                 Mode = mode, Alpha = mainTransparency, Bits = ChannelBits, Canvas = onCanvas, Multiple = MultiMeshPainting,
                 Softness = Mathf.Clamp(softness,0,2), Opacity = Mathf.Clamp01(opacity), Ink = onCanvas ? paintColor : WorldBrushColor,
-                LiningMaximum = !onCanvas && LiningTool && LiningPreferences.Enabled ? LiningPreferences.Millimeters * .001f : 0f
+                LiningMaximum = !onCanvas && LiningTool && LiningPreferences.Enabled ? LiningPreferences.Millimeters * .001f : 0f,
+                LiningOnly = !onCanvas && LiningTool && LiningPreferences.Only
             };
-            if (!groupedModel && material && PrepareCompanion())
+            if (!groupedModel && (!onCanvas || canvasPaintLimit != CanvasPaintLimit.Outside) && material && PrepareCompanion())
             {
                 settings.Companion = document.Companion;
                 settings.CompanionSurface = companionSurface;
@@ -88,7 +92,7 @@ namespace ClothingFitPreview
 
         private bool DragPaintSettingsCurrent(DragPaintSettings s)
         {
-            if (s == null || tool != 0 || !DragPaintSupported || s.Project != activeProject || s.Renderer != target ||
+            if (s == null || (s.Canvas && s.Limit != canvasPaintLimit) || tool != 0 || !DragPaintSupported || s.Project != activeProject || s.Renderer != target ||
                 s.Main != document || s.Material != SourceMaterial() || s.Slot != slot || s.Mode != mode ||
                 s.Alpha != mainTransparency || s.Multiple != MultiMeshPainting || (s.Companion != null && s.Companion != document.Companion)) return false;
             if (s.Targets != null)
@@ -109,6 +113,8 @@ namespace ClothingFitPreview
         {
             byte[] mask;
             if (!coverage.TryGetValue(s.Main, out mask) || mask == null) return;
+            if (s.LimitMask != null)
+                for (int i = 0; i < mask.Length; i++) if (s.LimitMask[i] == 0) mask[i] = 0;
             if (s.Companion != null)
             {
                 // The canvas layout pairs destination UVs with the main-image position, including subdivided overtex1 faces.
@@ -139,12 +145,12 @@ namespace ClothingFitPreview
             // A locked layer or a memory limit rejects this rectangle. The writer
             // rolls back the stroke, leaving the tool ready for the next drag.
             try { WriteDragPaintCoverage(coverage, settings, grouped, modelStroke); }
-            catch (InvalidOperationException ex) { Message("Drag paint: " + ex.Message); }
+            catch (InvalidOperationException ex) { Message("Drag fill: " + ex.Message); }
         }
 
         private void WriteDragPaintCoverage(Dictionary<TexturePaintDocument,byte[]> coverage, DragPaintSettings settings, bool grouped, bool modelStroke)
         {
-            if (!DragPaintSettingsCurrent(settings)) { Message("Drag paint cancelled because the painting target changed."); return; }
+            if (!DragPaintSettingsCurrent(settings)) { Message("Drag fill cancelled because the painting target changed."); return; }
             if (settings.Opacity <= 0) { Message("Stroke opacity is zero."); return; }
             if (coverage == null) { Message("The box missed the painting surface."); return; }
             foreach (var pair in coverage)
@@ -162,18 +168,24 @@ namespace ClothingFitPreview
                     throw new InvalidOperationException("Choose Paint on: Layer or Paint on: Mask consistently on the checked textures.");
                 owners.Add(doc == settings.Companion ? settings.Main : doc);
             }
-            if (owners.Count == 0) { Message("The box missed the painting surface."); return; }
+            if (owners.Count == 0)
+            {
+                if (settings.LiningBlocked) NoteSharedLining();
+                else if (settings.LiningOnly) NoteLiningMiss();
+                else Message("The box missed the painting surface.");
+                return;
+            }
             if (!grouped && (owners.Count != 1 || !owners.Contains(settings.Main)))
                 throw new InvalidOperationException("The checked painting targets changed. Draw the box again.");
             foreach (var doc in owners)
-                if (doc.InStroke) throw new InvalidOperationException("Finish the current stroke before using Drag paint.");
+                if (doc.InStroke) throw new InvalidOperationException("Finish the current stroke before using Drag fill.");
             try
             {
-                if (grouped) BeginCheckedPaintHistory(owners, "Drag paint", modelStroke);
+                if (grouped) BeginCheckedPaintHistory(owners, "Drag fill", modelStroke);
                 else
                 {
-                    settings.Main.BeginNamedStroke("Drag paint");
-                    if (modelStroke) settings.Main.SetSkinStrokeSeams(DirectSkinStrokeSeams(settings.Main));
+                    settings.Main.BeginNamedStroke("Drag fill");
+                    if (modelStroke || (settings.Canvas && settings.Limit == CanvasPaintLimit.Inside)) settings.Main.SetSkinStrokeSeams(DirectSkinStrokeSeams(settings.Main));
                 }
                 foreach (var pair in coverage)
                 {
@@ -192,7 +204,7 @@ namespace ClothingFitPreview
             NotePaintForPathUndo(); NoteToolbarColor();
             if (mode == ClothingMaskMode) DirtyClothingMaskPreview();
             nextMultiUpload = nextUpload = 0; lastInspect = -1;
-            Message("Drag paint finished.");
+            Message("Drag fill finished.");
         }
     }
 
@@ -200,7 +212,7 @@ namespace ClothingFitPreview
     {
         internal void PaintBoxPixels(byte[] coverage, Color32 ink, int bits, float opacity, bool erase)
         {
-            // A Drag paint rectangle supplies its final coverage once for each texel. Reuse the dab's ink math,
+            // A Drag fill rectangle supplies its final coverage once for each texel. Reuse the dab's ink math,
             // without its per-stamp accumulation arrays or repeated dirty notifications for the same tile.
             var layer = Active;
             if (stroke == null || stroke.Layer != ActiveLayer || layer.Locked || !layer.Visible) throw new InvalidOperationException("Choose a visible, editable layer.");

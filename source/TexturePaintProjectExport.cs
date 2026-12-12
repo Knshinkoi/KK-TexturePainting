@@ -167,7 +167,7 @@ namespace ClothingFitPreview
             if(exportPadding)
             {
                 if(row.Linked)note="overtex1 uses its own UV mapping.";
-                else if(exporting.Property==ClothingMaskProperty)note="Other clothing pieces can use the same color mask space.";
+                else if(exporting.Property==ClothingMaskProperty && !exporting.Identity.StartsWith("Material Color mask|",StringComparison.Ordinal))note="Other clothing pieces can use the same color mask space.";
                 else if(IsOverlayProperty(exporting.Property))
                 {
                     // By Claude (0.41.6): skin overlays reuse the seam data prepared for their preview.
@@ -230,8 +230,17 @@ namespace ClothingFitPreview
                     return ProjectSeamLayout(renderer, materialSlot, users[renderer][materialSlot], doc.Property, out ignored);
                 };
             string note;
+            var options = SeamOptions;
+            if (doc.Property == ClothingMaskProperty)
+            {
+                // A directly assigned mask uses its own material tiling and primary UVs.
+                // Reserve the footprints of other users, including sibling clothing pieces.
+                options.ProtectSameGarment = true;
+                options.PadAll = false;
+                options.OtherUvSets = true;
+            }
             uint[] pairs = TexturePaintGpuSeams.BuildWithSharedLayouts(edit.Renderer, edit.Slot, material, doc.Property,
-                doc.Width, doc.Height, layout, SeamOptions, out note, users, MultiOriginalMaterial, sharedLayout);
+                doc.Width, doc.Height, layout, options, out note, users, MultiOriginalMaterial, sharedLayout);
             // By Claude (0.44.3): the note's wording changed in 0.44.2; the export warning checked the old words.
             if(note.StartsWith("Padding skipped",StringComparison.Ordinal))warning=note;
             return pairs;

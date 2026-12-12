@@ -82,7 +82,7 @@ namespace ClothingFitPreview
                 DrawBrushSelector(theme);
                 GUILayout.EndVertical();
             }
-            if (!DragPainting) DrawPatternFill(theme); // By Claude (0.43.54): Seamless / Relief pattern fill (Paint tool)
+            DrawPatternFill(theme);
 
             if (tool == PathTool)
             {
@@ -99,70 +99,65 @@ namespace ClothingFitPreview
                 return;
             }
 
-            if (DragPainting)
-            {
-                GUILayout.BeginVertical(theme.ToolCard(1, accent));
-                GUILayout.Label("Drag paint", theme.ToolTitle(accent));
-                DrawTextureChannelOptions(theme);
-                if (!PaintingMask) DrawPaintColorChoice(theme);
-                PairBegin();
-                DrawOpacitySlider(theme, "Stroke opacity");
-                PairNext();
-                DrawSoftnessSlider(theme, "Softness", false);
-                PairEnd();
-                GUILayout.Label("Drag a box on the model or the 2D texture. Release to paint. Esc cancels.", theme.MeshDetail);
-                GUILayout.EndVertical();
-
-                GUILayout.BeginVertical(theme.ToolCard(2, accent));
-                GUILayout.Label("Stroke behavior", theme.ToolTitle(accent));
-                DrawLiningChip(theme, accent);
-                if (PaintAcrossCheckedMeshes)
-                {
-                    DrawMultiSelectionStatus(theme, accent);
-                    DrawCheckedAlphaToggle();
-                }
-                else
-                {
-                    DrawColorSelectionRestriction(theme);
-                    DrawFaceSelection(theme);
-                }
-                DrawContactPair(theme);
-                GUILayout.EndVertical();
-            }
-            else if (brushTool)
+            if (brushTool)
             {
                 GUILayout.BeginVertical(theme.ToolCard(1, accent));
                 GUILayout.Label(ToolTitle(tool), theme.ToolTitle(accent));
+                if (DrawingTool) DrawDrawingTools(theme);
                 DrawTextureChannelOptions(theme);
                 if (tool == CloneTool) DrawCloneOptions(theme); else DrawPaintColorChoice(theme); // By Claude (0.50.77)
-                PairBegin();
-                DrawBrushSizeSlider(theme, "Brush size");
-                PairNext();
-                DrawOpacitySlider(theme, tool == 4 ? "Smear strength" : tool == 5 ? "Blur strength" : "Stroke opacity");
-                PairEnd();
-                PairBegin();
-                if (tool == 5) DrawBlurAmountSlider(theme); // By Claude (0.43.55)
-                else if (tool != 4) DrawFlowSlider(theme, "Flow");
-                else DrawSoftnessSlider(theme, "Softness", false);
-                PairNext();
-                if (tool != 4) DrawSoftnessSlider(theme, "Softness", false);
-                PairEnd();
-                DrawToolNote(theme);
+                bool bucket = DrawingMode && drawMode == DrawMode.Bucket;
+                if (SolidDrawing)
+                {
+                    bool showSoftness = BrushUsesSoftness;
+                    if (showSoftness) PairBegin();
+                    DrawOpacitySlider(theme, tool == 1 ? "Erase opacity" : StretchDrawing ? "Stamp opacity" : "Fill opacity");
+                    if (showSoftness)
+                    {
+                        PairNext();
+                        DrawSoftnessSlider(theme, "Softness", false);
+                        PairEnd();
+                    }
+                }
+                else
+                {
+                    PairBegin();
+                    DrawBrushSizeSlider(theme, "Brush size");
+                    PairNext();
+                    DrawOpacitySlider(theme, tool == 4 ? "Smear strength" : tool == 5 ? "Blur strength" : "Stroke opacity");
+                    PairEnd();
+                    if (!BrushUsesSoftness) DrawFlowSlider(theme, "Flow");
+                    else
+                    {
+                        PairBegin();
+                        if (tool == 5) DrawBlurAmountSlider(theme); // By Claude (0.43.55)
+                        else if (tool != 4) DrawFlowSlider(theme, "Flow");
+                        else DrawSoftnessSlider(theme, "Softness", false);
+                        PairNext();
+                        if (tool != 4) DrawSoftnessSlider(theme, "Softness", false);
+                        PairEnd();
+                    }
+                    DrawToolNote(theme);
+                }
+                if (DrawingTool) DrawSprayOptions(theme);
                 GUILayout.EndVertical();
 
-                GUILayout.BeginVertical(theme.ToolCard(2, accent));
-                GUILayout.Label("Brush shape", theme.ToolTitle(accent));
-                toolChips = true;
-                try { DrawBrushSettings(theme); } finally { toolChips = false; }
-                GUILayout.EndVertical();
+                if (!SolidDrawing || StretchDrawing)
+                {
+                    GUILayout.BeginVertical(theme.ToolCard(2, accent));
+                    GUILayout.Label("Brush shape", theme.ToolTitle(accent));
+                    toolChips = true;
+                    try { DrawBrushSettings(theme); } finally { toolChips = false; }
+                    GUILayout.EndVertical();
+                }
 
                 GUILayout.BeginVertical(theme.ToolCard(2, accent));
                 GUILayout.Label("Stroke behavior", theme.ToolTitle(accent));
                 DrawStrokeChips(theme, accent);
+                if (LiningTool) DrawLiningChip(theme, accent);
                 if (tool == CloneTool && CloneMainColor && cloneHeal) DrawHealSettings(theme);
-                DrawSprayOptions(theme); // By Claude (0.43.96)
                 toolChips = true;
-                try { DrawPenPressure(theme); DrawWrapOptions(theme); } finally { toolChips = false; }
+                try { if (!bucket) DrawPenPressure(theme); DrawWrapOptions(theme); } finally { toolChips = false; }
                 if (PaintAcrossCheckedMeshes)
                 {
                     DrawMultiSelectionStatus(theme, accent); // By Claude (0.43.87)
@@ -316,6 +311,27 @@ namespace ClothingFitPreview
                 "At 0% the copied detail keeps its source color. Increase this to match the color around the destination brush edge. The blend mode is applied afterward.", theme, false) / 100f;
         }
 
+        // Guided image stamps carry their own edge alpha. A solid fill ignores
+        // the selected brush, while the bucket uses tolerance and padding.
+        private bool BrushUsesSoftness
+        {
+            get
+            {
+                if (!DrawingMode) return true;
+                if (drawMode == DrawMode.Bucket) return false;
+                return brushShape == null || (SolidDrawing && !StretchDrawing);
+            }
+        }
+
+        private string PenPressureTip
+        {
+            get
+            {
+                if (!DrawingMode) return "With a drawing tablet, pressing harder makes the brush bigger or stronger. A mouse always paints at full strength.";
+                return SolidDrawing ? "Press harder with the pen to increase opacity." : "Press harder with the pen to make the stroke thicker.";
+            }
+        }
+
         // The stroke switches as chips, in rows that fit the window.
         private void DrawStrokeChips(UiTheme theme, Color accent)
         {
@@ -326,35 +342,35 @@ namespace ClothingFitPreview
                 shown++;
                 if (shown % perRow == 0) { GUILayout.FlexibleSpace(); GUILayout.EndHorizontal(); GUILayout.BeginHorizontal(); }
             };
-            if (brushShape == null)
+            bool bucket = DrawingMode && drawMode == DrawMode.Bucket;
+            if (DrawingMode ? BrushUsesSoftness : brushShape == null)
             {
-                bool smooth = Chip(PaintEdgePreferences.Smooth, "Smooth edges", "Blend the round brush edge across about one texture pixel. Turn off for a sharper edge. Fine round strokes on the model keep the brush width and use partial coverage where texture pixels are larger than the brush radius.", theme, accent);
+                bool smooth = Chip(PaintEdgePreferences.Smooth, "Smooth edges", "Blend edges across about one texture pixel. Turn off for a sharper edge.", theme, accent);
                 if (smooth != PaintEdgePreferences.Smooth) PaintEdgePreferences.Smooth = smooth;
                 next();
             }
             wrapSurface = Chip(wrapSurface, "Wrap around surface", "Follow connected grooves and curves with round or image brushes, so the paint keeps going around folds and curved parts. More settings appear below while it is on. Starts off each game session.", theme, accent);
-            next();
-            bool pen = Chip(PenPressure.Enabled, "Pen pressure", "With a drawing tablet, pressing harder makes the brush bigger or stronger. A mouse always paints at full strength. Turn this off if your tablet behaves oddly.", theme, accent);
-            if (pen != PenPressure.Enabled) { PenPressure.Enabled = pen; PenPressure.MarkChanged(); PenPressure.SetListening(pen && active); }
-            next();
-            stabilized = Chip(stabilized, "Steady strokes", "Smooth out a shaky hand: the stroke follows the pointer a little behind it.", theme, accent);
-            next();
-            bool line = Chip(straight, "Straight lines", "Paint straight lines from where the stroke started.", theme, accent);
-            if (line != straight) { straight = line; if (line) sprayOn = false; }
-            next();
+            if (!bucket)
+            {
+                next();
+                bool pen = Chip(PenPressure.Enabled, "Pen pressure", PenPressureTip, theme, accent);
+                if (pen != PenPressure.Enabled) { PenPressure.Enabled = pen; PenPressure.MarkChanged(); PenPressure.SetListening(pen && active); }
+            }
+            if (!DrawingMode)
+            {
+                next();
+                stabilized = Chip(stabilized, "Steady strokes", "Smooth out a shaky hand by letting the stroke follow a little behind the pointer.", theme, accent);
+            }
+            if (!DrawingTool)
+            {
+                next();
+                straight = Chip(straight, "Straight lines", "Draw from the start of the stroke to the point where you release the mouse.", theme, accent);
+            }
             if (tool == CloneTool && CloneMainColor)
             {
+                next();
                 cloneHeal = Chip(cloneHeal, "Heal", "Copy the detail of the source and match the color around the edge of your brush. For a logo, make the brush wide enough to reach clean fabric around it.", theme, accent);
-                next();
             }
-            // By Claude (0.43.96): Spray, for Paint and Eraser.
-            if (tool == 0 || tool == 1)
-            {
-                bool spray = Chip(sprayOn, "Spray", "Hold the click to keep spraying small copies of the current brush (any shape) at random spots inside the brush circle, like a spray can. Holding still keeps adding dots; moving sprays along the way. The Spray settings appear below. Turns Straight lines off.", theme, accent);
-                if (spray != sprayOn) { sprayOn = spray; if (spray) straight = false; }
-                next();
-            }
-            if (DrawLiningChip(theme, accent)) next(); // By Claude (0.50.94)
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
         }

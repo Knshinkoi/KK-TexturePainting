@@ -111,7 +111,7 @@ namespace ClothingFitPreview
                     var point = piece.Positions[a] * bary.x + piece.Positions[b] * bary.y + piece.Positions[c] * bary.z;
                     return effect == BakeOmbre
                         ? BakeMore.OmbreValue(Vector3.Dot(point, frame.Axis), frame.AxisMin, frame.AxisMax, frame.OmbreStart, frame.OmbreEnd, frame.OmbreFlip)
-                        : BakeMore.WetValue(Vector3.Dot(point, frame.Up), frame.Lowest, frame.WetHeight, frame.WetEdge);
+                        : BakeMore.WetValue(Vector3.Dot(point, frame.Up), frame.Lowest, frame.WetHeight, frame.WetEdge, frame.WetHem, frame.WetHemExtra); // By Claude (0.50.247): + hem band
                 };
             }
             else

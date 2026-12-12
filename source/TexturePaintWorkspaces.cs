@@ -1,4 +1,4 @@
-﻿using GUILayout = ClothingFitPreview.ExplainedGUILayout;
+using GUILayout = ClothingFitPreview.ExplainedGUILayout;
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -21,7 +21,7 @@ namespace ClothingFitPreview
             foreach(DocumentEntry entry in documents.Values)
                 if(entry.Document!=null&&seen.Add(entry.Document))
                     bytes+=pixelsOnly?entry.Document.PixelBytes:entry.Document.EstimatedBytes;
-            return bytes + (pixelsOnly ? 0 : referenceBytes+RawChannelBytes()+SkinPlacementBytes()+NormalPlacementBytes()+SavedSelectionBytes()+MultiPreviewBytes()+ColorSelectionWorkspaceBytes()+BakeWorkspaceBytes()+InspectionUvCpuBytes()+PathLayerBrushBytes()+primaryCanvasLayout.Bytes+linkedCanvasLayout.Bytes);
+            return bytes + (pixelsOnly ? 0 : referenceBytes+RawChannelBytes()+SkinPlacementBytes()+NormalPlacementBytes()+SavedSelectionBytes()+SelectionMasterBytes()+MultiPreviewBytes()+ColorSelectionWorkspaceBytes()+BakeWorkspaceBytes()+InspectionUvCpuBytes()+PathLayerBrushBytes()+primaryCanvasLayout.Bytes+linkedCanvasLayout.Bytes+(canvasLimitCache==null?0:canvasLimitCache.Mask.LongLength));
         }
         private void EnsureDocumentBudget(int width,int height)
         {EnsureDocumentBudget(width,height,true);}
