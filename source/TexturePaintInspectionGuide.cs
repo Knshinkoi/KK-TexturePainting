@@ -112,7 +112,7 @@ namespace ClothingFitPreview
                 Array.IndexOf(GuideProperties, property) >= 0 || UsesHairGlossShaderMapping(material, property)) return false;
             if (!needsImage) return true;
             Texture image = AssignedPaintTexture(material, property);
-            return image && (image is Texture2D || image is RenderTexture) && image.width <= 4096 && image.height <= 4096;
+            return image && (image is Texture2D || image is RenderTexture); // By Claude (0.50.276): a guide is reduced anyway
         }
 
         private void DrawInspectionGuideOption(UiTheme theme)

@@ -25,7 +25,19 @@ cbuffer Parameters : register(b0) {
     float2 DrawingEnd,DrawingBend;
     float DrawingKind,DrawingFilled,PenRadius,UnitsPerPixel;
     float StampStep,StampAngle,ProjectionDepth,PenAspect;
+    // By Claude (0.50.277): the painter's own fade. x is 0 for the built-in smooth fade.
+    // Each entry holds the weight at i/64 of the way across the fade and the step to the next one.
+    uint4 FalloffInfo;
+    float4 FalloffTable[64];
 };
+// t: 0 where the soft edge starts, 1 at the brush edge.
+float FalloffCurve(float t) {
+    precise float at=t*64.f;
+    uint i=min((uint)at,63u);
+    float2 entry=FalloffTable[i].xy;
+    precise float weight=entry.x+(at-(float)i)*entry.y;
+    return weight;
+}
 StructuredBuffer<Triangle> Triangles:register(t0);
 StructuredBuffer<uint2> Before:register(t1);
 StructuredBuffer<uint> Original:register(t2);
@@ -656,7 +668,7 @@ float RoundHeight(float distance) {
     if(distance>=1)return 0;
     if((uint)Reserved3&1u)return sqrt(max(0,1-distance*distance));
     float soft=max(.02f,Softness),t=saturate((distance-(1-soft))/soft);
-    return 1-t*t*(3-2*t);
+    return FalloffInfo.x!=0?FalloffCurve(t):1-t*t*(3-2*t);
 }
 float RoundDirectionalGradient(Triangle tri,float3 bary,float3 worldPoint,float3 direction) {
     float len=length(direction);if(len<1e-12f)return 0;
@@ -705,7 +717,7 @@ float StableRoundSample(Triangle tri,float3 bary,bool wrap,bool surfaceGate,bool
     if(square>Radius*Radius)return 0.f;
     distance=sqrt(square)/Radius;
     float t=saturate((distance-(1.f-Softness))/max(Softness,1e-20f));
-    return Softness<=.001f?1.f:1.f-t*t*(3.f-2.f*t);
+    return Softness<=.001f?1.f:FalloffInfo.x!=0?FalloffCurve(t):1.f-t*t*(3.f-2.f*t);
 }
 float StableRoundCoverage(Triangle tri,float3 centerBary,float2 uv,float3 center,
     float3 worldDx,float3 worldDy,bool wrap,bool surfaceGate,bool metricRound) {
@@ -826,7 +838,7 @@ float DrawingCoverage(float2 p,out float2 tip,float pixelSize) {
     float aa=pixelSize>0?saturate(.5f-edge/max(.00001f,pixelSize)):(edge<=0?1:0);
     if(Softness<=.001f)return aa;
     float fade=max(.001f,extent*(DrawingFilled==1?min(1,Softness):Softness));
-    float weight=1-smoothstep(-fade,0,edge-.5f*pixelSize);
+    float weight=FalloffInfo.x!=0?FalloffCurve(saturate((edge-.5f*pixelSize+fade)/fade)):1-smoothstep(-fade,0,edge-.5f*pixelSize);
     if(DrawingFilled==1 && Softness>1)weight=pow(saturate(weight),Softness);
     return min(weight,aa);
 }
@@ -949,13 +961,13 @@ bool Evaluate(Triangle tri,uint index,bool checkVisibility,out uint pixel,out fl
             evaluatedDistance=distance;
             float shifted=distance-.5f*edgeWidth;
             float t=saturate((shifted-(1.f-Softness))/max(Softness,1e-20f));
-            feather=min(Softness<=.001f?1.f:1.f-(-2.f*t*t*t+3.f*t*t),saturate((1.f-distance)/max(edgeWidth,1e-6f)+.5f));
+            feather=min(Softness<=.001f?1.f:FalloffInfo.x!=0?FalloffCurve(t):1.f-(-2.f*t*t*t+3.f*t*t),saturate((1.f-distance)/max(edgeWidth,1e-6f)+.5f));
         } else {
         if(distance>1)return false;
         evaluatedDistance=distance;
         precise float edgeNumerator=distance-(1.f-Softness);
         precise float t=saturate(preciseEdge?RoundedDivide(edgeNumerator,Softness):edgeNumerator/max(Softness,1e-20f));
-        feather=Softness<=.001f?1.f:1.f-(-2.f*t*t*t+3.f*t*t);
+        feather=Softness<=.001f?1.f:FalloffInfo.x!=0?FalloffCurve(t):1.f-(-2.f*t*t*t+3.f*t*t);
         }
         }
         brushLocal=local/Radius;
@@ -1067,7 +1079,7 @@ float NormalHeight(float2 p,Triangle tri,bool key){
 #endif
  float d=(Flags&2u)?max(abs(p.x),abs(p.y)):length(p);if(d>=1)return 0;
  float soft=max(.02f,Softness),v=saturate((d-(1-soft))/soft);
- float h=!(Flags&2u)&&((uint)Reserved3&1u)?sqrt(max(0,1-d*d)):1-v*v*(3-2*v);
+ float h=!(Flags&2u)&&((uint)Reserved3&1u)?sqrt(max(0,1-d*d)):FalloffInfo.x!=0?FalloffCurve(v):1-v*v*(3-2*v);
  if(Flags&2u){h*=SampleShape(p,tri.shapeLod);if(((uint)Reserved3&2u)&& (Flags&64u)){uint c=SampleBrushColor(p,tri.shapeLod);float lum=dot(float3(Byte(c,0),Byte(c,1),Byte(c,2)),float3(.2126f,.7152f,.0722f))/255.f;if((uint)Reserved3&4u){if(!key)h*=lum*2-1;}else h*=lum;}}
  return h;
 }

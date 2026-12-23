@@ -5,9 +5,9 @@ using UnityEngine;
 namespace ClothingFitPreview
 {
     // By Claude (0.50.238): the Path tool in the 2D view (user request: "all the path tool features
-    // that work in 3D should work in 2D too"). There is only ever one path: starting one in the 2D
-    // view replaces a path on the model and the other way round (one Clear path button; Ctrl+Z
-    // brings the old path back). A 2D path lies on the texture (0-1 UV), so it follows any texture
+    // that work in 3D should work in 2D too"). A path is either on the model or in the 2D view; since
+    // 0.50.284 clicking in the other place starts a new path and keeps the old one in the Paths
+    // list. A 2D path lies on the texture (0-1 UV), so it follows any texture
     // of the material shown in 2D and is cleared when another mesh or material is shown. Points,
     // diamonds, closing, Shift+click, Backspace, Undo/Redo, Smooth corners and the path colors work
     // as on the model. Stroke path paints the texture shown in 2D like a 2D brush stroke (2D brush
@@ -16,9 +16,6 @@ namespace ClothingFitPreview
     internal sealed partial class TexturePaintingPanel
     {
         private bool pathDragOnCanvas;
-        private Renderer flatPathRenderer;
-        private int flatPathSlot = -1;
-        private Material flatPathMaterial;
         private Rect lastCanvasImage;               // the texture's rectangle in the 2D view, as last drawn
         // By Claude (0.50.239): handles are picked within this many screen pixels in the 2D view, nearest first.
         private const float FlatPathPickRadius = 14f;
@@ -31,25 +28,6 @@ namespace ClothingFitPreview
             if (image.width >= 16f && image.height >= 16f) lastCanvasImage = image;
         }
         private readonly List<Vector3> flatPathLine = new List<Vector3>();
-
-        private bool FlatPathOwnedHere
-        {
-            get { return target && target == flatPathRenderer && slot == flatPathSlot && LookupOriginalMaskMaterial(target, slot) == flatPathMaterial; }
-        }
-
-        private void NoteFlatPathOwner()
-        {
-            flatPathRenderer = target; flatPathSlot = slot; flatPathMaterial = LookupOriginalMaskMaterial(target, slot);
-        }
-
-        // From ValidatePath for a 2D path.
-        private bool ValidateFlatPath()
-        {
-            if (document == null || !target || FlatPathOwnedHere) return true; // between targets: decided once one is shown
-            paintPath.Clear(); pathDragOnCanvas = false; EndPathDrag(); ClearPathHistory();
-            Message("The 2D path was cleared because another mesh or material is shown in 2D now.");
-            return false;
-        }
 
         private static Vector2 FlatPathGui(Vector2 uv, Rect image)
         {
@@ -120,12 +98,12 @@ namespace ClothingFitPreview
                 e.Use(); return;
             }
             if (!image.Contains(e.mousePosition)) return;
-            if (paintPath.Flat && paintPath.Closed) { Message("This path is closed. Use Clear path to start a new one, or drag its points and diamonds to change it."); e.Use(); return; }
-            bool replacing = paintPath.Points.Count > 0 && !paintPath.Flat;
+            if (paintPath.Flat && paintPath.Closed) { Message("This path is closed. Use New path to draw another one, or drag its points and diamonds to change it."); e.Use(); return; }
+            bool elsewhere = paintPath.Points.Count > 0 && !paintPath.Flat; // By Claude (0.50.284): the path on the model is kept
+            if (!RoomForPath(elsewhere || Paths.Chosen == null)) { e.Use(); return; }
             RecordPathEdit();
-            if (replacing) { paintPath.Clear(); Message("The path on the model was replaced by a new path in the 2D view. " + PaintUndoShortcut.Label + " brings it back."); }
-            if (paintPath.Points.Count == 0) NoteFlatPathOwner();
-            paintPath.Add(PaintPathPoint.FromUv(CanvasPreviewGeometry.ToUv(e.mousePosition, image)));
+            if (elsewhere) StartPathElsewhere("in the 2D view"); else EnsurePathEntry();
+            paintPath.Add(PathPointAt(CanvasPreviewGeometry.ToUv(e.mousePosition, image)));
             e.Use();
         }
 
@@ -133,7 +111,7 @@ namespace ClothingFitPreview
         {
             bool anchor = pathDragKind == 1;
             if (anchor ? pathDragIndex < 0 || pathDragIndex >= paintPath.Points.Count : pathDragIndex < 0 || pathDragIndex >= paintPath.SegmentCount) return;
-            var moved = PaintPathPoint.FromUv(CanvasPreviewGeometry.ToUv(mouse, image));
+            var moved = PathPointAt(CanvasPreviewGeometry.ToUv(mouse, image));
             if (!pathDragRecorded) { RecordPathEdit(); pathDragRecorded = true; }
             // Points are replaced, never changed in place, so Undo states keep their copies.
             if (anchor) paintPath.Points[pathDragIndex] = moved;
@@ -153,12 +131,15 @@ namespace ClothingFitPreview
         private void DrawFlatPathOverlay(Rect viewport, Rect image, Vector2 pointer)
         {
             NoteCanvasImage(image, Event.current); // By Claude (0.50.239)
-            if (!paintPath.Flat || document == null || image.width <= 0 || image.height <= 0 || !ValidatePath()) return;
+            if (document == null || image.width <= 0 || image.height <= 0) return;
+            bool ready = ValidatePath(); // By Claude (0.50.284)
             Rect visible = Rect.MinMaxRect(Mathf.Max(viewport.xMin, image.xMin), Mathf.Max(viewport.yMin, image.yMin),
                 Mathf.Min(viewport.xMax, image.xMax), Mathf.Min(viewport.yMax, image.yMax));
             if (visible.width <= 0 || visible.height <= 0) return;
             LoadPathColors();
             float aspect = (float)document.Width / document.Height;
+            DrawOtherFlatPaths(visible, image, aspect); // By Claude (0.50.284)
+            if (!ready || !paintPath.Flat) return;
             // About one line piece every 6 screen pixels.
             if (FlatPathPolyline(aspect, 6f / image.height, flatPathLine))
             {

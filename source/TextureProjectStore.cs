@@ -421,6 +421,7 @@ namespace ClothingFitPreview
                 TryDeleteFile(Path.Combine(folder, AutosavePreferenceFile));
                 if (Current.SelectionPayload != Guid.Empty) TryDeleteFile(SelectionPath(folder, Current.SelectionPayload));
                 TextureProjectUvStore.Delete(folder);
+                TextureProjectPathStore.Delete(folder); // By Claude (0.50.284)
             }
 
             public void Dispose()

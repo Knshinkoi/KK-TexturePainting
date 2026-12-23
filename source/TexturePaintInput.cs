@@ -521,7 +521,9 @@ namespace ClothingFitPreview
                     if(PaintAcrossCheckedMeshes){BeginMultiStroke();BeginStampFitStroke();}
                     else {PrepareCompanion(); BeginModelPaintStroke();}
                     if (only) ApplyLiningProtection(PaintAcrossCheckedMeshes);
-                    imageStrokeSpacing.Reset(); gesture = true; paintHotControl = control; GUIUtility.hotControl = control; finishStroke = false; lineStart = lastStrokePoint = e.mousePosition; PenStrokeStart(); if (Spraying) SprayBegin(lastStrokePoint); else if (!StraightStroke) QueueStamp(lastStrokePoint);
+                    imageStrokeSpacing.Reset(); gesture = true; paintHotControl = control; GUIUtility.hotControl = control; finishStroke = false; lineStart = lastStrokePoint = e.mousePosition;
+                    if (Spraying) SprayBegin(lastStrokePoint);
+                    else { PenStrokeStart(lastStrokePoint); if (!StraightStroke) QueueStamp(lastStrokePoint); }
                 });
                 e.Use(); return;
             }
@@ -536,7 +538,8 @@ namespace ClothingFitPreview
                 else if (Spraying) sprayPointer = e.mousePosition; // By Claude (0.43.96): Tick sprays around it
                 else if (!StraightStroke && jobs.Count < 96)
                 {
-                    Vector2 next = stabilized ? Vector2.Lerp(lastStrokePoint, e.mousePosition, .45f) : e.mousePosition;
+                    Vector2 next = FollowStroke(e.mousePosition);
+                    if (SmoothingStroke && (next - lastStrokePoint).sqrMagnitude < .0001f) { e.Use(); return; }
                     Attempt(delegate { QueueLine(lastStrokePoint, next); lastStrokePoint = next; });
                 }
                 e.Use();
@@ -733,7 +736,13 @@ namespace ClothingFitPreview
             Vector2 mouse = Event.current.mousePosition;
             if (drawing != null)
             {
-                if (!drawing.Canvas) DrawCurveHandle();
+                if (!drawing.Canvas)
+                {
+                    DrawCurveHandle();
+                    if (LiningTool && !inputSuspended && !AltKey.Held && !HasPendingConfirmation &&
+                        !PointerOverPaintUi(mouse) && !TextureTextFocused())
+                        DrawSideLabel(mouse,false,false);
+                }
                 return;
             }
             if (DrawProjectionHandles(camera, mouse)) { hasHover = hasMirroredHover = false; return; } // By Claude (0.50.167)
@@ -802,10 +811,17 @@ namespace ClothingFitPreview
             // The mirror guide is drawn once in RenderMirrorPlane against scene
             // depth. GUI lines here would redraw its edges through the character.
         }
-        private void DrawWorldLine(Camera camera, Vector3 a, Vector3 b, Color color)
+        private Vector2 WrappedCursorOffset(Camera camera, TexturePaintSurface owner, Vector3 center, bool mirrored)
+        {
+            if (mirrored || displacedSurface == null || displacedSurface != owner || Event.current == null)
+                return Vector2.zero;
+            Vector3 projected = camera.WorldToScreenPoint(center);
+            return Event.current.mousePosition - new Vector2(projected.x, Screen.height-projected.y);
+        }
+        private void DrawWorldLine(Camera camera, Vector3 a, Vector3 b, Color color, Vector2 shift)
         {
             Vector3 sa = camera.WorldToScreenPoint(a), sb = camera.WorldToScreenPoint(b); if (sa.z <= 0 || sb.z <= 0) return;
-            Line(new Vector2(sa.x, Screen.height-sa.y), new Vector2(sb.x, Screen.height-sb.y), color, 1);
+            Line(new Vector2(sa.x, Screen.height-sa.y)+shift, new Vector2(sb.x, Screen.height-sb.y)+shift, color, 1);
         }
         private void Circle(Vector2 center, float size, Color color, float thickness)
         {

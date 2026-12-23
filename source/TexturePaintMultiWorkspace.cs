@@ -76,14 +76,15 @@ namespace ClothingFitPreview
         {
             if (!material || !material.HasProperty(property)) return "This material has no " + property + " slot.";
             var image = AssignedPaintTexture(material, property);
-            if (!image) return "No image assigned to " + property + ".";
+            // By Claude (0.50.275): user request. An empty slot is fine: it opens on a white canvas,
+            // like the empty built-in slots. Callers that must read an image check for one themselves.
+            if (!image) return null;
             var rendered = image as RenderTexture;
             if (!(image is Texture2D) && (!rendered || rendered.dimension != UnityEngine.Rendering.TextureDimension.Tex2D))
                 return property + " is not a 2D texture.";
             if (rendered && (!rendered.IsCreated() || rendered.format == RenderTextureFormat.Depth || rendered.format == RenderTextureFormat.Shadowmap))
                 return property + " has no readable color image.";
             if (image.width < 1 || image.height < 1) return property + " has no image pixels.";
-            if (image.width > 4096 || image.height > 4096) return property + " exceeds the 4096-pixel painting limit.";
             return null;
         }
         private bool MultiPaintsMainColor { get { return multiMode == 0 && !mainTransparency; } }
@@ -163,7 +164,6 @@ namespace ClothingFitPreview
             Texture tex=AssignedPaintTexture(material,property);
             if (multiMode==HairGlossMode) return HairGlossSourceProblem(tex);
             if (tex && !(tex is Texture2D || tex is RenderTexture)) return "This "+Modes[multiMode]+" image cannot be read for painting.";
-            if (tex && (tex.width>4096 || tex.height>4096)) return "This image exceeds the 4096-pixel painting limit.";
             return null;
         }
 
@@ -265,12 +265,15 @@ namespace ClothingFitPreview
             multiGpuStatus="";
             InvalidateMultiOccluders(true);
             multiTargets.Clear();
+            leftOutFaces.Clear(); // By Claude (0.50.297)
             multiMaskLookups.Clear();
             multiPaintEnabled=false;emptyViewReason=null;viewEditsRevision=-1;
         }
 
         private void SetMultiTarget(Renderer piece,int index,bool selected)
         {
+            // By Claude (0.50.276): checking a material whose image is too large asks first.
+            if(selected && !ChangingCheckedTargetsBlocked && AskToReduce(new List<Texture>{LargeTextureWaiting(piece,index,multiMode)},delegate{SetMultiTarget(piece,index,true);},null))return;
             SetTargetMembership(piece,index,selected);
             FollowChangedCheck(piece,index,selected);
         }
@@ -354,9 +357,11 @@ namespace ClothingFitPreview
             // By Claude (0.43.87): a texture with a selected area can be checked; painting stays inside it.
             if(entry==null)
             {
-                int width=tex?tex.width:1024,height=tex?tex.height:1024;
+                int width=1024,height=1024;
+                if(tex){CheckLargeTexture(tex);WorkingSize(tex,out width,out height);} // By Claude (0.50.276)
+                else UnassignedStartSize(property,material,out width,out height); // By Claude (0.50.290)
                 EnsureDocumentBudget(width,height);
-                byte[] pixels=tex?ReadPaintPixels(tex):CreateUnassignedTextureBase(property,width,height);
+                byte[] pixels=tex?ReadPaintPixels(tex,width,height):UnassignedStart(property,material,out width,out height);
                 var working=new TexturePaintDocument(width,height,pixels,MaterialIdentity(piece,index,material),property,true);
                 RegisterDocumentBudget(working);
                 entry=new DocumentEntry{Document=working,Renderer=piece,Slot=index,MainSource=multiMode==0?tex:null};

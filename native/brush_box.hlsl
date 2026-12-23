@@ -30,6 +30,8 @@ cbuffer Parameters:register(b0) {
     int4 rects[4];
     float4 paintRect;
     float softness;
+    uint customFalloff; // By Claude (0.50.277): as FalloffInfo.x and FalloffTable in paint_compute.hlsl
+    float4 falloffTable[64];
 };
 
 int address(int p,int size,bool repeatUV)
@@ -102,7 +104,12 @@ void Model(uint gid:SV_GroupID,uint lane:SV_GroupIndex)
     float2 size=paintRect.zw-paintRect.xy;
     float d=saturate(2*min(edge.x,edge.y)/(min(size.x,size.y)*min(softness,1)));
     float smooth=d*d*(3-2*d);
-    uint weight=(uint)floor(255*(softness<=1?smooth:pow(smooth,softness))+.5);
+    if(customFalloff){
+        float at=(1-d)*64;
+        uint i=min((uint)at,63u);
+        smooth=falloffTable[i].x+(at-(float)i)*falloffTable[i].y;
+    }
+    uint weight=(uint)floor(255*(softness<=1?smooth:pow(saturate(smooth),softness))+.5);
     // Several slots can cover the same texel. Keep its strongest impression.
     uint at=r.wordOffset+(pixel>>2),shift=(pixel&3u)*8u,bits=255u<<shift;
     uint seen=result[at],previous;

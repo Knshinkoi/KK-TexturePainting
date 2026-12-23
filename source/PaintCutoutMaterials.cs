@@ -13,6 +13,7 @@ namespace ClothingFitPreview
             internal byte Minimum=255;
             internal Texture Source;
             internal int Width,Height;
+            internal long Version; // By Claude (0.50.282): of an image that is updated in place
         }
         private sealed class CutoutBinding
         {
@@ -35,7 +36,7 @@ namespace ClothingFitPreview
 
         private void ClearPaintCutouts()
         {
-            cutoutImages.Clear();cutoutBindings.Clear();mainAlphaBindings.Clear();combinedCutouts.Clear();
+            cutoutImages.Clear();cutoutBindings.Clear();mainAlphaBindings.Clear();combinedCutouts.Clear();coverAlphaBindings.Clear();
             if(surface!=null && surface.Surface!=null)surface.Surface.Cutout=null;
             foreach(var member in multiTargets)
                 if(member.Surface!=null && member.Surface.Surface!=null)member.Surface.Surface.Cutout=null;
@@ -79,8 +80,10 @@ namespace ClothingFitPreview
             if(!material || !material.HasProperty("_MainTex"))return 0f;
             string name=material.shader?material.shader.name:"";
             if(name!=null && name.IndexOf("alpha",StringComparison.OrdinalIgnoreCase)>=0)return MainAlphaVisible;
-            if(string.Equals(material.GetTag("RenderType",false,""),"Transparent",StringComparison.OrdinalIgnoreCase))return MainAlphaVisible;
-            if(!material.HasProperty("_Cutoff"))return 0f;
+            string type=material.GetTag("RenderType",false,"");
+            if(string.Equals(type,"Transparent",StringComparison.OrdinalIgnoreCase))return MainAlphaVisible;
+            // By Claude (0.50.282): a cutout shader whose cutoff has another name still cuts holes.
+            if(!material.HasProperty("_Cutoff"))return string.Equals(type,"TransparentCutout",StringComparison.OrdinalIgnoreCase)?MainAlphaVisible:0f;
             float cutoff=material.GetFloat("_Cutoff");
             if(float.IsNaN(cutoff))return MainAlphaVisible;
             if(cutoff>=.999f)return 1.01f;
@@ -100,21 +103,31 @@ namespace ClothingFitPreview
             return image is Texture2D;
         }
 
-        private CutoutImage CutoutPixels(Texture image,CutoutChannels channels)
+        private CutoutImage CutoutPixels(Texture image,CutoutChannels channels,long version)
         {
             long imageKey=((long)image.GetInstanceID()<<32)|(uint)channels;
             CutoutImage pixels;
-            if(!cutoutImages.TryGetValue(imageKey,out pixels) || pixels.Source!=image || pixels.Width!=image.width || pixels.Height!=image.height)
+            if(!cutoutImages.TryGetValue(imageKey,out pixels) || pixels.Source!=image || pixels.Width!=image.width || pixels.Height!=image.height || pixels.Version!=version)
             {
+                CutoutImage before=pixels;
                 // Unreadable images remain solid. Remember failed reads too so the
                 // next mouse event never retries a synchronous GPU copy in a loop.
                 try { pixels=ReadCutoutImage(image,channels); }
                 catch(UnityException) { pixels=new CutoutImage(); }
                 catch(ArgumentException) { pixels=new CutoutImage(); }
-                pixels.Source=image;pixels.Width=image.width;pixels.Height=image.height;
+                // Painting color only leaves the holes as they were: the same array keeps every map built from it.
+                if(before!=null && SameCoverage(before.Coverage,pixels.Coverage))pixels.Coverage=before.Coverage;
+                pixels.Source=image;pixels.Width=image.width;pixels.Height=image.height;pixels.Version=version;
                 cutoutImages[imageKey]=pixels;
             }
             return pixels;
+        }
+
+        internal static bool SameCoverage(byte[] a,byte[] b)
+        {
+            if(a==null || b==null || a.Length!=b.Length)return false;
+            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
+            return true;
         }
 
         private PaintCutout ResolveMainAlphaCutout(Renderer renderer,int slot,Mesh mesh,Material material,Vector2[] rawUv0)
@@ -122,7 +135,7 @@ namespace ClothingFitPreview
             if(!renderer || !mesh)return null;
             var image=AssignedPaintTexture(material,"_MainTex");
             if(!UsableCutoutImage(image))return null;
-            CutoutImage pixels=CutoutPixels(image,CutoutChannels.Alpha);
+            CutoutImage pixels=CutoutPixels(image,CutoutChannels.Alpha,CutoutVersion(renderer,slot,"_MainTex",image));
             float threshold=MainAlphaThreshold(material);
             if(pixels.Coverage==null || pixels.Minimum/255f>=threshold)return null;
             return BindCutout(mainAlphaBindings,renderer,slot,mesh,material,"_MainTex",rawUv0,image,pixels,threshold);
@@ -138,29 +151,9 @@ namespace ClothingFitPreview
             CombinedCutout cached;
             if(combinedCutouts.TryGetValue(key,out cached) && ReferenceEquals(cached.Main,main) && ReferenceEquals(cached.Mask,mask))
                 return cached.Result;
-            PaintCutout result=mask;
-            Vector2 mainScale=material.GetTextureScale("_MainTex"),mainOffset=material.GetTextureOffset("_MainTex");
-            Vector2 maskScale=material.GetTextureScale(CutoutMaskProperty),maskOffset=material.GetTextureOffset(CutoutMaskProperty);
-            bool aligned=!main.Repeat && Mathf.Abs(mainScale.x)>1e-6f && Mathf.Abs(mainScale.y)>1e-6f && main.UV.Length==mask.UV.Length;
-            if(aligned)
-                foreach(var uv in main.UV)
-                    if(uv.x<-.0001f || uv.x>1.0001f || uv.y<-.0001f || uv.y>1.0001f) { aligned=false; break; }
-            if(aligned)
-            {
-                var coverage=new byte[main.Coverage.Length];
-                for(int y=0;y<main.Height;y++)
-                {
-                    float v=((y+.5f)/main.Height-mainOffset.y)/mainScale.y*maskScale.y+maskOffset.y;
-                    for(int x=0;x<main.Width;x++)
-                    {
-                        int i=y*main.Width+x;
-                        if(main.Coverage[i]==0)continue;
-                        float u=((x+.5f)/main.Width-mainOffset.x)/mainScale.x*maskScale.x+maskOffset.x;
-                        if(mask.VisibleAt(u,v))coverage[i]=main.Coverage[i];
-                    }
-                }
-                result=new PaintCutout(main.UV,coverage,main.Width,main.Height,main.Repeat,main.PointFilter,main.Threshold);
-            }
+            // By Claude (0.50.282): a repeating texture no longer loses its transparency here.
+            PaintCutout result=PaintCutoutMerge.Combine(main,mask,material.GetTextureScale("_MainTex"),material.GetTextureOffset("_MainTex"),
+                material.GetTextureScale(CutoutMaskProperty),material.GetTextureOffset(CutoutMaskProperty)) ?? mask;
             combinedCutouts[key]=new CombinedCutout{Main=main,Mask=mask,Result=result};
             return result;
         }
@@ -169,7 +162,7 @@ namespace ClothingFitPreview
         // targets in place). Read them again whenever multi-mesh painting restarts.
         private void ForgetMainAlphaCutouts()
         {
-            mainAlphaBindings.Clear();combinedCutouts.Clear();
+            mainAlphaBindings.Clear();combinedCutouts.Clear();coverAlphaBindings.Clear();
             var stale=new List<long>();
             foreach(var key in cutoutImages.Keys)
                 if((uint)key==(uint)CutoutChannels.Alpha)stale.Add(key);
@@ -187,7 +180,7 @@ namespace ClothingFitPreview
             float threshold;
             CutoutChannels channels;
             if(!TryMaskCutoutRule(material,image.filterMode==FilterMode.Point,out channels,out threshold))return null;
-            CutoutImage pixels=CutoutPixels(image,channels);
+            CutoutImage pixels=CutoutPixels(image,channels,CutoutVersion(renderer,slot,CutoutMaskProperty,image));
             if(pixels.Coverage==null || pixels.Minimum/255f>=threshold)return null;
             return BindCutout(cutoutBindings,renderer,slot,mesh,material,CutoutMaskProperty,rawUv0,image,pixels,threshold);
         }

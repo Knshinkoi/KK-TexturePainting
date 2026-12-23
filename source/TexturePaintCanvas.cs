@@ -238,9 +238,12 @@ namespace ClothingFitPreview
             {
                 if(canvasInside)
                 {
-                    Vector2 next=stabilized&&!release?Vector2.Lerp(canvasLast,point,.45f):point;
-                    if(Vector2.Distance(canvasLast,next)>.01f)QueueCanvasLine(image,canvasLast,next,false);
-                    canvasLast=next;
+                    Vector2 next=release?point:FollowStroke(point);
+                    if(Vector2.Distance(canvasLast,next)>.01f)
+                    {
+                        QueueCanvasLine(image,canvasLast,next,false);
+                        canvasLast=next;
+                    }
                 }
                 else {canvasLast=point;canvasSpacing.Reset();QueueCanvasLine(image,point,point,true);}
             }
@@ -282,7 +285,8 @@ namespace ClothingFitPreview
         {
             canvasPointer=to;
             NoteCloneCanvasPointer(InspectionUv(to,image)); // By Claude (0.50.77)
-            float penFrom,penTo;PenSegment(initial,out penFrom,out penTo); // By Claude (0.43.22)
+            if(initial)PenStrokeStart(from);
+            float penFrom,penTo;PenSegment(initial,out penFrom,out penTo);
             float spacedRadius=radius*PenSpacingScale(penFrom,penTo);
             float length=Vector2.Distance(from,to);
             bool custom=brushShape!=null;

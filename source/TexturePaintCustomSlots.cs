@@ -19,7 +19,13 @@ namespace ClothingFitPreview
         private float customSlotTabY, guideSlotButtonY;
         private const int VisibleSlotRows = 7;
         private string slotSearch = "";
-        private readonly List<int> filteredSlots = new List<int>();
+        // By Claude (0.50.291): what the list shows while searching: opened slots and the other ones this material has.
+        private struct SlotRow { internal int Choice; internal string Property; internal string Name { get { return Property.Substring(1); } } }
+        private readonly List<SlotRow> slotRows = new List<SlotRow>();
+        private readonly List<string> materialSlots = new List<string>(), nearSlots = new List<string>();
+        private Material materialSlotsOf;
+        private string materialSlotsShader;
+        private int materialSlotsKnown = -1;
         private Vector2 customSlotScroll;
         internal Rect customSlotBounds;
         private const int CustomSlotWindowId = 0x434650E;
@@ -29,7 +35,6 @@ namespace ClothingFitPreview
         // By Claude (0.50.184): text fields as tall as the game's font needs (0.50.183 cut the text), measured
         // while drawing; the window height uses the same numbers, so a short list no longer scrolls.
         private float slotFieldHeight = 26f;
-        private bool slotSearchOffer;
         private const int CustomSlotTipWindowId = 0x434650F;
         private const string CustomSlotNameControl = "CF custom slot name";
         private string customSlotTip;
@@ -138,7 +143,7 @@ namespace ClothingFitPreview
             slotListPurpose = slotListPurpose == purpose ? SlotListPurpose.Closed : purpose;
             customSlotScroll = Vector2.zero;
             slotSearch = "";
-            slotSearchOffer = false;
+            slotRows.Clear();
             customTextureName = "";
             customTextureError = null;
             customSlotTip = null;
@@ -189,7 +194,7 @@ namespace ClothingFitPreview
             float anchor = action ? actionSlotY : guide ? guideSlotButtonY : customSlotTabY;
             Rect screen = new Rect(0, 0, Screen.width, Screen.height);
             float width = Mathf.Min(SlotPopoutWidth, screen.width);
-            int rowsShown = Mathf.Max(1, Mathf.Min(VisibleSlotRows, count + (slotSearchOffer ? 1 : 0)));
+            int rowsShown = Mathf.Max(1, Mathf.Min(VisibleSlotRows, slotSearch.Length > 0 ? Mathf.Max(count, slotRows.Count) : count));
             float height = Mathf.Min(SlotListTop() + SlotRowHeight * rowsShown + 4 + SlotFooterSize(), screen.height);
             customSlotObstacles[0] = checklistBounds;
             customSlotObstacles[1] = toolbarBounds;
@@ -275,24 +280,15 @@ namespace ClothingFitPreview
             GUI.Label(new Rect(8, top + Mathf.Round((fh - 18) / 2), 48, 18), "Search", theme.CustomSlotNote);
             Rect searchRect = new Rect(58, top, w - 66, fh);
             string search = GUI.TextField(searchRect, slotSearch);
-            GUI.Label(searchRect, new GUIContent("", action ? "Search the opened textures for this action." : guide ? "Type part of a slot name to shorten the list, or a full slot name of this material to use it." :
-                "Type part of a slot name to shorten the list, or a full slot name of this material to open it."), GUIStyle.none);
+            GUI.Label(searchRect, new GUIContent("", action ? "Search the opened textures for this action." : 
+                "Type what you remember of the name. Capital letters, spaces, word order and small typing slips don't matter. Slots of this material that aren't opened yet are found too."), GUIStyle.none);
             if (search != slotSearch) { slotSearch = search; customSlotScroll = Vector2.zero; }
             top = SlotListTop();
-            if (slotSearch.Length > 0)
-            {
-                filteredSlots.Clear();
-                foreach (int choice in choices)
-                    if (Modes[choice].IndexOf(slotSearch.Trim().TrimStart('_'), StringComparison.OrdinalIgnoreCase) >= 0) filteredSlots.Add(choice);
-                choices = filteredSlots;
-            }
-            // By Claude (0.50.184): a full slot name typed into Search that this material has, but that is
-            // not in the list yet, is offered at the top: Open it (or Use it as the guide) right there.
-            string offer = action ? null : SearchedMaterialSlot(material, choices, guide);
-            slotSearchOffer = offer != null;
+            // By Claude (0.50.291): a loose search, over the opened slots and every other texture slot of this material.
+            FillSlotRows(choices, action, guide, material);
 
             Rect rows = new Rect(8, top, w - 16, Mathf.Max(0, bounds.height - top - 4 - SlotFooterSize()));
-            int total = choices.Count + (offer != null ? 1 : 0);
+            int total = slotRows.Count;
             float fullHeight = total * SlotRowHeight;
             if (total == 0)
                 GUI.Label(rows, slotSearch.Length > 0 ? "No matching slots." : guide ? "None used before. Use one by name below." :
@@ -300,21 +296,22 @@ namespace ClothingFitPreview
             float rowWidth = rows.width - (fullHeight > rows.height + .5f ? GUI.skin.verticalScrollbar.fixedWidth + 4 : 0);
             customSlotScroll = GUI.BeginScrollView(rows, customSlotScroll, new Rect(0, 0, rowWidth, fullHeight));
             int selected = -1;
+            string offer = null;
             bool takeOffer = false;
-            if (offer != null)
+            for (int i = 0; i < total; i++)
             {
-                Rect row = new Rect(0, 0, rowWidth, SlotRowHeight - 3);
-                string name = offer.Substring(1);
-                if (GUI.Button(row, new GUIContent((guide ? "Use " : "Open ") + name, guide ?
-                    "Show " + offer + " of this material as the guide. Nothing is added to your project." :
-                    "Open " + offer + " of this material for painting."), theme.CustomSlotRow)) takeOffer = true;
-                GUI.Label(row, "on this material", theme.CustomSlotStatus);
-            }
-            for (int i = 0; i < choices.Count; i++)
-            {
-                int choice = choices[i];
+                int choice = slotRows[i].Choice;
+                Rect row = new Rect(0, i * SlotRowHeight, rowWidth, SlotRowHeight - 3);
+                if (choice < 0)
+                {
+                    string property = slotRows[i].Property;
+                    if (GUI.Button(row, new GUIContent((guide ? "Use " : "Open ") + slotRows[i].Name, guide ?
+                        "Show " + property + " of this material as the guide. Nothing is added to your project." :
+                        "Open " + property + " of this material for painting."), theme.CustomSlotRow)) { offer = property; takeOffer = true; }
+                    GUI.Label(row, rowWidth < 200 || slotRows[i].Name.Length > 16 ? "" : "on this material", theme.CustomSlotStatus);
+                    continue;
+                }
                 bool current = action ? choice == (slotListPurpose == SlotListPurpose.Transfer ? customTransferMode : customColorMode) : guide ? Properties[choice] == guideProperty : choice == mode;
-                Rect row = new Rect(0, (i + (offer != null ? 1 : 0)) * SlotRowHeight, rowWidth, SlotRowHeight - 3);
                 string status = groupColor ? MultiColorScope(choice) : guide ? (openedCustomSlots.Contains(choice) ? "opened" : "used before") : CustomSlotStatus(choice);
                 string hint = guide ? (current ? Modes[choice] + " is the current guide." : "Show " + Modes[choice] + " as the guide. It is read from the material; nothing is opened for editing.")
                     : (current ? "You are painting " + Modes[choice] + "." : "Paint " + Modes[choice] + " (" + status + ").");
@@ -353,29 +350,63 @@ namespace ClothingFitPreview
             Rect nameRect = new Rect(8, foot + 26, w - 74, fh);
             GUI.SetNextControlName(CustomSlotNameControl);
             string entered = GUI.TextField(nameRect, customTextureName);
-            GUI.Label(nameRect, new GUIContent("", "The shader property name exactly as Material Editor shows it, for example _HeightTex. " +
+            GUI.Label(nameRect, new GUIContent("", "The name Material Editor shows, for example _HeightTex. Part of it is enough when only one slot fits. " +
                 "Enter also " + (guide ? "uses" : "opens") + " it."), GUIStyle.none);
             if (entered != customTextureName) { customTextureName = entered; customTextureError = null; }
             if (GUI.Button(new Rect(w - 62, foot + 26, 54, fh), new GUIContent(guide ? "Use" : "Open", guide ?
                 "Show this slot of the material as the guide. Nothing is added to your project." :
-                "Open this slot of the material for painting."), theme.CustomSlotButton) || submit)
+                "Open this slot of the material for painting. A slot with no image starts as a blank white one."), theme.CustomSlotButton) || submit)
                 OpenCustomSlotByName(guide, material);
             if (customTextureError != null)
                 GUI.Label(new Rect(8, foot + 26 + fh + 4, w - 16, 30), customTextureError, theme.CustomSlotError);
         }
 
-        // A full slot name typed into Search: offered when this material has it and the list does not show it.
-        private string SearchedMaterialSlot(Material material, List<int> shown, bool guide)
+        // By Claude (0.50.291): the custom texture slots this material has, opened or not.
+        private List<string> MaterialSlots(Material material)
         {
-            string typed = slotSearch.Trim().TrimStart('_');
-            if (typed.Length == 0 || !material) return null;
-            string property = "_" + typed;
-            if (!CustomSlotNames.Valid(property) || !material.HasProperty(property)) return null;
+            string shader = ShaderName(material);
+            var listed = ShaderSlotNames.For(shader);
+            int known = listed.Count * 100 + CustomSlotNames.All.Count;
+            if (materialSlotsOf == material && materialSlotsShader == shader && materialSlotsKnown == known) return materialSlots;
+            materialSlotsOf = material; materialSlotsShader = shader; materialSlotsKnown = known;
+            materialSlots.Clear();
+            if (!material) return materialSlots;
+            foreach (string property in listed) AddMaterialSlot(material, property);
+            foreach (string property in CustomSlotNames.All) AddMaterialSlot(material, property);
+            return materialSlots;
+        }
+
+        private void AddMaterialSlot(Material material, string property)
+        {
             int known = Properties.IndexOf(property);
-            if (known >= 0 && known < FirstCustomTextureMode) return null;
-            foreach (int choice in shown) if (Properties[choice] == property) return null;
-            if (guide && (document == null || !CustomGuideCandidate(material, property, true))) return null;
-            return property;
+            if ((known >= 0 && known < FirstCustomTextureMode) || materialSlots.Contains(property) || !CustomSlotNames.Valid(property) || !material.HasProperty(property)) return;
+            materialSlots.Add(property);
+        }
+
+        private void FillSlotRows(List<int> choices, bool action, bool guide, Material material)
+        {
+            slotRows.Clear();
+            foreach (int choice in choices) slotRows.Add(new SlotRow { Choice = choice, Property = Properties[choice] });
+            string typed = slotSearch.Trim();
+            if (typed.Length == 0) return;
+            if (!action && material)
+            {
+                foreach (string property in MaterialSlots(material)) OfferSlotRow(property, guide, material);
+                // A name nobody knows yet, typed in full.
+                OfferSlotRow("_" + typed.TrimStart('_'), guide, material);
+            }
+            var ranked = SlotSearch.Rank(slotRows, delegate (SlotRow row) { return row.Choice >= 0 ? Modes[row.Choice] : row.Name; }, typed);
+            slotRows.Clear(); slotRows.AddRange(ranked);
+        }
+
+        private void OfferSlotRow(string property, bool guide, Material material)
+        {
+            foreach (var row in slotRows) if (row.Property == property) return;
+            if (!CustomSlotNames.Valid(property) || !material.HasProperty(property)) return;
+            int known = Properties.IndexOf(property);
+            if (known >= 0 && known < FirstCustomTextureMode) return;
+            if (guide && (document == null || !CustomGuideCandidate(material, property, true))) return;
+            slotRows.Add(new SlotRow { Choice = -1, Property = property });
         }
 
         // By Claude (0.50.183): Open (paint it, as before) or Use (guide only, read from the material).
@@ -383,7 +414,15 @@ namespace ClothingFitPreview
         {
             try
             {
-                string property = CustomTexturePropertyName(customTextureName);
+                // By Claude (0.50.291): the name box is as forgiving as the search, as long as only one slot can be meant.
+                string property = SlotSearch.Resolve(MaterialSlots(material), customTextureName, nearSlots);
+                if (property == null)
+                {
+                    string typed = "_" + customTextureName.Trim().TrimStart('_');
+                    if (nearSlots.Count > 0 && (!CustomSlotNames.Valid(typed) || !material || !material.HasProperty(typed)))
+                        throw new InvalidOperationException("Which one? " + string.Join(", ", nearSlots.ConvertAll(n => n.Substring(1)).ToArray()));
+                    property = CustomTexturePropertyName(customTextureName);
+                }
                 if (guide)
                 {
                     if (document != null && property == document.Property)
@@ -392,6 +431,8 @@ namespace ClothingFitPreview
                     if (Array.IndexOf(GuideProperties, property) < 0)
                     {
                         CustomTextureMode(material, property);
+                        if (!AssignedPaintTexture(material, property)) // By Claude (0.50.275): painting can start on an empty slot, a guide needs an image
+                            throw new InvalidOperationException("No image assigned to " + property + ".");
                         if (document != null && (UsesHairGlossShaderMapping(material, document.Property) || UsesHairGlossShaderMapping(material, property)))
                             throw new InvalidOperationException(property + " uses a different layout from the texture you're painting.");
                         CustomSlotNames.Remember(property);

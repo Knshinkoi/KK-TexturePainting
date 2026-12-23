@@ -86,6 +86,7 @@ namespace ClothingFitPreview
         private void ClearSelectionMasters()
         {
             selectionMasters.Clear();
+            leftOutFaces.Clear(); // By Claude (0.50.297)
             foreach (DocumentEntry entry in documents.Values)
                 if (entry.Document != null) entry.Document.SelectionMasterSync = null;
         }

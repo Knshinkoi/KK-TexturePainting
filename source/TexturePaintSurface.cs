@@ -489,9 +489,9 @@ namespace ClothingFitPreview
                     else if (edgeWidth > 0)
                     {
                         float t = Mathf.Clamp01((distance - .5f * edgeWidth - (1 - softness)) / Mathf.Max(softness, 1e-20f));
-                        feather = Mathf.Min(softness <= .001f ? 1 : 1 - (3 * t * t - 2 * t * t * t), Mathf.Clamp01((1 - distance) / Mathf.Max(edgeWidth, 1e-6f) + .5f));
+                        feather = Mathf.Min(softness <= .001f ? 1 : shape == null && BrushFalloff.Custom ? BrushFalloff.Weight(t) : 1 - (3 * t * t - 2 * t * t * t), Mathf.Clamp01((1 - distance) / Mathf.Max(edgeWidth, 1e-6f) + .5f));
                     }
-                    else feather = softness <= .001f ? 1 : 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((distance - (1 - softness)) / softness));
+                    else feather = softness <= .001f ? 1 : shape == null && BrushFalloff.Custom ? BrushFalloff.Weight(Mathf.Clamp01((distance - (1 - softness)) / softness)) : 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((distance - (1 - softness)) / softness));
                     if(flexible && shape!=null)
                     {
                         Vector2 fdx=TexturePaintWrapMetric.TransformDifferential(rawLocal,rawPixelX,patch.Mode,patch.DiskCenter,patch.DiskRotation,radius);

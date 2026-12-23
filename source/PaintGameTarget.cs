@@ -6,6 +6,8 @@ namespace ClothingFitPreview
 
         // Sunshine samples display-authored interface artwork in linear color space.
         internal const bool LinearUiTextures = false;
+        // By Claude (0.50.292): real colors in the 2D view and on the model. Not checked in Sunshine yet, so off here.
+        internal static readonly bool TrueColorPreview = false;
         internal const string Maker = "KoikatsuSunshine";
         internal const string ModPrefix = "KKS_";
         internal const string Sideloader = "KKS_Sideloader";
@@ -13,6 +15,8 @@ namespace ClothingFitPreview
 #else
 
         internal const bool LinearUiTextures = true;
+        // By Claude (0.50.292): real colors in the 2D view and on the model.
+        internal static readonly bool TrueColorPreview = true;
         internal const string Maker = "Koikatu";
         internal const string ModPrefix = "KK_";
         internal const string Sideloader = "Sideloader";

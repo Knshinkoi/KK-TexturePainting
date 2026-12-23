@@ -58,7 +58,8 @@ namespace ClothingFitPreview
             if (document.Property == property || !material.HasProperty(property) || UsesHairGlossShaderMapping(material, document.Property) ||
                 surface.UvChannel != PaintUvChannel(material, property, uvChannel)) return false;
             Texture image = AssignedPaintTexture(material, property);
-            if (!(image is Texture2D) && !(image is RenderTexture)) return false;
+            // By Claude (0.50.275): layers can also be sent to an opened slot that has no image yet.
+            if (image ? !(image is Texture2D) && !(image is RenderTexture) : purpose != SlotListPurpose.Transfer) return false;
             Vector2 scale = material.GetTextureScale(property), offset = material.GetTextureOffset(property);
             if (!GuideCoordinates(surface.Scale, surface.Offset, scale, offset, out mapping)) return false;
             if (purpose == SlotListPurpose.Transfer)

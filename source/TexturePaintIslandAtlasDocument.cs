@@ -153,12 +153,19 @@ namespace ClothingFitPreview
             return change;
         }
 
+        private static bool AllWhite(byte[] pixels)
+        {
+            for (int i = 0; i < pixels.Length; i++) if (pixels[i] != 255) return false;
+            return true;
+        }
+
         private byte[] ExpandedAtlasBase(int w, int h, bool repeat)
         {
             var pixels = new byte[checked(w*h*4)];
             if (IsNormalMap) NormalPaintMath.FillFlat(pixels, NormalLinear);
             else if (Property == "_AlphaMask") for (int i=0; i<pixels.Length; ++i) pixels[i]=255;
             else if (Property == "_ColorMask") for (int i=3; i<pixels.Length; i+=4) pixels[i]=255;
+            else if (Property != "_MainTex" && AllWhite(Original)) for (int i=0; i<pixels.Length; ++i) pixels[i]=255; // By Claude (0.50.275): a blank custom slot stays white all over
             CopyAtlasRows(Original, Width, Height, pixels, w, 4);
             VisitNewAtlasGutter(w,h,repeat,delegate(int x,int y,int sx,int sy) {
                 Buffer.BlockCopy(Original,(sy*Width+sx)*4,pixels,(y*w+x)*4,4);

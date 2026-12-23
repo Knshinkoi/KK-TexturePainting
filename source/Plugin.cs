@@ -11,14 +11,14 @@ using UnityEngine;
 
 namespace ClothingFitPreview
 {
-    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.274")]
+    [BepInPlugin("codex.koikatsu.texturepainting","Texture Painting","0.50.297")]
     [BepInIncompatibility("codex.koikatsu.clothingfitpreview")]
     [BepInDependency("marco.kkapi",BepInDependency.DependencyFlags.HardDependency)]
     [BepInProcess(PaintGameTarget.Maker)]
     [BepInProcess("CharaStudio")]
     public sealed partial class Plugin:BaseUnityPlugin
     {
-        internal const string DisplayTitle="Texture Painting 0.50.274";
+        internal const string DisplayTitle="Texture Painting 0.50.297";
         private const string InitialMessage="Choose a character or Studio item, then create or open a texture painting project.";
         // Existing hover descriptions use section 5 for Texture Painting.
         private const int PaintingExplanations = 5;
@@ -58,9 +58,13 @@ namespace ClothingFitPreview
             PluginOutputPaths.Initialize(Config);
             PaintMemoryPreferences.Initialize(Config);
             PaintEdgePreferences.Initialize(Config); // By Claude (0.43.34)
+            PathListPreferences.Initialize(Config); // By Claude (0.50.285)
+            StartingTemplates.Initialize(Config); // By Claude (0.50.290)
             RainbowPreferences.Initialize(Config); // By Claude (0.50.155)
             LiningPreferences.Initialize(Config);
             PenPressure.Initialize(Config); // By Claude (0.43.22)
+            BrushFalloff.Initialize(Config); // By Claude (0.50.277)
+            PaintBlockPreferences.Initialize(Config); // By Claude (0.50.278)
             PaintToolbar.Initialize(Config); // By Claude (0.43.27)
             ReferenceOverlay.Initialize(Config); // By Claude (0.50.24)
             PaintUndoShortcut.Preference=Config.Bind("General","AlternativeUndoShortcut",false,"Use Ctrl + Left Shift for painter Undo.");
@@ -92,7 +96,7 @@ namespace ClothingFitPreview
             if(!visible){CameraInputGuard.Release(this);return;}
             var mouse=new Vector2(Input.mousePosition.x,Screen.height-Input.mousePosition.y);
             bool down=Input.GetMouseButton(0)||Input.GetMouseButton(1)||Input.GetMouseButton(2);
-            bool overPanel=WindowOnScreen.Contains(mouse)||customSlotsWindow.Contains(mouse)||attachedChecklist.Contains(mouse)||paintToolbar.Contains(mouse)||paintToolbarPopup.Contains(mouse)||floatingPaintTools.Contains(mouse)||floatingLayers.Contains(mouse)||referenceWindow.Contains(mouse)||
+            bool overPanel=WindowOnScreen.Contains(mouse)||customSlotsWindow.Contains(mouse)||OptionFinderRect.Contains(mouse)||attachedChecklist.Contains(mouse)||paintToolbar.Contains(mouse)||paintToolbarPopup.Contains(mouse)||floatingPaintTools.Contains(mouse)||floatingLayers.Contains(mouse)||referenceWindow.Contains(mouse)||
                 (texturePainting != null && texturePainting.QuickColorBounds.Contains(mouse));
             bool floatingDrag=texturePainting!=null && (texturePainting.FloatingPointerActive || texturePainting.FloatingLayersPointerActive) || ReferenceOverlay.Dragging;
             if(overPanel&&down)windowDrag=true;
@@ -183,12 +187,16 @@ namespace ClothingFitPreview
             // By Claude (0.43.27): decide the Paint toolbar's rows once per frame, before any window.
             if(texturePainting!=null && Event.current.type==EventType.Layout)
             {
+                // By Claude (0.50.283): Find an option. Sections and windows open here, before anything is drawn.
+                texturePainting.UpdateOptionFinder(theme,!minimized);
+                if(texturePainting.OptionNeedsMainWindow){texturePainting.OptionNeedsMainWindow=false;if(minimized)SetMinimized(false);}
                 texturePainting.UpdatePaintToolbarFrame(true,Screen.width,Screen.height);
                 Rect main = WindowOnScreen;
                 texturePainting.UpdateFloatingToolsFrame(true,main.x,main.y,main.width); // By Claude (0.45.0)
                 texturePainting.UpdateFloatingLayersFrame(true,main.x,main.y,main.width); // By Claude (0.50.20)
             }
             if(texturePainting!=null)texturePainting.HandleToolbarPopupClick(); // By Claude (0.43.30)
+            if(texturePainting!=null)texturePainting.HandleOptionFinderClick(); // By Claude (0.50.283)
             ColorWheelPicker.HandleGlobalDismissal();
             if (!PaintConfirmationPending)
             {
@@ -237,6 +245,7 @@ namespace ClothingFitPreview
                 if(customSlotsWindow.width>0 && !closeRequested && !toggleMinimizeRequested)
                     texturePainting.DrawCustomSlotWindow(theme,!PaintConfirmationPending);
                 GUI.enabled=previousEnabled;
+                if(texturePainting!=null && !closeRequested && !toggleMinimizeRequested && !hadConfirmation)texturePainting.DrawOptionFinder(theme); // By Claude (0.50.283)
                 if (texturePainting != null) texturePainting.DrawQuickColor(theme, !hadConfirmation && !closeRequested);
                 if (texturePainting != null && !minimized) texturePainting.DrawLayerSwitchToast(theme); // By Claude (0.50.109): F / V layer name
                 if(texturePainting!=null && texturePainting.BorderEditorOpen)
@@ -245,7 +254,7 @@ namespace ClothingFitPreview
                 {
                     texturePainting.DrawBrushEditor(theme,enableExplanations);
                 }
-                else if(PaintConfirmationPending)texturePainting.DrawConfirmation(theme);
+                else if(PaintConfirmationPending)texturePainting.DrawConfirmation(theme,enableExplanations);
             }
             finally
             {
@@ -272,6 +281,7 @@ namespace ClothingFitPreview
             SyncInputShield();
             UiInputShield.ConsumeWindowPointerEvent(screenWindow,windowDrag||resizing);
             if(customSlotsWindow.width>0)UiInputShield.ConsumeWindowPointerEvent(customSlotsWindow,false);
+            if(OptionFinderRect.width>0)UiInputShield.ConsumeWindowPointerEvent(OptionFinderRect,false); // By Claude (0.50.283)
             if(attachedChecklist.width>0)UiInputShield.ConsumeWindowPointerEvent(attachedChecklist,false);
             if(paintToolbar.width>0)UiInputShield.ConsumeWindowPointerEvent(paintToolbar,false);
             if(paintToolbarPopup.width>0)UiInputShield.ConsumeWindowPointerEvent(paintToolbarPopup,false);
@@ -281,8 +291,10 @@ namespace ClothingFitPreview
                 UiInputShield.ConsumeWindowPointerEvent(texturePainting.QuickColorBounds,false);
             if(referenceWindow.width>0)UiInputShield.ConsumeWindowPointerEvent(referenceWindow,ReferenceOverlay.Dragging); // By Claude (0.50.24)
         }
+        private Rect OptionFinderRect{get{return texturePainting!=null?texturePainting.OptionFinderBounds:new Rect();}} // By Claude (0.50.283)
         private void Draw(int id)
         {
+            OptionHighlight.At(OptionPlace.Window); // By Claude (0.50.283)
             if(GUI.Button(new Rect(window.width-70,2,30,20),UiExplanations.Content(new GUIContent("—","Minimize the window. If editing is on, you can keep working on the model. Hold Left Alt to move the camera."))))toggleMinimizeRequested=true;
             if(GUI.Button(new Rect(window.width-36,2,30,20),UiExplanations.Content(new GUIContent("X","Close the painting window and stop mouse editing. Save your project before changing characters."))))closeRequested=true;
             GUILayout.BeginArea(new Rect(12,26,window.width-24,window.height-50));
@@ -298,15 +310,20 @@ namespace ClothingFitPreview
                 texturePainting.ShowUndoHistory = GUILayout.Toggle(texturePainting.ShowUndoHistory,
                     new GUIContent("Show undo history", "Show recent texture edits and redo steps below the painting Undo and Redo controls."), GUILayout.ExpandWidth(false));
             if(window.width<970){GUILayout.EndHorizontal();GUILayout.BeginHorizontal();}
-            GUILayout.FlexibleSpace();DrawCameraStatus();GUILayout.EndHorizontal();
+            // By Claude (0.50.283): the search box fills the rest of the camera line, above the part that scrolls.
+            Rect searchBox=texturePainting.DrawOptionSearchBox(theme);
+            texturePainting.PlaceOptionSearchBox(WindowScaleMath.LocalToScreenRect(window,new Rect(searchBox.x+12,searchBox.y+26,searchBox.width,searchBox.height),windowScale));
+            GUILayout.Space(8);DrawCameraStatus();GUILayout.EndHorizontal();
             if(texturePainting!=null)texturePainting.CancelInspectionAnchorForScroll();
             scroll=GUILayout.BeginScrollView(scroll,false,true); // UI fix: always show the vertical bar so the panel width never changes
+            OptionHighlight.BeginScroll(); // By Claude (0.50.283)
             DrawTexturePainting();
             if(texturePainting!=null)texturePainting.DrawInspectionScrollEnd();
             GUILayout.EndScrollView();
             if(texturePainting!=null && Event.current.type==EventType.Repaint)
                 texturePainting.SetInspectionScrollBounds(GUILayoutUtility.GetLastRect(),ref scroll);
             ColorWheelPicker.SetHostClip(GUILayoutUtility.GetLastRect());
+            OptionHighlight.EndScroll(ref scroll,Event.current.type==EventType.Repaint?GUILayoutUtility.GetLastRect().height:0f);OptionHighlight.At(OptionPlace.Window); // By Claude (0.50.283)
             if(texturePainting!=null)texturePainting.DrawPaintProgress(theme,!PaintConfirmationPending);
             if(showLatestEvent)DrawEvents();
             GUILayout.EndArea();
@@ -315,7 +332,7 @@ namespace ClothingFitPreview
             DrawScaleControls();
             if(windowScale==1f&&!resizing)GUI.DragWindow(new Rect(0,0,window.width-74,22));
             var pointer=new Vector2(Input.mousePosition.x,Screen.height-Input.mousePosition.y);
-            if(!attachedChecklist.Contains(pointer) && !customSlotsWindow.Contains(pointer))
+            if(!attachedChecklist.Contains(pointer) && !customSlotsWindow.Contains(pointer) && !OptionFinderRect.Contains(pointer))
                 UiExplanations.DrawPopup(new Rect(0,0,window.width,window.height),theme);
         }
         private GUIStyle cameraStatusStyle;
@@ -486,7 +503,7 @@ namespace ClothingFitPreview
             customSlotsWindow=texturePainting!=null && (!minimized || texturePainting.HasDetachedActionSlotList) ? texturePainting.CustomSlotDockBounds(WindowOnScreen) : new Rect();
             if(texturePainting!=null)texturePainting.customSlotBounds=customSlotsWindow;
             inputShield.Sync(PaintConfirmationPending?new Rect(0,0,Screen.width,Screen.height):WindowOnScreen,true,attachedChecklist,paintToolbar,paintToolbarPopup,floatingPaintTools,floatingLayers,referenceWindow,
-                texturePainting != null ? texturePainting.QuickColorBounds : new Rect(),customSlotsWindow);
+                texturePainting != null ? texturePainting.QuickColorBounds : new Rect(),customSlotsWindow,OptionFinderRect);
         }
         private void DisposeInputShield(){var old=inputShield;inputShield=null;if(old!=null)old.Dispose();}
 

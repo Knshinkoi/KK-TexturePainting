@@ -33,7 +33,7 @@ namespace ClothingFitPreview
         internal void Sync(Rect window, bool visible, Rect attached, Rect toolbar, Rect toolbarPanel, Rect floating, Rect floatingLayers, Rect reference)
         { Sync(window, visible, attached, toolbar, toolbarPanel, floating, floatingLayers, reference, new Rect()); }
 
-        internal void Sync(Rect window, bool visible, Rect attached, Rect toolbar, Rect toolbarPanel, Rect floating, Rect floatingLayers, Rect reference, Rect quickColor, Rect customSlots = default(Rect))
+        internal void Sync(Rect window, bool visible, Rect attached, Rect toolbar, Rect toolbarPanel, Rect floating, Rect floatingLayers, Rect reference, Rect quickColor, Rect customSlots = default(Rect), Rect optionFinder = default(Rect))
         {
             if (!visible) { Dispose(); return; }
             if (!root || !raycaster)
@@ -69,6 +69,7 @@ namespace ClothingFitPreview
             raycaster.Reference = reference;
             raycaster.QuickColor = quickColor;
             raycaster.CustomSlots = customSlots;
+            raycaster.OptionFinder = optionFinder; // By Claude (0.50.283)
         }
 
         // Run AFTER our controls and painter have processed this OnGUI event.
@@ -106,7 +107,7 @@ namespace ClothingFitPreview
     // It exists only during the panel's lifetime and owns no mesh or material.
     internal sealed class WindowPointerRaycaster : BaseRaycaster
     {
-        internal Rect Window,Attached,Toolbar,ToolbarPanel,Floating,FloatingLayers,Reference,QuickColor,CustomSlots;
+        internal Rect Window,Attached,Toolbar,ToolbarPanel,Floating,FloatingLayers,Reference,QuickColor,CustomSlots,OptionFinder;
         public override Camera eventCamera { get { return null; } }
         public override int sortOrderPriority { get { return int.MaxValue; } }
         public override int renderOrderPriority { get { return int.MaxValue; } }
@@ -115,7 +116,7 @@ namespace ClothingFitPreview
         {
             if (!isActiveAndEnabled || eventData == null || resultAppendList == null) return;
             var point = new Vector2(eventData.position.x, Screen.height - eventData.position.y);
-            if (!Window.Contains(point) && !Attached.Contains(point) && !Toolbar.Contains(point) && !ToolbarPanel.Contains(point) && !Floating.Contains(point) && !FloatingLayers.Contains(point) && !Reference.Contains(point) && !QuickColor.Contains(point) && !CustomSlots.Contains(point)) return;
+            if (!Window.Contains(point) && !OptionFinder.Contains(point) && !Attached.Contains(point) && !Toolbar.Contains(point) && !ToolbarPanel.Contains(point) && !Floating.Contains(point) && !FloatingLayers.Contains(point) && !Reference.Contains(point) && !QuickColor.Contains(point) && !CustomSlots.Contains(point)) return;
             resultAppendList.Add(new RaycastResult
             {
                 gameObject = gameObject,

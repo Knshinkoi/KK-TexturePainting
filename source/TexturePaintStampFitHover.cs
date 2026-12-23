@@ -215,7 +215,8 @@ namespace ClothingFitPreview
                 return false;
             }
             Color color = mirrored ? mirrorColor : tool == 1 ? Color.white : WorldBrushColor;
-            foreach (WrapLine line in fittedOutline.Lines) DrawWorldLine(camera,line.A,line.B,color);
+            var shift = WrappedCursorOffset(camera,owner,preview.OutlineKey.Point,mirrored);
+            foreach (WrapLine line in fittedOutline.Lines) DrawWorldLine(camera,line.A,line.B,color,shift);
             return fittedOutline.Lines.Count != 0;
         }
 

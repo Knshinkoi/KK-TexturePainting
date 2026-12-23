@@ -25,7 +25,7 @@ namespace ClothingFitPreview
         private Action confirmationAction;
         private string confirmationMessage;
         private bool confirmationResumeEditing, confirmationUvReset;
-        internal bool HasPendingConfirmation { get { return BorderEditorOpen || brushEditor!=null || confirmationAction != null || projectPromptAction != null; } }
+        internal bool HasPendingConfirmation { get { return BorderEditorOpen || brushEditor!=null || confirmationAction != null || projectPromptAction != null || startForm != null; } }
 
         private static bool SectionHeader(string title, ref bool expanded, GUIStyle style)
         {
@@ -41,9 +41,11 @@ namespace ClothingFitPreview
             if (character != current || studioItem != item) Tick(current, true, item);
             if (!InProjectWork)
             {
+                OptionHighlight.At(OptionPlace.Projects); // By Claude (0.50.283)
                 DrawProjectBrowser(theme, interactionAllowed, windowWidth);
                 return;
             }
+            OptionHighlight.At(OptionPlace.Project);
             DrawProjectWorkBar(theme, interactionAllowed, windowWidth);
             if(!InProjectWork)return;
             DrawStudioPinBar(theme); // By Claude (0.50.226)
@@ -54,17 +56,22 @@ namespace ClothingFitPreview
                 characterLostHeld ? (projectCharacterNameSeen ?? "This project's character") + " was removed from the scene. Save your project to keep its layers, then close it." : // By Claude (0.50.226)
                 "Load a character in Maker, or select a character or item in Studio."); GUI.enabled = before; return; }
             workChooserWidth=windowWidth;
+            OptionHighlight.At(OptionPlace.Targets);
             DrawWorkMultiToggle(theme);
             DrawWorkWardrobe(theme);
             if(MultiMeshPainting)DrawWorkGroupSummary(theme);
+            OptionHighlight.At(OptionPlace.Preview);
             DrawModelPreviewControls(theme);
+            OptionHighlight.At(OptionPlace.Reference);
             ReferenceOverlay.DrawControls(theme); // By Claude (0.50.24)
 
+            OptionHighlight.At(OptionPlace.View);
             GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.TextureView));
             string targetTitle="1. Texture and 2D view";
             if(!targetSection && target && Empty2DViewMessage==null)targetTitle+="  ·  "+WorkPaintingCaption();
             if (SectionHeader(targetTitle, ref targetSection, theme.PaintSectionHeader(PaintSection.TextureView))) DrawPaintingTarget(theme);
             GUILayout.EndVertical();
+            OptionHighlight.At(OptionPlace.Editing);
             if (!targetSection || !showInspect) { EndUvEditing(); ReleaseInspectionControl(); }
             bool hasViewedTexture=document!=null && Empty2DViewMessage==null;
             if (document == null || (!PaintAcrossCheckedMeshes &&
@@ -76,6 +83,7 @@ namespace ClothingFitPreview
                 if(hasTextures || hasMeshEdits)
                 {
                     GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.SaveExport));
+                    OptionHighlight.At(OptionPlace.Save);
                     if(SectionHeader("4. Save and export",ref saveSection,theme.PaintSectionHeader(PaintSection.SaveExport)))
                         DrawSaveExportSection(theme,false);
                     GUILayout.EndVertical();
@@ -113,6 +121,7 @@ namespace ClothingFitPreview
             }
 
             if (ShowUndoHistory) DrawUndoHistory(theme);
+            OptionHighlight.At(OptionPlace.Layers);
             GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.Layers));
             if (SectionHeader("2. Layers", ref layersSection, theme.PaintSectionHeader(PaintSection.Layers)))
             {
@@ -126,6 +135,7 @@ namespace ClothingFitPreview
                 }
             }
             GUILayout.EndVertical();
+            OptionHighlight.At(OptionPlace.Tools);
             GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.Tools));
             if (SectionHeader("3. Paint tools", ref toolsSection, theme.PaintSectionHeader(PaintSection.Tools)))
             {
@@ -144,6 +154,7 @@ namespace ClothingFitPreview
             GUILayout.EndVertical();
             if (!PaintAcrossCheckedMeshes && hasViewedTexture) DrawBrushMaker(theme);
             GUILayout.BeginVertical(theme.PaintSectionPanel(PaintSection.SaveExport));
+            OptionHighlight.At(OptionPlace.Save);
             if (SectionHeader("4. Save and export", ref saveSection, theme.PaintSectionHeader(PaintSection.SaveExport))) DrawSaveExportSection(theme, true); // By Claude (0.44.0)
             GUILayout.EndVertical();
 
@@ -301,7 +312,7 @@ namespace ClothingFitPreview
             else if(MultiMeshPainting && mode >= FirstCustomTextureMode && mode == multiMode)
                 GUILayout.Label(new GUIContent("Painting " + Modes[mode] + " on " + multiTargets.Count +
                     (multiTargets.Count == 1 ? " compatible checked slot." : " compatible checked slots."),
-                    "Each checked material uses its assigned " + Properties[mode] + " image. The checklist explains skipped slots. Meshes sharing a working texture receive each stroke once."), theme.MeshDetail);
+                    "Each checked material uses its assigned " + Properties[mode] + " image, or a blank white one if the slot is empty. The checklist explains skipped slots. Meshes sharing a working texture receive each stroke once."), theme.MeshDetail);
             else if(PaintAcrossCheckedMeshes && document!=null && mode!=0)
                 GUILayout.Label(new GUIContent("On the model, the brush paints "+Modes[mode]+" on every checked mesh.",
                     "Each checked material's own "+Modes[mode]+" is painted, on its active layer. A checked material without an image in this slot starts a new blank one"+(mode==6||mode==7?" (flat, with no relief)":"")+"; one without this slot is left out and the checklist shows why."),theme.MeshDetail);
@@ -359,7 +370,7 @@ namespace ClothingFitPreview
             else if (AssignedPaintTexture(source, document.Property)) return;
             string name = Properties[mode].Substring(1);
             if(IsNormalTarget){GUILayout.Label(new GUIContent("No normal image assigned. You’re painting a new flat normal map.","A flat 1024 by 1024 working image is created automatically. Use the existing resize controls if needed, then send your edits to Material Editor."),theme.MeshDetail);return;}
-            string color = mode == 1 ? "white" : "black";
+            string color = mode == 1 || mode >= FirstCustomTextureMode ? "white" : "black"; // By Claude (0.50.275): custom slots start white
             GUILayout.Label(new GUIContent("No " + name + " assigned. You’re painting a new " + color + " mask.",
                 "Paint on a layer above the blank mask. When you're finished, export the PNG and assign it to " + name + " in Material Editor."), theme.MeshDetail);
         }
@@ -421,7 +432,10 @@ namespace ClothingFitPreview
                 if (GUILayout.Button(label, style))
                 {
                     if (mode == i && document == null)
-                        Attempt(delegate { ChooseTarget(target, slot, mode,true); });
+                        Attempt(delegate {
+                            Action open = delegate { ChooseTarget(target, slot, mode,true); };
+                            if (!AskToReduceView(target, slot, mode, open)) open(); // By Claude (0.50.276)
+                        });
                     else next = i;
                 }
                 DrawTargetPaintBadge(Properties[i]);
@@ -742,6 +756,7 @@ namespace ClothingFitPreview
                 bool live=GUI.enabled;GUI.enabled=true;
                 GUI.Label(track,UiExplanations.Content(new GUIContent("",explanation)),GUIStyle.none);
                 GUI.enabled=live;
+                if(OptionHighlight.On)OptionHighlight.Seen(label,place); // By Claude (0.50.283)
                 return moved;
             }
             GUILayout.Label(new GUIContent(label+": "+Mathf.RoundToInt(value)+suffix,explanation));
@@ -796,7 +811,7 @@ namespace ClothingFitPreview
             CameraInputGuard.Set(this, true);
         }
         private void ClearConfirmation()
-        { confirmationAction = null; confirmationMessage = null; confirmationResumeEditing = confirmationUvReset = false; confirmationChoice = 0; CameraInputGuard.Release(this); }
+        { confirmationAction = null; confirmationMessage = null; confirmationResumeEditing = confirmationUvReset = false; confirmationChoice = 0; CloseStartingTemplate(); CameraInputGuard.Release(this); }
 
         // Keep the result until the host has finished drawing its windows.
         // Unity may invoke window callbacks during a later IMGUI pass.
@@ -805,10 +820,11 @@ namespace ClothingFitPreview
         // A normal GUI.Box is rendered behind GUI.Window regardless of source
         // order. A separate full-screen modal window places both the dimmer and
         // confirmation above our main window and intercepts outside clicks.
-        internal void DrawConfirmation(UiTheme theme)
+        internal void DrawConfirmation(UiTheme theme, bool explanations = false)
         {
             if (!HasPendingConfirmation || disposed) return;
             if (projectPromptAction != null) { DrawProjectPrompt(theme); return; }
+            if (confirmationAction == null && startForm != null) { DrawStartingTemplateWindow(theme, explanations); return; } // By Claude (0.50.290)
             const int modalId = 0x4346502;
             bool previousEnabled = GUI.enabled;
             int previousDepth = GUI.depth;

@@ -15,6 +15,7 @@ namespace ClothingFitPreview
             internal bool BaseChanged, CleanupHidden;
             internal long LastViewed;
             internal int ExpectedWidth, ExpectedHeight, ExpectedOverlayWidth, ExpectedOverlayHeight;
+            internal StartingTemplate ExpectedStart; // By Claude (0.50.290): what this empty slot starts with by itself; null when it holds an image
         }
         private readonly Dictionary<string,NamedTexture> namedTextures = new Dictionary<string,NamedTexture>();
         private readonly HashSet<string> skippedProjectKeys = new HashSet<string>();
@@ -29,7 +30,7 @@ namespace ClothingFitPreview
         {
             get
             {
-                if(selectionSlotsDirty || removedWorkingItem || checklistDirty || removedEmptyKeys.Count>0 || projectUvDirty)return true;
+                if(selectionSlotsDirty || removedWorkingItem || checklistDirty || removedEmptyKeys.Count>0 || projectUvDirty || Paths.Dirty)return true;
                 foreach (var t in namedTextures.Values)
                     if (NeedsNamedSave(t)) return true;
                 return false;
@@ -72,7 +73,9 @@ namespace ClothingFitPreview
             CloseExportChecklist();
             EndProjectUv();
             ClearSelectionSlots();
+            ClearPaths(); // By Claude (0.50.284)
             wholeProjectCleanup=cleanupScopeOpen=false;cleanupReviewNote=null;
+            acceptedLargeTextures.Clear(); // By Claude (0.50.276)
             activeProject=null; namedTextures.Clear(); removedEmptyKeys.Clear(); replacedProjectKeys.Clear(); dormantCleanupCount=0;workViewSerial=0; skippedProjectKeys.Clear(); closedProjectKeys.Clear(); projectUniform=-1; nextWardrobeCheck=0;
         }
         private void ClearProjectWork()
@@ -262,7 +265,7 @@ namespace ClothingFitPreview
             }
             foreach(var doc in flags.Keys)doc.Modified=false;
             TextureProjectStore.FlushSends(activeProject);
-            SaveProjectUv();
+            try { SaveProjectUv(); } finally { SaveProjectPaths(); } // By Claude (0.50.284): paths too
             if (announce) Message("Saved "+activeProject.Name+"."+(removals.Count==0?" Edits for unequipped garments were kept.":
                 " Applied "+removals.Count+" staged texture "+(removals.Count==1?"removal.":"removals.")));
         }
@@ -372,12 +375,16 @@ namespace ClothingFitPreview
             }
             if(opening.Checklist==null && opening.Entries.Count!=0 && staged.Count==0)throw new InvalidOperationException("No compatible texture is available.");
             var savedSlots = ReadProjectSelections(opening);
+            int chosenPath; string pathError; var savedPaths = ReadProjectPaths(opening, out chosenPath, out pathError); // By Claude (0.50.284)
             ClearProjectWork();
             selectionSlots.AddRange(savedSlots);
             selectionSlotCount = savedSlots.Count;
             activeProject=opening;projectUniform=character?character.fileStatus.coordinateType:-1;
             foreach(var key in skip)skippedProjectKeys.Add(key);
             string uvNote=BeginProjectUv(layouts);
+            Paths.Load(savedPaths, chosenPath); // By Claude (0.50.284)
+            pathsUnreadable = pathError != null;
+            if (pathError != null) uvNote += " Its saved paths could not be read (" + pathError + "). That file is kept.";
             foreach(var working in staged)AttachProjectTexture(working);
             LoadProjectChecklist(opening.Checklist,leftOutItems);
             StartProjectPhysicsPause(); // By Claude (0.50.64)
@@ -493,6 +500,7 @@ namespace ClothingFitPreview
             if(resized && MatchesSentImage(receipt,doc,input,null))return false;
             if(input)fresh=ReadWorkingBase(doc,input);
             else if(doc.AtlasExpanded)return false; // The project contains the base for an unassigned map.
+            else if(KeepsSavedStart(doc,property))return false; // By Claude (0.50.290)
             else fresh=CreateUnassignedTextureBase(property,doc.Width,doc.Height);
             if(!resized && MatchesSentImage(receipt,doc,input,fresh))return false;
             if(doc.ReplacementBaseDiffers(fresh))
@@ -502,6 +510,10 @@ namespace ClothingFitPreview
             }
             return false;
         }
+        // By Claude (0.50.290): the slot is still empty and the saved image under the layers is one plain color: that is
+        // the start the user painted on, whatever an empty slot starts with now.
+        private static bool KeepsSavedStart(TexturePaintDocument doc,string property)
+        { Color32 color; return StartingTemplate.Eligible(property) && doc.StartColor(out color); }
         private static byte[] ReadWorkingBase(TexturePaintDocument doc, Texture input)
         {
             if (doc.AtlasExpanded && (input.width != doc.Width || input.height != doc.Height))

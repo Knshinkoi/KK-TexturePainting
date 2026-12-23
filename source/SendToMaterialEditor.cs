@@ -45,6 +45,7 @@ namespace ClothingFitPreview
             internal Material Material;
             internal Texture Existing;
             internal bool Applied;
+            internal bool BodyMask; // By Claude (0.50.281): goes to Overlay Mods
             internal int Width,Height;
             internal byte[] MergedPixels;
         }
@@ -53,6 +54,7 @@ namespace ClothingFitPreview
         {
             internal readonly SortedDictionary<string,SendSlot> Slots=new SortedDictionary<string,SendSlot>(StringComparer.Ordinal);
             internal int Replaced,Missing,Maker;
+            internal int BodyMasksSkipped; // By Claude (0.50.281)
             internal bool WarnedAboutSkinLayers;
             internal string PaddingWarning;
             internal int Scope=2; // By Claude (0.44.0): 0 selected meshes / this mesh, 1 changed since sent, 2 all edited
@@ -111,6 +113,7 @@ namespace ClothingFitPreview
                 : "";
             AskProject(skinArtwork?"Overlay and Underlay layers detected":"Send textures to Material Editor?",
                 warning+"Send "+plan.Slots.Count+" material properties on equipped items. "+plan.Replaced+" already have a texture."+skipped+
+                (SendsBodyMask(plan)?"\nThe body alpha mask goes to Overlay Mods, as this outfit's body mask, because Material Editor does not save it. It replaces a body mask already there.":"")+
                 (separateNames?"\nMaterial Editor will save distinct names for the affected character meshes so their textures can be sent separately.":"")+
                 "\nEditing will turn off. Save your card, outfit or Studio scene to keep the result.",
                 skinArtwork?"Continue anyway":"Send textures",delegate{pendingMaterialEditorSend=plan;},null,null);
@@ -141,7 +144,8 @@ namespace ClothingFitPreview
 
         private static string SendSkipped(SendPlan plan)
         {
-            return (plan.Maker==0?"":" Skipping "+plan.Maker+" Maker clothing mask(s) without a matching editable material slot.")
+            return (plan.BodyMasksSkipped==0?"":" Skipping the body alpha mask: Material Editor does not save it, and Overlay Mods can't take it here. Export it as a PNG instead.")
+                +(plan.Maker==0?"":" Skipping "+plan.Maker+" Maker clothing mask(s) without a matching editable material slot.")
                 +(plan.Missing==0?"":" Skipping "+plan.Missing+" unavailable material slot(s).");
         }
 
@@ -179,8 +183,11 @@ namespace ClothingFitPreview
                 var watched=WatchedEntry(piece,record.Edit.Slot,record.Edit.Document);
                 // Empty placeholder edits aren't images to send. A fully erased earlier
                 // send still has to be eligible so it can put the base back.
+                // By Claude (0.50.276): a reduced copy with nothing painted must not replace the large image.
+                int existingWidth=0,existingHeight=0;
+                if(existing)WorkingSize(existing,out existingWidth,out existingHeight);
                 if(!doc.HasOwnLayerPaint && TextureProjectStore.SentImage(activeProject,receiptKey)==null &&
-                    !(image.Edited && existing && (doc.Width!=existing.width||doc.Height!=existing.height)))continue;
+                    !(image.Edited && existing && (doc.Width!=existingWidth||doc.Height!=existingHeight)))continue;
                 if(property==ClothingMaskProperty && !doc.Identity.StartsWith("Material Color mask|",StringComparison.Ordinal))
                 {plan.Maker++;continue;}
                 if(!assigned || (watched!=null && watched.SourceError!=null) || material.name.IndexOf("[CF temporary paint preview]",StringComparison.OrdinalIgnoreCase)>=0)
@@ -203,7 +210,10 @@ namespace ClothingFitPreview
                 // Material Editor uses its formatted name (not a renderer or a submesh index).
                 string name=FormattedSendMaterial(material.name);
                 string originalName=null;
-                if(kind=="Character")
+                // By Claude (0.50.281): user report "o_body_a slot 1 shows a different texture".
+                bool bodyMask=kind=="Character" && piece==character.rendBody && BodyMaskOverlay.KeptOutOfMaterialEditor(property,name);
+                if(bodyMask && !BodyMaskOverlay.Accepts(name)){plan.BodyMasksSkipped++;continue;}
+                if(kind=="Character" && !bodyMask)
                 {
                     if(characterMaterials==null)characterMaterials=CharacterSendMaterials(root);
                     if(NeedsCharacterSendName(characterMaterials,name,material))
@@ -212,12 +222,12 @@ namespace ClothingFitPreview
                         name=CharacterSendName(root,piece,record.Edit.Slot,name);
                     }
                 }
-                string key=SendSlotKey(kind,itemSlot,property,name);
+                string key=SendSlotKey(bodyMask?"Body mask":kind,itemSlot,property,name);
                 SendSlot destination;
                 if(!plan.Slots.TryGetValue(key,out destination))
                 {
                     destination=new SendSlot{Key=key,Property=property,Name=name,Slot=itemSlot,Kind=studioItem != null ? null : Enum.Parse(MaterialEditorApi.Kind,kind),
-                        Root=root,Material=material,Existing=existing,OriginalName=originalName,
+                        Root=root,Material=material,Existing=existing,OriginalName=originalName,BodyMask=bodyMask,
                         RenameRenderer=originalName==null?null:piece,RenameSlot=record.Edit.Slot};
                     plan.Slots.Add(key,destination);
                     if(existing)plan.Replaced++;
@@ -249,7 +259,7 @@ namespace ClothingFitPreview
                                     throw new InvalidOperationException("A child Studio object also uses " + group.Name + ". Unparent it before sending, or export this texture.");
                     continue;
                 }
-                if(group.Root!=character.gameObject)continue;
+                if(group.Root!=character.gameObject || group.BodyMask)continue; // Overlay Mods fills only the body's own material
                 if(group.RenameRenderer)
                 {
                     if(characterMaterials==null)characterMaterials=CharacterSendMaterials(group.Root);
@@ -400,6 +410,7 @@ namespace ClothingFitPreview
                     material=ApplyCharacterSendName(controller,group,material);
                     var arguments=new object[]{group.Slot,group.Kind,material,prop,group.Root};
                     byte[] readback=MaterialEditorImageTransfer.AssignAndVerify(scratch,delegate {
+                        if(group.BodyMask)return SendBodyMask(group,scratch);
                         if (studioItem != null)
                         {
                             MaterialEditorApi.ItemSet.Invoke(controller, new object[] { group.Slot, material, prop, png });
@@ -429,7 +440,7 @@ namespace ClothingFitPreview
                 try { RebindSentTargets(plan);TextureProjectStore.FlushSends(plan.Project); }
                 finally { ResetPaintSourceWatch(); }
             }
-            browserNote="Sent "+sent+" material properties to Material Editor."+SendSkipped(plan)+
+            browserNote="Sent "+sent+" material properties to Material Editor."+BodyMaskSentNote(plan)+SendSkipped(plan)+
                 (plan.PaddingWarning==null?"":" Edge padding skipped. "+plan.PaddingWarning)+
                 " Save your character card, outfit or Studio scene to keep these textures.";
             Message(browserNote);
@@ -472,7 +483,7 @@ namespace ClothingFitPreview
             foreach(var member in group.Members)
             {
                 bool main = group.Property=="_MainTex";
-                if(!group.Applied || (!main && group.Property!=HairGlossProperty))continue;
+                if(!group.Applied || (!main && !group.BodyMask && group.Property!=HairGlossProperty))continue;
                 var entry=member.Texture.Edit;
                 if(!entry.Renderer)continue;
                 Material mat=MultiOriginalMaterial(entry.Renderer,entry.Slot);

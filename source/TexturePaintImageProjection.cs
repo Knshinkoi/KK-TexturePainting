@@ -1010,7 +1010,9 @@ namespace ClothingFitPreview
             if (!ProjectionHandlesActive || PointerOverPaintUi(mouse) || AltKey.Held) return false;
             int action = projectionDrag != 0 && GUIUtility.hotControl == projectionControl ? projectionDrag : ProjectionActionAt(camera, frame, mouse);
             if (action == 0) return false;
-            ToolCursorBadge.Draw(mouse, action == 3 ? ToolCursorKind.Rotate : action == 2 ? ToolCursorKind.Scale : ToolCursorKind.Move);
+            ToolCursorBadge.Draw(mouse, PointerSpace.ScreenBounds, action == 3 ? ToolCursorKind.Rotate : action == 2 ? ToolCursorKind.Scale : ToolCursorKind.Move);
+            if (!inputSuspended && ProjectionLiningApplies && placement.Projector.Reach != ImageProjectionReach.Wrap)
+                DrawSideLabel(mouse,false,false);
             return true;
         }
 
@@ -1162,7 +1164,7 @@ namespace ClothingFitPreview
             {
                 GUI.enabled = enabledBefore && !ProjectionComputing && !Busy;
                 int current = (int)LiningPreferences.Mode;
-                int choice = GUILayout.Toolbar(current, ProjectionSides);
+                int choice = LiningToolbar(theme, current, ProjectionSides);
                 if (choice >= 0 && choice != current)
                 {
                     LiningPreferences.Mode = (LiningMode)choice;

@@ -38,31 +38,6 @@ namespace ClothingFitPreview
 
         private bool PathToolAvailable { get { return !IsNormalTarget; } }
 
-        // Points that no longer sit on a painted mesh (another garment, a changed
-        // checklist) end the path.
-        private bool ValidatePath()
-        {
-            if (paintPath.Points.Count == 0) return true;
-            if (paintPath.Flat) return ValidateFlatPath(); // By Claude (0.50.238)
-            var all = new List<PaintPathPoint>(paintPath.Points);
-            foreach (var segment in paintPath.Segments) all.AddRange(segment.Bends); // By Claude (0.43.65): diamonds are surface points too
-            foreach (var point in all)
-            {
-                bool owned = point.Valid;
-                if (owned)
-                {
-                    if (!PaintAcrossCheckedMeshes) owned = point.Surface == surface;
-                    else
-                    {
-                        owned = false;
-                        foreach (var t in multiTargets) if (t.Surface == point.Surface) { owned = true; break; }
-                    }
-                }
-                if (!owned) { paintPath.Clear(); EndPathDrag(); ClearPathHistory(); Message("The path was cleared because its mesh is no longer being painted."); return false; }
-            }
-            return true;
-        }
-
         private static Vector2 GuiPoint(Camera camera, Vector3 world, out bool front)
         {
             Vector3 s = camera.WorldToScreenPoint(world);
@@ -169,23 +144,24 @@ namespace ClothingFitPreview
                     paintHotControl = control; GUIUtility.hotControl = control;
                     e.Use(); return;
                 }
-                bool replacing = paintPath.Flat; // By Claude (0.50.238): a click on the model replaces a path drawn in the 2D view
-                if (paintPath.Closed && !replacing) { Message("This path is closed. Use Clear path to start a new one, or drag its points and diamonds to change it."); e.Use(); return; }
+                bool elsewhere = paintPath.Flat; // By Claude (0.50.284): a click on the model while a 2D path is chosen starts a new path
+                if (paintPath.Closed && !elsewhere) { Message("This path is closed. Use New path to draw another one, or drag its points and diamonds to change it."); e.Use(); return; }
+                if (!RoomForPath(elsewhere || Paths.Chosen == null)) { e.Use(); return; }
                 // The model's current pose, as when a paint stroke starts.
                 if (!PaintAcrossCheckedMeshes) { bool captured = false; Attempt(delegate { CaptureSurface(); captured = true; }); if (!captured) { e.Use(); return; } }
                 TexturePaintSurface.Hit hit;
                 if (!PickVisibleSelectionPoint(camera, e.mousePosition, out hit)) { e.Use(); return; }
                 var owner = PaintAcrossCheckedMeshes ? multiHitSurface : surface;
-                if (!replacing && !CanExtendPathTo(owner, hit))
+                if (!elsewhere && !CanExtendPathTo(owner, hit))
                 {
                     Message("Place the next point on the same local surface. Add intermediate points to follow it around a corner.");
                     e.Use(); return;
                 }
-                var point = PaintPathPoint.FromHit(owner, hit);
+                var point = PathPointOn(owner, hit);
                 if (point != null)
                 {
                     RecordPathEdit();
-                    if (replacing) { paintPath.Clear(); Message("The path in the 2D view was replaced by a new path on the model. " + PaintUndoShortcut.Label + " brings it back."); }
+                    if (elsewhere) StartPathElsewhere("on the model"); else EnsurePathEntry();
                     paintPath.Add(point);
                 }
                 e.Use(); return;
@@ -219,7 +195,7 @@ namespace ClothingFitPreview
             }
             else if (!PaintAcrossCheckedMeshes || !PrepareMultiWrapGeometry().PathFacesMeet(
                 old.Surface, AnchorDab(old).Hit, owner, hit, pathInputPatch)) return;
-            var moved = PaintPathPoint.FromHit(owner, hit);
+            var moved = PathPointOn(owner, hit);
             if (moved == null || (moved.World - old.World).sqrMagnitude < 1e-14f) return;
             if (!pathDragRecorded) { RecordPathEdit(); pathDragRecorded = true; }
             if (anchor) paintPath.Points[pathDragIndex] = moved;
@@ -243,14 +219,15 @@ namespace ClothingFitPreview
         // deleting, Clear path). Each paint stroke or selection made after some path changes
         // is a barrier: Ctrl+Z undoes that stroke first (the normal Undo), then the path
         // changes made before it.
-        private readonly List<PaintPath.State> pathUndo = new List<PaintPath.State>(), pathRedo = new List<PaintPath.State>();
+        // By Claude (0.50.284): a step holds the whole path list, so new, copied and deleted paths are undone too.
+        private readonly List<PaintPathList.State> pathUndo = new List<PaintPathList.State>(), pathRedo = new List<PaintPathList.State>();
         private readonly List<int> pathBarriers = new List<int>();
         private bool lastUndoWasPath;
         private const int PathUndoLimit = 200;
 
         private void RecordPathEdit()
         {
-            pathUndo.Add(paintPath.Save());
+            pathUndo.Add(Paths.Save()); Paths.Dirty = true;
             pathRedo.Clear(); lastUndoWasPath = false;
             if (pathUndo.Count > PathUndoLimit)
             {
@@ -269,16 +246,22 @@ namespace ClothingFitPreview
 
         private void UndoPathEdit()
         {
-            pathRedo.Add(paintPath.Save());
-            paintPath.Restore(pathUndo[pathUndo.Count - 1]); pathUndo.RemoveAt(pathUndo.Count - 1);
+            pathRedo.Add(Paths.Save());
+            RestorePaths(pathUndo[pathUndo.Count - 1]); pathUndo.RemoveAt(pathUndo.Count - 1);
             lastUndoWasPath = true;
             ValidatePath();
         }
 
+        private void RestorePaths(PaintPathList.State state)
+        {
+            Paths.Restore(state); nextPathFits = 0;
+            if (Paths.Chosen != null) pathSmooth = Paths.Chosen.Smooth;
+        }
+
         private void RedoPathEdit()
         {
-            pathUndo.Add(paintPath.Save());
-            paintPath.Restore(pathRedo[pathRedo.Count - 1]); pathRedo.RemoveAt(pathRedo.Count - 1);
+            pathUndo.Add(Paths.Save());
+            RestorePaths(pathRedo[pathRedo.Count - 1]); pathRedo.RemoveAt(pathRedo.Count - 1);
             lastUndoWasPath = true;
             ValidatePath();
         }
@@ -299,7 +282,9 @@ namespace ClothingFitPreview
         // Drawn over the scene with the other brush outlines.
         private void DrawPathOverlay(Camera camera, Vector2 mouse, bool overModel)
         {
-            if (paintPath.Points.Count == 0 || paintPath.Flat) return; // By Claude (0.50.238): a 2D path is drawn in the 2D view
+            bool ready = ValidatePath();
+            DrawOtherPaths(camera); // By Claude (0.50.284)
+            if (!ready || paintPath.Points.Count == 0 || paintPath.Flat) return; // By Claude (0.50.238): a 2D path is drawn in the 2D view
             DrawSurfacePathLine(camera); // By Claude (0.43.63): the path as it lies on the mesh
             if (paintPath.Points.Count == 0) return;
             int hoverIndex = pathDragIndex, hoverKind = pathDragKind;
@@ -347,6 +332,7 @@ namespace ClothingFitPreview
         // Paint, erase or blur along the path with the current brush, as one stroke (one Undo step).
         private void StrokePath()
         {
+            if (!ValidatePath()) return; // By Claude (0.50.284)
             if (paintPath.Flat) { StrokeFlatPath(); return; } // By Claude (0.50.238)
             Camera camera = Camera.main; if (!camera) return;
             if (Busy || gesture || multiHistory.IsOpen) { Message("Let the current stroke finish first."); return; }
@@ -410,6 +396,7 @@ namespace ClothingFitPreview
         // Select (or add to / remove from the selection) what is seen inside the path.
         private void MakePathSelection()
         {
+            if (!ValidatePath()) return; // By Claude (0.50.284)
             if (paintPath.Flat) { MakeFlatPathSelection(); return; } // By Claude (0.50.238)
             Camera camera = Camera.main; if (!camera) return;
             if (Busy || gesture || brushSelecting) { Message("Let the current work finish first."); return; }
@@ -469,6 +456,7 @@ namespace ClothingFitPreview
                 DrawOpacitySlider(theme, tool == 5 ? "Blur strength" : "Stroke opacity");
                 if (tool == 5) DrawBlurAmountSlider(theme); else DrawFlowSlider(theme, "Flow");
                 DrawSoftnessSlider(theme, "Softness", false);
+                if (brushShape == null && !UiFlow.Active) DrawFalloff(theme); // By Claude (0.50.277)
                 DrawBrushSettings(theme, pathStrokeTool == 0 && IsPathLayerBrush);
                 DrawWrapOptions(theme);
                 if (!paintPath.Flat && LiningTool)
@@ -486,18 +474,19 @@ namespace ClothingFitPreview
         {
             if (!PathToolAvailable) { if (tool == PathTool) tool = 0; return; }
             bool on = GUILayout.Toggle(tool == PathTool, new GUIContent("Path tool   Z",
-                "Click points on the model or in the 2D view to draw straight lines between them, and drag the small diamond in the middle of a line to bend it into a curve. Then paint along the path or select the area inside it. There is one path at a time: starting one in the other place replaces it."), GUI.skin.button);
+                "Click points on the model or in the 2D view to draw straight lines between them, and drag the small diamond in the middle of a line to bend it into a curve. Then paint along the path or select the area inside it. You can keep several paths in the Paths list and switch between them."), GUI.skin.button);
             if (on && tool != PathTool) tool = PathTool;
             else if (!on && tool == PathTool) tool = 0;
         }
 
         private void DrawPathPanel(UiTheme theme)
         {
-            string state = paintPath.Points.Count == 0 ? "No points yet" : paintPath.Points.Count + (paintPath.Points.Count == 1 ? " point" : " points") + (paintPath.Closed ? " · closed" : " · open") + (paintPath.Flat ? " · in the 2D view" : " · on the model"); // By Claude (0.50.238)
-            GUILayout.Label("Path: " + state, theme.MeshDetail);
+            DrawPathList(theme); // By Claude (0.50.284)
             if (scrollToPathSettings && Event.current.type == EventType.Repaint)
             { GUI.ScrollTo(GUILayoutUtility.GetLastRect()); scrollToPathSettings = false; }
-            GUILayout.Label("Click the model or the 2D view to add points (one path at a time: starting in the other place replaces it, and " + PaintUndoShortcut.Label + " brings the old one back). On the model the line shows the path on the fabric (dim where it runs around the far side); in the 2D view it lies on the texture, follows any texture of this material, and paints only the texture shown in 2D. Drag a point or a diamond along the model to move it or bend its line. Click the first point to close the path. Shift+click a point to delete it, or a diamond to straighten its line. Backspace removes the last point. " + PaintUndoShortcut.Label + " / Ctrl+Y undo and redo path changes (after a Stroke path, " + PaintUndoShortcut.Label + " first undoes the stroke).", theme.MeshDetail);
+            // By Claude (0.50.286): the everyday steps only (user request); the rest is shown on hover and in the Shortcut guide.
+            GUILayout.Label(new GUIContent("Click to add points. Drag points to move them, or diamonds to bend the lines.\nClick the first point to close the path.",
+                "Click the model or the 2D view. Shift+click a point to delete it, or a diamond to straighten its line. Backspace removes the last point. " + PaintUndoShortcut.Label + " / Ctrl+Y undo and redo path changes; after Stroke path, " + PaintUndoShortcut.Label + " undoes the stroke first. On the model, the line is dim where it runs around the far side. A path in the 2D view paints only the texture shown there."), theme.MeshDetail);
             int[] ids = { 0, 1, 5 };
             int chosen = Math.Max(0, Array.IndexOf(ids, pathStrokeTool));
             chosen = GUILayout.Toolbar(chosen, new[] {
@@ -514,8 +503,8 @@ namespace ClothingFitPreview
                 GUI.enabled = wasEnabled;
                 if (IsPathLayerBrush) GUILayout.Label("Repeating “" + brushShapeName + "” on a separate layer.", theme.MeshDetail);
             }
-            pathSmooth = GUILayout.Toggle(pathSmooth, new GUIContent("Smooth corners",
-                "Round every corner: the path becomes one flowing curve through all of its points and diamonds. Turn off for sharp corners at the points."));
+            SetPathSmooth(GUILayout.Toggle(pathSmooth, new GUIContent("Smooth corners",
+                "Round every corner: the path becomes one flowing curve through all of its points and diamonds. Turn off for sharp corners at the points. Each path keeps its own setting."))); // By Claude (0.50.284)
             pathBrushFollows = GUILayout.Toggle(pathBrushFollows, new GUIContent("Turn brush along the path",
                 "Image brushes and stretched brushes turn to follow the path's direction, like stitches along a seam. Brush rotation is added on top. Turn off to keep the brush turned as it looks from the current view.")); // By Claude (0.43.63)
             bool before = GUI.enabled;
@@ -530,7 +519,7 @@ namespace ClothingFitPreview
                 "Select what you see inside the path. With the 3D mirror on, the matching area across the plane is included. An open path closes with a straight line. Both sides use one Undo. A path in the 2D view selects every texture pixel inside it (with the 2D mirror, the mirrored shape too)."),
                 GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton)) MakePathSelection();
             GUI.enabled = before && paintPath.Points.Count > 0 && pathDragKind == 0;
-            if (GUILayout.Button(new GUIContent("Clear path", "Remove the path's points. Paint and selections already made are kept."), theme.DangerWrappedButton)) { RecordPathEdit(); paintPath.Clear(); } // By Claude (0.43.65): Ctrl+Z brings it back
+            if (GUILayout.Button(new GUIContent("Clear path", "Remove all points of the chosen path, to draw it again. Paint and selections already made are kept."), theme.DangerWrappedButton)) { RecordPathEdit(); paintPath.Clear(); } // By Claude (0.43.65): Ctrl+Z brings it back
             GUI.enabled = before;
             GUILayout.EndHorizontal();
             pathSelectMode = GUILayout.Toolbar(pathSelectMode, new[] { // By Claude (0.43.90): across meshes too

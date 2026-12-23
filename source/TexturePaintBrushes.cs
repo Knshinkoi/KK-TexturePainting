@@ -9,6 +9,7 @@ namespace ClothingFitPreview
         private Texture2D settingsBrushPreview;
         private TextureBrushShape settingsPreviewShape;
         private float settingsPreviewSoftness = -1f, settingsPreviewAspect;
+        private BrushFalloff settingsPreviewFalloff, cachedFalloff; // By Claude (0.50.277)
         private bool settingsPreviewOriginalColors, settingsPreviewFlipped;
         // Mirrors every brush left-to-right in its own frame, before rotation.
         // It is a toggle that stays on across brush changes; double-Q clears it.
@@ -29,7 +30,7 @@ namespace ClothingFitPreview
             float previewAspect = StretchDrawing ? 1f : brushAspect;
             bool original = tool == 0 && mode != ClothingMaskMode && (ChannelBits & 7) != 0 &&
                 (mode != 1 || unlockAlphaColors) && shape != null && shape.HasColors;
-            if (!settingsBrushPreview || settingsPreviewShape != shape || settingsPreviewSoftness != softness || settingsPreviewAspect != previewAspect || settingsPreviewOriginalColors != original || settingsPreviewFlipped != brushFlipped || (original && settingsPreviewSaturation != brushSaturation))
+            if (!settingsBrushPreview || settingsPreviewShape != shape || settingsPreviewSoftness != softness || !ReferenceEquals(settingsPreviewFalloff, BrushFalloff.Edited) || settingsPreviewAspect != previewAspect || settingsPreviewOriginalColors != original || settingsPreviewFlipped != brushFlipped || (original && settingsPreviewSaturation != brushSaturation))
             {
                 if (!settingsBrushPreview)
                 {
@@ -46,12 +47,12 @@ namespace ClothingFitPreview
                     float distance=Mathf.Sqrt(u*u+v*v);
                     byte r=255, g=255, b=255;
                     float coverage = original ? filter.SampleColor(u,v,out r,out g,out b) : shape != null ? filter.Sample(u,v) :
-                        distance>1 ? 0 : softness<=.001f ? 1 : 1-Mathf.SmoothStep(0,1,Mathf.Clamp01((distance-(1-softness))/softness));
+                        RoundBrushWeight(distance, softness, BrushFalloff.Edited);
                     if (original) SaturateBrushColor(ref r,ref g,ref b,brushSaturation);
                     pixels[y*128+x]=new Color32(r,g,b,(byte)Mathf.RoundToInt(255*coverage));
                 }
                 settingsBrushPreview.SetPixels32(pixels); settingsBrushPreview.Apply(false,false);
-                settingsPreviewShape=shape; settingsPreviewSoftness=softness; settingsPreviewAspect=previewAspect; settingsPreviewOriginalColors=original; settingsPreviewSaturation=brushSaturation; settingsPreviewFlipped=brushFlipped;
+                settingsPreviewShape=shape; settingsPreviewSoftness=softness; settingsPreviewFalloff=BrushFalloff.Edited; settingsPreviewAspect=previewAspect; settingsPreviewOriginalColors=original; settingsPreviewSaturation=brushSaturation; settingsPreviewFlipped=brushFlipped;
             }
             GUI.BeginGroup(area);
             Matrix4x4 previous=GUI.matrix; Color previousColor=GUI.color;
@@ -92,7 +93,7 @@ namespace ClothingFitPreview
             if (brushShape == null && naturalAspect) return null;
             float saturation = (groupStroke ? GroupBrushHasColors : UsesOriginalBrushColors) ? brushSaturation : 1f;
             if (naturalAspect && saturation == 1f && !brushFlipped) return brushShape;
-            if (aspectShape != null && aspectSource == brushShape && cachedAspect == aspect && cachedSoftness == softness && cachedSaturation == saturation && cachedFlip == brushFlipped) return aspectShape;
+            if (aspectShape != null && aspectSource == brushShape && cachedAspect == aspect && cachedSoftness == softness && ReferenceEquals(cachedFalloff, BrushFalloff.Active) && cachedSaturation == saturation && cachedFlip == brushFlipped) return aspectShape;
             // By Claude (0.43.74): the stroke copy is square (the footprint), so proportions stay.
             int width = brushShape == null ? 256 : brushShape.Side;
             int height = width;
@@ -124,7 +125,7 @@ namespace ClothingFitPreview
                     else
                     {
                         float distance = Mathf.Sqrt(u * u + v * v);
-                        coverage = distance > 1 ? 0 : softness <= .001f ? 1 : 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((distance - (1 - softness)) / softness));
+                        coverage = RoundBrushWeight(distance, softness, BrushFalloff.Active);
                     }
                     int at = (y * width + x) * 4;
                     rgba[at] = r; rgba[at+1] = g; rgba[at+2] = b;
@@ -132,7 +133,7 @@ namespace ClothingFitPreview
                 }
             aspectShape = new TextureBrushShape(width, height, rgba, original);
             if (brushShape != null) { aspectShape.IsRelief = brushShape.IsRelief; aspectShape.SignedRelief = brushShape.SignedRelief; aspectShape.ReliefDepth = brushShape.ReliefDepth; } // By Claude (0.43.69)
-            aspectSource = brushShape; cachedAspect = aspect; cachedSoftness = softness; cachedSaturation = saturation; cachedFlip = brushFlipped;
+            aspectSource = brushShape; cachedAspect = aspect; cachedSoftness = softness; cachedFalloff = BrushFalloff.Active; cachedSaturation = saturation; cachedFlip = brushFlipped;
             return aspectShape;
         }
         private float brushRotation,brushSpacing=.25f,imageSpacing=1.6f;

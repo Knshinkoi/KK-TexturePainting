@@ -56,6 +56,8 @@ namespace ClothingFitPreview
                 string problem = CustomMultiSlotProblem(MultiOriginalMaterial(renderer,materialSlot),Properties[nextMode]);
                 if (problem != null) { Message(problem); return; }
             }
+            // By Claude (0.50.276): an image too large to paint asks before anything changes.
+            if (AskToReduceView(renderer, materialSlot, nextMode, delegate { if (renderer) ChangeViewedTexture(renderer, materialSlot, nextMode, carrySelection, arrowDocument, fromTextureTab); })) return;
             emptyViewReason=null;
             if(renderer==target && materialSlot==slot && nextMode==mode && document!=null &&
                 (nextMode!=OverlayMode || document.Property==OverlayProperty(overlayType)))
@@ -84,7 +86,7 @@ namespace ClothingFitPreview
                     if (nextMode == OverlayMode) overlayType = OverlayTypeOf(property);
                     ChooseTarget(renderer, materialSlot, nextMode, true, open, retain);
                     if (document == null && HasPendingConfirmation) return;
-                    if (switching) FinishMultiModeSwitch();
+                    if (switching) { FinishMultiModeSwitch(); KeepLeftOutFaces(selections); } // By Claude (0.50.297): + faces of meshes without this slot
                     CarryTextureSwitchSelections(selections, renderer, materialSlot, property, switching);
                     if (document == null) return;
                     SyncWorkBrowserTo2D(renderer, materialSlot);

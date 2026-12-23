@@ -12,7 +12,15 @@ namespace ClothingFitPreview
         Scale, SelectColor, SelectColorAdd, SelectColorRemove, ProtectMesh,
         AllowFitting, ExtraStretching, GrowShape, ShrinkShape, PaintDisabled,
         Blur, // By Claude (0.43.55)
-        Path // By Claude (0.43.62)
+        Path, // By Claude (0.43.62)
+        OutsideSelection, Warning, // By Claude (0.50.279)
+        // By Claude (0.50.287): see ToolCursorBadgeModes.cs. The order matters: erase follows paint, and each
+        // way of selecting is followed by its add and remove icons.
+        PaintLine, PaintCurve, PaintSpray, PaintRectangle, PaintEllipse, PaintBrushShape, PaintBucket,
+        EraseLine, EraseCurve, EraseSpray, EraseRectangle, EraseEllipse, EraseBrushShape, EraseBucket,
+        CloneStamp, CloneSource, NormalsBrush,
+        SelectBrush, SelectBrushAdd, SelectBrushRemove, SelectBox, SelectBoxAdd, SelectBoxRemove,
+        SelectFace, SelectFaceAdd, SelectFaceRemove, SelectIsland, SelectIslandAdd, SelectIslandRemove
     }
 
     // Small tool reminders accompany, rather than replace, the normal pointer.
@@ -30,19 +38,23 @@ namespace ClothingFitPreview
         private static readonly Vector2[] Eraser = Points(3,17, 15,5, 25,15, 15,25, 10,25);
         private static readonly Vector2[] Arrow = Points(5,3, 5,22, 10,18, 13,25, 17,23, 14,17, 23,17);
 
-        internal static void Draw(Vector2 pointer, ToolCursorKind kind, bool blocked = false, ToolCursorKind? marker = null, int percentage = -1)
+        // bounds: the part of the view it has to stay in, in the coordinates of 'pointer'. By Claude (0.50.288)
+        internal static void Draw(Vector2 pointer, Rect bounds, ToolCursorKind kind, bool blocked = false, ToolCursorKind? marker = null, int percentage = -1)
         {
             if (Event.current == null || Event.current.type != EventType.Repaint) return;
             int index = (int)kind;
             if (index < 0 || index >= icons.Length) return;
-            if (!icons[index]) icons[index] = Create(kind, false);
-            if (blocked && !blockedIcon) blockedIcon = Create(kind, true);
+            bool whole = blocked && IsModeIcon(kind); // By Claude (0.50.287): one picture with its sign
+            if (!whole && !icons[index]) icons[index] = Create(kind, false);
+            if (blocked && !whole && !blockedIcon) blockedIcon = Create(kind, true);
             Color previous = GUI.color;
             try
             {
                 GUI.color = Color.white;
-                Rect rect = new Rect(pointer.x + 16, pointer.y + 16, 28, 28);
-                GUI.DrawTexture(rect, icons[index], ScaleMode.StretchToFill, true);
+                Rect rect = PointerSpace.Block(pointer, bounds, marker.HasValue && !blocked, !blocked && kind == ToolCursorKind.TargetVisibility && percentage >= 0);
+                rect.width = rect.height = PointerSpace.IconSize;
+                GUI.DrawTexture(rect, whole ? BlockedMode(kind) : icons[index], ScaleMode.StretchToFill, true);
+                if (whole) return;
                 if (blocked) GUI.DrawTexture(rect, blockedIcon, ScaleMode.StretchToFill, true);
                 else if (marker.HasValue)
                 {
@@ -93,7 +105,8 @@ namespace ClothingFitPreview
             {
                 Vector2 p = new Vector2((x + .5f) * .5f, (y + .5f) * .5f);
                 Color color;
-                if (blocked) color = Sign(p, false, true);
+                if (IsModeIcon(kind)) color = ModePixel(kind, p, blocked); // By Claude (0.50.287)
+                else if (blocked) color = Sign(p, false, true);
                 else
                 {
                     float distance = Distance(kind, p);
@@ -118,7 +131,7 @@ namespace ClothingFitPreview
                         Color sign = Sign(p, kind == ToolCursorKind.SelectAdd || kind == ToolCursorKind.SelectColorAdd || kind == ToolCursorKind.StrengthenDetail, false);
                         color = Over(color, sign);
                     }
-                    if (kind == ToolCursorKind.TiledBlocked)
+                    if (kind == ToolCursorKind.TiledBlocked || kind == ToolCursorKind.OutsideSelection)
                         color = Over(color,Sign(p,false,true));
                     if (kind == ToolCursorKind.PaintDisabled)
                     {
@@ -257,6 +270,7 @@ namespace ClothingFitPreview
             if(blockedIcon)UnityEngine.Object.Destroy(blockedIcon);blockedIcon=null;
             if(paintIndicator)UnityEngine.Object.Destroy(paintIndicator);paintIndicator=null;
             ReleaseToolbarIcons(); // By Claude (0.43.27)
+            ReleaseModeIcons(); // By Claude (0.50.287)
         }
     }
 }

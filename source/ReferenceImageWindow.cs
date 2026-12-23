@@ -189,6 +189,7 @@ namespace ClothingFitPreview
 
         // ---------------------------------------------------------------- main window controls
 
+        internal static void ShowControls() { controlsOpen = true; } // By Claude (0.50.283)
         internal static void DrawControls(UiTheme theme)
         {
             if (!Ready) return;

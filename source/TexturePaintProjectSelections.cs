@@ -23,12 +23,17 @@ namespace ClothingFitPreview
                 var info = record.Info;
                 result.TextureKey = info.Key;
                 if (record.SelectionBindingKey == null)
-                    record.SelectionBindingKey = ProjectKey(info.ItemKey, info.CharacterKey, info.ItemSlot.ToString(CultureInfo.InvariantCulture),
-                        info.MeshPath, info.Slot.ToString(CultureInfo.InvariantCulture), info.Material, info.Geometry);
+                    record.SelectionBindingKey = SelectionBindingKeyOf(info);
                 result.TargetKey = record.SelectionBindingKey;
                 break;
             }
             return result;
+        }
+
+        private static string SelectionBindingKeyOf(TextureProjectEntry info) // By Claude (0.50.285): also for paths
+        {
+            return ProjectKey(info.ItemKey, info.CharacterKey, info.ItemSlot.ToString(CultureInfo.InvariantCulture),
+                info.MeshPath, info.Slot.ToString(CultureInfo.InvariantCulture), info.Material, info.Geometry);
         }
 
         private void ClearSelectionSlots()

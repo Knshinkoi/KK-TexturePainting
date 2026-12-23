@@ -12,7 +12,7 @@ namespace ClothingFitPreview
         internal readonly Vector3[] Normals;
         internal readonly float[,] EdgeBends;
         internal readonly int[] VertexIds;
-        internal static float MaximumCorner = 170f * Mathf.Deg2Rad;
+        internal static float MaximumCorner = 180f * Mathf.Deg2Rad; // By Claude (0.50.287): the default of Sharpest corner to cross
         internal static float SeamJoinDistance = .00002f;
         private readonly float weld;
         private readonly Vector3[] positions;

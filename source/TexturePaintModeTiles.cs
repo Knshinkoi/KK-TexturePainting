@@ -112,6 +112,7 @@ namespace ClothingFitPreview
                 {
                     GUIStyle style = selected ? theme.ToolTile(ToolAccent(tool), true) : theme.PaintModeTile(accent);
                     if (GUI.Button(tile, tool == 1 ? item.EraseTip : item.Tip, style) && !selected) nextDrawingMode = choice;
+                    if (OptionHighlight.On) OptionHighlight.Seen("Stroke " + item.Label, tile); // By Claude (0.50.283)
                     if (!repaint) continue;
                     if (!available) UiExplanations.HintRect(tile, "Bucket fill is unavailable for normal maps. Use Eraser to remove a connected area.", false);
                     Texture2D icon = ToolCursorBadge.ToolbarIcon(item.Glyph);

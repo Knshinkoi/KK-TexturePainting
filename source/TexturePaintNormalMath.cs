@@ -49,7 +49,8 @@ namespace ClothingFitPreview
             float distance = shape == null ? p.magnitude : Mathf.Max(Mathf.Abs(p.x), Mathf.Abs(p.y));
             if (distance >= 1)
                 return 0;
-            float h = shape == null && rounded ? Mathf.Sqrt(Mathf.Max(0, 1 - distance * distance)) : 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((distance - (1 - Mathf.Max(.02f, soft))) / Mathf.Max(.02f, soft)));
+            float h = shape == null && rounded ? Mathf.Sqrt(Mathf.Max(0, 1 - distance * distance)) :
+                shape == null && soft > .001f && BrushFalloff.Custom ? BrushFalloff.Weight(Mathf.Clamp01((distance - (1 - Mathf.Max(.02f, soft))) / Mathf.Max(.02f, soft))) : 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((distance - (1 - Mathf.Max(.02f, soft))) / Mathf.Max(.02f, soft)));
             if (shape != null)
             {
                 var f = shape.PrepareFilter(footprint);

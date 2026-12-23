@@ -196,6 +196,7 @@ namespace ClothingFitPreview
                 if(!row.Renderer)continue;
                 equippedChecklist.Add(row);boundChecklist[ChecklistSlot(row.Renderer,row.Info.Slot)]=row;
                 string issue=MultiTargetProblem(row.Renderer,row.Info.Slot);
+                if(issue==null && row.Checked && LargeTextureWaiting(row.Renderer,row.Info.Slot,multiMode))issue=LargeCheckedNote; // By Claude (0.50.276)
                 if(issue!=null)row.BindFailure=null;
                 row.Problem=issue??row.BindFailure;
             }
@@ -255,6 +256,8 @@ namespace ClothingFitPreview
             bool checking=false;
             foreach(var r in run)
                 if(r.Renderer && !r.Checked && r.Problem==null && RendererVisibleWithoutEditingFocus(r.Renderer) && checklist.Contains(r) && StillEquipped(r))checking=true;
+            // By Claude (0.50.276): ask once for the images that are too large. No checks the others.
+            if(checking && AskToReduceRows(run,delegate{SetChecklistRows(run);}))return;
             ChecklistRow latest=null;
             bool shownOff=false;
             foreach(var r in run)
@@ -262,7 +265,8 @@ namespace ClothingFitPreview
                 if(!r.Renderer || !checklist.Contains(r) || !StillEquipped(r))continue;
                 if(checking)
                 {
-                    if(r.Checked || r.Problem!=null || !RendererVisibleWithoutEditingFocus(r.Renderer) || MultiTargetProblem(r.Renderer,r.Info.Slot)!=null)continue;
+                    if(r.Checked || r.Problem!=null || !RendererVisibleWithoutEditingFocus(r.Renderer) || MultiTargetProblem(r.Renderer,r.Info.Slot)!=null ||
+                        LargeTextureWaiting(r.Renderer,r.Info.Slot,multiMode))continue;
                     SetTargetMembership(r.Renderer,r.Info.Slot,true);latest=r;
                 }
                 else if(r.Checked)
@@ -276,11 +280,22 @@ namespace ClothingFitPreview
             else if(shownOff && target)FollowChangedCheck(target,slot,false);
         }
 
+        private bool AskToReduceRows(List<ChecklistRow> rows,Action proceed)
+        {
+            if(largeTextureDeclined)return false;
+            var images=new List<Texture>();
+            foreach(var row in rows)
+                if(row.Renderer && !row.Checked && row.Problem==null && RendererVisibleWithoutEditingFocus(row.Renderer) && StillEquipped(row))
+                    images.Add(LargeTextureWaiting(row.Renderer,row.Info.Slot,multiMode));
+            return AskToReduce(images,proceed,WithoutLargeTextures(proceed));
+        }
+
         private void SelectAllChecklistRows()
         {
+            if(AskToReduceRows(equippedChecklist,SelectAllChecklistRows))return; // By Claude (0.50.276)
             ChecklistRow latest=null;
             foreach(var row in equippedChecklist)
-                if(row.Renderer && !row.Checked && row.Problem==null && StillEquipped(row))
+                if(row.Renderer && !row.Checked && row.Problem==null && StillEquipped(row) && !LargeTextureWaiting(row.Renderer,row.Info.Slot,multiMode))
                 {SetTargetMembership(row.Renderer,row.Info.Slot,true);latest=row;}
             if(latest!=null)FollowChangedCheck(latest.Renderer,latest.Info.Slot,true);
         }

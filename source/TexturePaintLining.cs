@@ -123,7 +123,7 @@ namespace ClothingFitPreview
             if (!LiningTool) return false;
             bool old = GUI.enabled; GUI.enabled = old && !gesture && !Busy && !multiHistory.IsOpen;
             int current = (int)LiningPreferences.Mode;
-            int choice = GUILayout.Toolbar(current, LiningChoices);
+            int choice = LiningToolbar(theme, current, LiningChoices);
             if (choice >= 0 && choice != current)
             {
                 LiningPreferences.Mode = (LiningMode)choice;

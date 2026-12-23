@@ -147,6 +147,16 @@ namespace ClothingFitPreview
                 if(removeShown)SetMultiTarget(shown,shownSlot,false);
                 return;
             }
+            // By Claude (0.50.276): ask once for the images that are too large. No adds the others.
+            if(!largeTextureDeclined)
+            {
+                var large=new List<Texture>();
+                foreach(var part in garment.Targets)
+                    if(RendererVisibleWithoutEditingFocus(part.Renderer) && !WorkChecklistChecked(part.Renderer,part.Slot) && MultiTargetProblem(part.Renderer,part.Slot)==null)
+                        large.Add(LargeTextureWaiting(part.Renderer,part.Slot,multiMode));
+                System.Action again=delegate{ChangeWorkItemTargets(garment,true);};
+                if(AskToReduce(large,again,WithoutLargeTextures(again)))return;
+            }
             int added=0,skipped=0;
             string firstProblem=null;
             WorkGarmentTarget latest=null;
@@ -154,6 +164,7 @@ namespace ClothingFitPreview
             {
                 if(!RendererVisibleWithoutEditingFocus(part.Renderer)||WorkChecklistChecked(part.Renderer,part.Slot))continue;
                 string issue=MultiTargetProblem(part.Renderer,part.Slot);
+                if(issue==null && LargeTextureWaiting(part.Renderer,part.Slot,multiMode))issue=LargeTextureTitle+"."; // By Claude (0.50.276)
                 if(issue==null)
                 {
                     try { SetTargetMembership(part.Renderer,part.Slot,true);latest=part;added++; }

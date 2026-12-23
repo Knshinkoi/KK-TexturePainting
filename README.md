@@ -6,9 +6,9 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## Install
 
-**English downloads** · [Koikatu (KK) 0.50.274 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.274/KK_TexturePainting_0.50.274_EN.zip) · [Koikatsu Sunshine (KKS) 0.50.274 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.274/KKS_TexturePainting_0.50.274_EN.zip)
+**English downloads** · [Koikatu (KK) 0.50.297 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KK_TexturePainting_0.50.297_EN.zip) · [Koikatsu Sunshine (KKS) 0.50.274 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.274/KKS_TexturePainting_0.50.274_EN.zip)
 
-[What changed in 0.50.274](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.274)
+[What's new in KK 0.50.297](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.297) · [KKS 0.50.274 release notes](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.274) · [Source matching the KKS download](https://github.com/Knshinkoi/KK-TexturePainting/tree/v0.50.274)
 
 1. Close the game and CharaStudio. Use BepInEx, the API for your game (KKAPI or KKSAPI), and the corresponding ExtensibleSaveFormat from BepisPlugins. Install Material Editor for your game to keep finished textures on a character card, outfit or Studio item.
 2. Extract the ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). When updating, replace both DLLs together.
@@ -22,9 +22,20 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 4. In **Layers**, choose an editable layer or press **Add**. Turn editing on, choose **Paint (Q)**, pick a color and drag on the jacket or the 2D texture. Hold **Left Alt** to move the game camera. **Ctrl + Z** undoes a stroke.
 5. Choose **Save project** to keep your layers. For automatic saves, tick **Autosave** beside it and choose **2**, **5**, or **10 minutes**. Each project remembers its setting. To wear the painted jacket after closing the project, send its texture to **Material Editor**, then save the character card, outfit or Studio scene.
 
+## What's new in KK 0.50.297
+
+- **Find an option** takes you straight to a setting. Try typing `tablet` or `hard edge`. If a stroke is blocked, pause over the spot to see why.
+- **Path (Z)** keeps several paths in one project. You can trace a collar, start a separate cuff design and come back to either path later.
+- **Falloff** controls how your brush fades toward the edge. **Stroke stabilizer** smooths shaky mouse or pen strokes in 2D and 3D.
+- **Create starting template** lets you start an empty texture with a color, transparency and size of your choice. Save a preset to reuse it.
+- **View raw texture on 3D** keeps colors consistent when you hide Maker's controls and follows raised or recessed areas on supported displacement shaders.
+
+**Before sending a body alpha mask**, back up any mask you want to keep. In KK 0.50.297, **Send to Material Editor** saves that mask through Overlay Mods and replaces the outfit's existing body mask. Without Overlay Mods, the painter skips the mask and tells you. You can still export it as a PNG.
+
 ## Water runs
 
 - With **Paint across multiple meshes** on, Water runs uses the visible checked meshes that support the chosen normal map. The 2D view can stay on any of them. A face or pixel selection limits where the water appears.
+- In KK 0.50.297, if a checked garment only has the other normal map, the preview lists the affected pieces. Choose **Proceed** to use their available maps or **Cancel** to leave everything unchanged.
 - With multi-mesh painting off, visible pieces of one garment that share the same material and normal map receive water together. For pieces with separate materials, check them together in multi-mesh mode.
 - **Amount** is divided by surface area, with at least one starting point per included surface. Each distinct normal map gets one layer. **Also draw red on the Detail mask** follows the water even when the mask has a different resolution.
 - **Update preview**, **Discard** and **Keep as layer** apply to the whole set. After keeping it, one **Undo** removes the water and its gloss together.
@@ -70,7 +81,7 @@ To remove a custom pattern, select it in **Pattern border**, choose **Delete pat
 
 For rectangles and ellipses, choose **Outline** to follow the edge with your brush or **Filled** to cover the shape. **Rectangle → Filled** replaces Drag fill. The former Stretch option now has its own **Shapes → Brush shape** button. Drag from the centre to size a single brush impression, or hold Shift to keep its original proportions. With **Wrap around surface** enabled, Brush shape follows fabric connected within the stamp, so a nearby flap across an opening can stay clear. Resize the stamp to see the coverage update live.
 
-When enabled, pen pressure changes the width of lines, curves and outlines, and the opacity of filled shapes and stretched brushes.
+In KK 0.50.297, **Pen pressure → Settings** lets you choose **Size**, **Opacity** and **Flow** independently. By default, lighter pressure makes lines and outlines thinner and spray dots smaller. Enable **Opacity** to vary the strength of filled shapes and stretched brushes with pressure. For smoother freehand or spray strokes, try **Stroke behavior → Stroke stabilizer** at 45%.
 
 ### Painting inside a garment
 

@@ -1206,7 +1206,7 @@ namespace ClothingFitPreview
             freshTiles = new Dictionary<int, byte[]>();
             try { ReseedOriginalLayers(pixels); ReseedOriginalHistory(pixels); }
             finally { freshTiles = null; }
-            Buffer.BlockCopy(pixels, 0, Original, 0, pixels.Length); DirtyAll(); Modified = true; AdvanceGpuRevision();
+            Buffer.BlockCopy(pixels, 0, Original, 0, pixels.Length); startColorFor = null; DirtyAll(); Modified = true; AdvanceGpuRevision();
         }
         internal void Save(Stream stream)
         {

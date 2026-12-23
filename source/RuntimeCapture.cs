@@ -61,8 +61,11 @@ namespace BodyNormalBaker
                 Vector2[] uv1 = snapshot.uv2;
                 int[] triangles = snapshot.GetTriangles(submesh);
                 int count = positions.Length;
-                if (count != source.vertexCount || normals.Length != count || uv0.Length != count)
-                    throw new InvalidOperationException("The mesh must have matching positions, surface normals and primary UVs. No live mesh data was changed.");
+                if (count != source.vertexCount || uv0.Length != count)
+                    throw new InvalidOperationException("The mesh must have matching positions and primary UVs. No live mesh data was changed.");
+                // Unity returns private copies of these arrays. Keep indices unchanged,
+                // including faces that collapse in one expression and reopen in another.
+                if (normals.Length != count) normals = new Vector3[count];
                 if (triangles.Length == 0 || triangles.Length % 3 != 0)
                     throw new InvalidOperationException("The selected material has no valid triangle faces.");
                 for (int i = 0; i < triangles.Length; i++)
@@ -81,22 +84,48 @@ namespace BodyNormalBaker
                     Triangles = triangles
                 };
                 float parity = determinant < 0 ? -1 : 1;
+                bool[] used = null;
+                bool repair = false;
                 for (int i = 0; i < count; i++)
                 {
                     Vector3 p = effective.MultiplyPoint3x4(positions[i]);
                     Vector3 n = normalMatrix.MultiplyVector(normals[i]);
-                    if (!Finite(p) || !Finite(n) || n.sqrMagnitude < 1e-12f || !Finite(uv0[i]))
-                        throw new InvalidOperationException("The selected mesh contains invalid positions, normals or UVs.");
-                    n.Normalize();
+                    if (!Finite(p) || !Finite(uv0[i]) || (hasUv1 && !Finite(uv1[i])))
+                    {
+                        if (used == null)
+                        {
+                            used = new bool[count];
+                            foreach (int vertex in triangles) used[vertex] = true;
+                        }
+                        if (used[i])
+                        {
+                            string what = !Finite(p) ? "position" : !Finite(uv0[i]) ? "primary UV" : "secondary UV";
+                            throw new InvalidOperationException(renderer.name + " has an invalid " + what +
+                                " at vertex " + i + " on the selected material. Check the current pose or blendshapes.");
+                        }
+                        // Keep unused data finite for bounds and GPU buffers. Do not invent
+                        // coordinates for any vertex belonging to the selected material.
+                        if (!Finite(p)) p = effective.MultiplyPoint3x4(positions[triangles[0]]);
+                        if (!Finite(uv0[i])) uv0[i] = Vector2.zero;
+                        if (hasUv1 && !Finite(uv1[i])) uv1[i] = Vector2.zero;
+                    }
+                    float lengthSquared = n.sqrMagnitude;
+                    if (!Finite(lengthSquared) || lengthSquared < 1e-12f)
+                    {
+                        repair = true;
+                        n = Vector3.zero;
+                    }
+                    else n /= Mathf.Sqrt(lengthSquared);
+                    positions[i] = p;
+                    normals[i] = n;
                     result.Positions[i] = Convert(p);
                     result.Normals[i] = Convert(n);
                     result.UV0[i] = new V2(uv0[i].x, uv0[i].y);
                     if (hasUv1)
                     {
-                        if (!Finite(uv1[i])) throw new InvalidOperationException("The mesh's secondary UVs contain an invalid value.");
                         result.UV1[i] = new V2(uv1[i].x, uv1[i].y);
                     }
-                    if (hasTangents)
+                    if (hasTangents && n != Vector3.zero)
                     {
                         Vector4 original = tangents[i];
                         Vector3 t = effective.MultiplyVector(new Vector3(original.x, original.y, original.z));
@@ -111,9 +140,55 @@ namespace BodyNormalBaker
                         }
                     }
                 }
+                CheckFacesAndRepairNormals(source, positions, normals, triangles, normalMatrix, parity, repair, result);
                 return result;
             }
             finally { if (temporary) UnityEngine.Object.Destroy(temporary); }
+        }
+
+        // A zero normal can be produced by a blendshape at exactly 100%. Rebuild
+        // only missing directions from the posed faces in this material. The CPU
+        // and GPU painters already reject zero-area faces by their Gram determinant.
+        private static void CheckFacesAndRepairNormals(Mesh source, Vector3[] points, Vector3[] normals,
+            int[] triangles, Matrix4x4 normalMatrix, float parity, bool repair, MeshData result)
+        {
+            Vector3[] sums = repair ? new Vector3[points.Length] : null;
+            Vector3[] largest = repair ? new Vector3[points.Length] : null;
+            bool usable = false;
+            for (int i = 0; i < triangles.Length; i += 3)
+            {
+                int a = triangles[i], b = triangles[i+1], c = triangles[i+2];
+                Vector3 face = Vector3.Cross(points[b] - points[a], points[c] - points[a]);
+                if (!Finite(face) || (face.x == 0 && face.y == 0 && face.z == 0)) continue;
+                if (!repair) return;
+                usable = true;
+                face *= parity;
+                // Keep custom shading orientation when the material uses inverted normals.
+                if (Vector3.Dot(face, normals[a] + normals[b] + normals[c]) < 0) face = -face;
+                for (int j = i; j < i+3; ++j)
+                {
+                    int v = triangles[j];
+                    if (normals[v] != Vector3.zero) continue;
+                    sums[v] += face;
+                    if (face.sqrMagnitude > largest[v].sqrMagnitude) largest[v] = face;
+                }
+            }
+            if (!usable) throw new InvalidOperationException("The selected material has no surface left in this pose. Check the blendshapes or choose another mesh.");
+            Vector3[] original = null;
+            for (int i = 0; i < points.Length; ++i)
+            {
+                if (normals[i] != Vector3.zero) continue;
+                Vector3 n = ClothingFitPreview.TexturePaintGeometryNormals.Unit(sums[i]);
+                if (n == Vector3.zero)
+                {
+                    if (original == null) original = source.normals;
+                    if (i < original.Length) n = ClothingFitPreview.TexturePaintGeometryNormals.Unit(normalMatrix.MultiplyVector(original[i]));
+                    if (n == Vector3.zero) n = ClothingFitPreview.TexturePaintGeometryNormals.Unit(largest[i]);
+                }
+                // An unreferenced point or a point only on collapsed faces cannot
+                // receive paint. Keep its slot valid until the next pose capture.
+                result.Normals[i] = Convert(n == Vector3.zero ? Vector3.forward : n);
+            }
         }
 
         internal static NormalMapInput ReadMap(Material material, string property, NormalEncoding encoding, int uvChannel, float strength, bool flipGreen)

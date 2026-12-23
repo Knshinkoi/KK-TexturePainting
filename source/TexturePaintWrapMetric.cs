@@ -86,6 +86,7 @@ namespace ClothingFitPreview
             if(distance>=1)return 0;
             if(rounded)return Mathf.Sqrt(Math.Max(0,1-distance*distance));
             float soft=Math.Max(.02f,softness), t=Mathf.Clamp01((distance-(1-soft))/soft);
+            if(softness>.001f && BrushFalloff.Custom)return BrushFalloff.Weight(t); // By Claude (0.50.277)
             return 1-t*t*(3-2*t);
         }
     }

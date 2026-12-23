@@ -71,8 +71,8 @@ namespace ClothingFitPreview
             if (!image) return "This material has no assigned Hair gloss texture.";
             if (!(image is Texture2D || image is RenderTexture))
                 return "This Hair gloss image cannot be read for painting.";
-            if (image.width < 1 || image.height < 1 || image.width > 4096 || image.height > 4096)
-                return "Hair gloss textures need to be between 1 and 4096 pixels per side.";
+            if (image.width < 1 || image.height < 1) // By Claude (0.50.276): larger images are reduced after asking
+                return "This Hair gloss image has no pixels.";
             return null;
         }
 

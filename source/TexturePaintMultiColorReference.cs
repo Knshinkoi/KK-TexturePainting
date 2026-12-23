@@ -88,6 +88,7 @@ namespace ClothingFitPreview
             if (CustomMultiSlotProblem(material, property) != null || UsesHairGlossShaderMapping(material, member.Document.Property) ||
                 member.Surface.UvChannel != PaintUvChannel(material, property, uvChannel)) return false;
             var image = AssignedPaintTexture(material, property);
+            if (!image) return false; // By Claude (0.50.275): an empty custom slot has no colors to match
             if (image.wrapMode != TextureWrapMode.Repeat && image.wrapMode != TextureWrapMode.Clamp) return false;
             Rect mapping;
             if (!GuideCoordinates(member.Surface.Scale, member.Surface.Offset, material.GetTextureScale(property), material.GetTextureOffset(property), out mapping))
@@ -95,6 +96,7 @@ namespace ClothingFitPreview
             var entry = ExistingMultiEntry(MultiDocumentKey(member.Renderer, member.Slot, property), image) ??
                 SharedMaterialEntry(member.Renderer, member.Slot, material, property, image);
             if (entry != null && (entry.MissingImageBlocked || !string.IsNullOrEmpty(entry.SourceError) || entry.Document == null)) return false;
+            if (entry == null && TooLarge(image)) return false; // By Claude (0.50.276): open it first, as a reduced copy
             info = new MultiColorSource { Member = member, Destination = member.Document, Image = image, Edited = entry == null ? null : entry.Document, Mapping = mapping };
             return true;
         }

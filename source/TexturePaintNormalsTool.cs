@@ -859,6 +859,7 @@ namespace ClothingFitPreview
             PairNext();
             DrawSoftnessSlider(theme, "Softness", false);
             PairEnd();
+            if (!UiFlow.Active) DrawFalloff(theme); // By Claude (0.50.277)
             GUILayout.BeginHorizontal();
             showNormalLines = GUILayout.Toggle(showNormalLines, new GUIContent(" Show direction lines", showNormalLines ? theme.IconChipOn : theme.IconChipOff,
                 "Draw short lines showing where each point of the surface faces: inside the brush circle, and with Edited points or All points also on the rest of the meshes (only points you can see, unless X-ray is on)."), theme.ToolChip(accent), GUILayout.ExpandWidth(false));

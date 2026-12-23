@@ -42,13 +42,14 @@ namespace ClothingFitPreview
         }
 
         // Length of the path's straight lines and handles: the scale for its sample spacing.
-        private float PathRoughLength()
+        private float PathRoughLength() { return PathRoughLength(paintPath); }
+        private static float PathRoughLength(PaintPath path)
         {
             float length = 0;
-            for (int i = 0; i < paintPath.SegmentCount; i++)
+            for (int i = 0; i < path.SegmentCount; i++)
             {
-                Vector3 a = paintPath.Points[i].World, b = paintPath.Points[(i + 1) % paintPath.Points.Count].World;
-                Vector3 h = paintPath.Handle(i);
+                Vector3 a = path.Points[i].World, b = path.Points[(i + 1) % path.Points.Count].World;
+                Vector3 h = path.Handle(i);
                 length += (h - a).magnitude + (b - h).magnitude;
             }
             return length;
@@ -106,40 +107,48 @@ namespace ClothingFitPreview
             output.Clear();
             if (diamonds != null) diamonds.Clear();
             if (!ValidatePath() || paintPath.Points.Count == 0 || paintPath.Flat) return false; // By Claude (0.50.238): a 2D path has no place on the mesh
-            step = Mathf.Max(step, PathRoughLength() / PathMaximumSamples, 1e-6f);
+            return BuildPathOnMesh(paintPath, pathSmooth, step, output, diamonds);
+        }
+
+        // By Claude (0.50.284): also for the paths that are only shown.
+        private bool BuildPathOnMesh(PaintPath path, bool smooth, float step, List<PathDab> output, List<PaintPathPoint> diamonds)
+        {
+            output.Clear();
+            if (diamonds != null) diamonds.Clear();
+            step = Mathf.Max(step, PathRoughLength(path) / PathMaximumSamples, 1e-6f);
             var firstPatch = new TexturePaintPathPatch();
             var lastPatch = new TexturePaintPathPatch();
             var travel = new TexturePaintPathPatch();
             var knots = new List<PaintPathPoint>();
             var segments = new List<int>();
-            for (int i = 0; i < paintPath.Points.Count; i++)
+            for (int i = 0; i < path.Points.Count; i++)
             {
-                knots.Add(paintPath.Points[i]); segments.Add(i);
-                if (i < paintPath.SegmentCount)
-                    foreach (var bend in paintPath.Segments[i].Bends) { knots.Add(bend); segments.Add(i); }
+                knots.Add(path.Points[i]); segments.Add(i);
+                if (i < path.SegmentCount)
+                    foreach (var bend in path.Segments[i].Bends) { knots.Add(bend); segments.Add(i); }
             }
             output.Add(AnchorDab(knots[0]));
             int count = knots.Count;
-            int spanCount = paintPath.Closed ? count : count - 1;
+            int spanCount = path.Closed ? count : count - 1;
             for (int span = 0; span < spanCount; span++)
             {
                 int segment = segments[span];
                 PaintPathPoint a = knots[span], b = knots[(span + 1) % count];
                 Vector3 start = a.World, end = b.World;
-                var bends = paintPath.Segments[segment].Bends;
-                bool first = a == paintPath.Points[segment];
+                var bends = path.Segments[segment].Bends;
+                bool first = a == path.Points[segment];
                 if (first && diamonds != null) diamonds.Add(bends.Count > 0 ? bends[0] : null);
                 firstPatch.Collect(a.Surface, a.Face, start, end);
                 bool cross = a.Surface != b.Surface;
                 if (cross) lastPatch.Collect(b.Surface, b.Face, end, start);
                 bool attached = cross || firstPatch.Contains(b.Face);
 
-                Vector3 before = (span > 0 || paintPath.Closed) ? knots[(span - 1 + count) % count].World : 2 * start - end;
-                Vector3 after = (span + 2 < count || paintPath.Closed) ? knots[(span + 2) % count].World : 2 * end - start;
-                if (!pathSmooth && bends.Count > 1)
+                Vector3 before = (span > 0 || path.Closed) ? knots[(span - 1 + count) % count].World : 2 * start - end;
+                Vector3 after = (span + 2 < count || path.Closed) ? knots[(span + 2) % count].World : 2 * end - start;
+                if (!smooth && bends.Count > 1)
                 {
                     if (first) before = 2 * start - end;
-                    if (b == paintPath.Points[(segment + 1) % paintPath.Points.Count]) after = 2 * end - start;
+                    if (b == path.Points[(segment + 1) % path.Points.Count]) after = 2 * end - start;
                 }
                 // Sample the old line/Bezier/spline over each pinned span. An even sample count
                 // gives the movable diamond an actual triangle halfway along an unbent segment.
@@ -150,9 +159,9 @@ namespace ClothingFitPreview
                 {
                     float t = j / (float)samples;
                     Vector3 world;
-                    if (pathSmooth || bends.Count > 1) world = PaintPathCurve.CatmullRom(before, start, end, after, t);
-                    else if (bends.Count == 1) world = PaintPathCurve.ThroughHandle(paintPath.Points[segment].World,
-                        bends[0].World, paintPath.Points[(segment + 1) % paintPath.Points.Count].World, (first ? t : t + 1f) * .5f);
+                    if (smooth || bends.Count > 1) world = PaintPathCurve.CatmullRom(before, start, end, after, t);
+                    else if (bends.Count == 1) world = PaintPathCurve.ThroughHandle(path.Points[segment].World,
+                        bends[0].World, path.Points[(segment + 1) % path.Points.Count].World, (first ? t : t + 1f) * .5f);
                     else world = Vector3.Lerp(start, end, t);
                     Vector3 outward = Vector3.Lerp(outwardA, outwardB, t).normalized;
                     if (outward.sqrMagnitude < .5f) outward = output[output.Count - 1].Hit.Normal;

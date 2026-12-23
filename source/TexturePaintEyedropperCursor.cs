@@ -14,7 +14,7 @@ namespace ClothingFitPreview
             if (PointerOverPaintUi(e.mousePosition)) return;
             if (AltKey.Held)
             {
-                ToolCursorBadge.Draw(e.mousePosition, ToolCursorKind.Camera, !Camera.main);
+                ToolCursorBadge.Draw(e.mousePosition, PointerSpace.ScreenBounds, ToolCursorKind.Camera, !Camera.main);
                 return;
             }
             // Before a target is chosen there is no editing context to advertise.
@@ -33,10 +33,10 @@ namespace ClothingFitPreview
                 // A held rectangle keeps the modifiers captured at mouse-down.
                 bool remove = brushBoxPress != null ? brushBoxPress.Remove : selectionBoxActive ? selectionRemove : e.shift;
                 bool add = brushBoxPress != null ? brushBoxPress.Add : selectionBoxActive ? selectionAdd : e.control;
-                kind = remove ? ToolCursorKind.SelectRemove : add ? ToolCursorKind.SelectAdd : ToolCursorKind.Select;
+                kind = SelectAreaCursor(add, remove); // By Claude (0.50.287)
                 // By Claude (0.43.18): Brush selection shows plus while painting the area, minus while erasing it.
                 if (selectionMethod == 0 && !SelectingBrushBox)
-                    kind = (brushBoxPress != null ? remove : BrushSelectionErases(e.shift)) ? ToolCursorKind.SelectRemove : ToolCursorKind.SelectAdd;
+                    kind = SelectAreaCursor(true, brushBoxPress != null ? remove : BrushSelectionErases(e.shift));
                 else if (PickingSelectionColor)
                 {
                     // By Claude (0.50.56, audit #16): in multi-mesh painting the click acts on the checked
@@ -53,7 +53,7 @@ namespace ClothingFitPreview
             }
             else if (tool == NormalsTool) // By Claude (0.46.0)
             {
-                kind = normalsPickArmed ? ToolCursorKind.Eyedropper : ToolCursorKind.Smooth; // By Claude (0.47.0): picking a direction
+                kind = normalsPickArmed ? ToolCursorKind.Eyedropper : ToolCursorKind.NormalsBrush; // By Claude (0.47.0): picking a direction; 0.50.287: its own icon
                 blocked |= !surfaceHit && !normalsStroke && !normalsGizmoDrag;
                 // By Claude (0.49.1): a move icon over the sphere's centre dot or the arrow tip; held while dragging.
                 if (normalsGizmoDrag) { kind = spherizeRotateRing >= 0 ? ToolCursorKind.Rotate : ToolCursorKind.DragHeld; blocked = false; }
@@ -65,7 +65,7 @@ namespace ClothingFitPreview
             }
             else
             {
-                kind = PaintActionCursor(out percentage);
+                kind = PaintActionCursor(e.control, out percentage);
                 blocked |= (!surfaceHit && !gesture && !DragPainting) || (!PaintAcrossCheckedMeshes && (document.Active.Locked || !document.Active.Visible));
                 // By Claude (0.43.14): 3D painting is off on a stretched texture (single-mesh input stops there too).
                 blocked |= !PaintAcrossCheckedMeshes && !gesture && TiledPaintTarget;
@@ -74,16 +74,28 @@ namespace ClothingFitPreview
             if (enabled && CanEditTarget && !gesture)
             {
                 if (Busy) reason = ToolCursorKind.Processing;
-                else if (tool == 0 || tool == 1 || tool == 4 || tool == 5)
+                else if (StrokeTool && !SettingCloneSource(e)) // By Claude (0.50.278): Clone too
                 {
                     if ((!PaintAcrossCheckedMeshes && TiledPaintTarget) || (PaintAcrossCheckedMeshes && paintRayTiledBlocked))
                         reason = ToolCursorKind.TiledBlocked;
                     else reason = PaintLayerBlocker(PaintAcrossCheckedMeshes);
                 }
             }
+            // By Claude (0.50.278): the click would be refused, so the icon says so.
+            // By Claude (0.50.279): every other quiet refusal, and paint that would not be seen.
+            PaintBlock quiet = default(PaintBlock);
+            if (!reason.HasValue && !gesture && enabled && CanEditTarget && surface != null && textureGeometryReady && Camera.main && !normalsGizmoDrag &&
+                (!BakeDecisionPending || tool == PathTool)) quiet = QuietRefusal(false, e.mousePosition, new Rect(), surfaceHit, e);
+            if (quiet.Found && !quiet.Warning) { if (quiet.Outside) reason = ToolCursorKind.OutsideSelection; else blocked = true; }
             if (reason.HasValue) { kind = reason.Value; blocked = false; percentage = -1; }
             else if (BakeDecisionPending && tool != 3 && tool != PathTool && !PickingReliefColor) blocked = true;
-            ToolCursorBadge.Draw(e.mousePosition, kind, blocked, reason.HasValue || blocked ? null : ExtraStretchCursor(surfaceHit), percentage);
+            bool warn = quiet.Warning && !blocked && !reason.HasValue;
+            ToolCursorKind? marker = reason.HasValue || blocked ? null : warn ? ToolCursorKind.Warning : ExtraStretchCursor(surfaceHit);
+            ToolCursorBadge.Draw(e.mousePosition, PointerSpace.ScreenBounds, kind, blocked, marker, percentage);
+            ShowBlockReason(modelBlock, e.mousePosition, new Rect(0, 0, Screen.width, Screen.height), (blocked || reason.HasValue || warn) && !gesture,
+                false, surfaceHit, (int)kind | (blocked ? 128 : 0), quiet); // By Claude (0.50.278)
+            if (!blocked && !reason.HasValue && !modelBlock.Shown && (surfaceHit || gesture) && ShowStrokeSide)
+                DrawSideLabel(e.mousePosition,marker.HasValue,kind==ToolCursorKind.TargetVisibility && percentage>=0);
         }
 
         private void DrawCanvasToolBadge(Rect viewport,Rect image,Event e,int control)
@@ -94,7 +106,8 @@ namespace ClothingFitPreview
             if (!viewport.Contains(pointer)) return;
             bool pan=inspectionPanControl==control && GUIUtility.hotControl==control;
             ToolCursorKind kind;
-            bool blocked=false;
+            bool blocked=false, explain=false;
+            PaintBlock quiet=default(PaintBlock); // By Claude (0.50.279)
             int percentage=-1;
             if(pan)kind=ToolCursorKind.DragHeld;
             else if(MirrorPositioning)
@@ -111,30 +124,39 @@ namespace ClothingFitPreview
                 if(makerFraming || !image.Contains(pointer) ||
                     (GUIUtility.hotControl!=0 && !canvasStroke))return;
                 bool selecting=tool==2;
-                if(selecting && selectionMethod==0 && !SelectingBrushBox)kind=BrushSelectionErases(e.shift)?ToolCursorKind.SelectRemove:ToolCursorKind.SelectAdd;
+                if(selecting && selectionMethod==0 && !SelectingBrushBox)kind=SelectAreaCursor(true,BrushSelectionErases(e.shift)); // By Claude (0.50.287)
                 else if(PickingSelectionColor)kind=ColorSelectionCursor(InspectionUv(pointer,image),true,false,e.control,e.shift);
                 else if(selecting)
                 {
                     bool remove=brushBoxPress!=null?brushBoxPress.Remove:canvasStroke&&canvasBox?canvasRemove:e.shift;
                     bool add=brushBoxPress!=null?brushBoxPress.Add:canvasStroke&&canvasBox?canvasCursorAdd:e.control;
-                    kind=remove?ToolCursorKind.SelectRemove:add?ToolCursorKind.SelectAdd:ToolCursorKind.Select;
+                    kind=SelectAreaCursor(add,remove);
                 }
-                else kind=PaintActionCursor(out percentage);
+                else kind=PaintActionCursor(e.control,out percentage);
                 blocked=!canvasStroke && (!GUI.enabled || !enabled || !CanEditTarget || Busy || gesture ||
                     (tool==3 && (composing || document.HasDirty)) ||
-                    (!selecting && tool!=3 && (document.Active.Locked || !document.Active.Visible)));
+                    (!selecting && tool!=3 && (LayerLocked(document) || !document.Active.Visible)) ||
+                    TargetHidden); // By Claude (0.50.278): the last one
                 ToolCursorKind? reason=null;
                 if(!canvasStroke && enabled && CanEditTarget)
                 {
                     if(Busy || (tool==3 && (composing || document.HasDirty)))reason=ToolCursorKind.Processing;
                     else if(!selecting && tool!=3)reason=PaintLayerBlocker(false);
                 }
+                if(!reason.HasValue && !canvasStroke && !gesture && GUI.enabled && enabled && CanEditTarget && surface!=null && textureGeometryReady && !BakeDecisionPending)
+                    quiet=QuietRefusal(true,pointer,image,true,e);
+                if(quiet.Found && !quiet.Warning){if(quiet.Outside)reason=ToolCursorKind.OutsideSelection;else blocked=true;}
                 if(reason.HasValue){kind=reason.Value;blocked=false;percentage=-1;}
                 else if(BakeDecisionPending && tool!=3 && !PickingReliefColor)blocked=true;
+                explain=GUI.enabled && !canvasStroke && (blocked || reason.HasValue || quiet.Warning);
             }
             Vector2 local=pointer-viewport.position;
             GUI.BeginGroup(viewport);
-            try { ToolCursorBadge.Draw(local,kind,blocked,kind==ToolCursorKind.MirrorPosition?(ToolCursorKind?)ToolCursorKind.PaintDisabled:null,percentage); }
+            try
+            {
+                ToolCursorBadge.Draw(local,new Rect(0,0,viewport.width,viewport.height),kind,blocked,kind==ToolCursorKind.MirrorPosition?(ToolCursorKind?)ToolCursorKind.PaintDisabled:quiet.Warning && !blocked?(ToolCursorKind?)ToolCursorKind.Warning:null,percentage);
+                ShowBlockReason(canvasBlock,local,new Rect(0,0,viewport.width,viewport.height),explain,true,true,(int)kind|(blocked?128:0),quiet); // By Claude (0.50.278)
+            }
             finally { GUI.EndGroup(); }
         }
     }

@@ -72,6 +72,7 @@ namespace ClothingFitPreview
                 "Turn editing on to use the tools on the model. Clothing physics pauses automatically; the body option also pauses bust and bottom physics. Hold Left Alt to move the camera.";
             bool clicked=GUILayout.Button(new GUIContent("",explanation),GUILayout.Height(34));
             Rect r=GUILayoutUtility.GetLastRect();
+            if(OptionHighlight.On)OptionHighlight.Seen("Turn editing",r); // By Claude (0.50.283)
             if(Event.current.type==EventType.Repaint)
             {
                 Color previous=GUI.color;
@@ -98,6 +99,7 @@ namespace ClothingFitPreview
                 "Turn editing off to stop brush and selection input. Your edits are kept and dynamic bones resume. Hold Left Alt to move the camera.":
                 "Turn editing on to use the tools on the model. Clothing physics pauses automatically. Hold Left Alt to move the camera.";
             bool clicked=GUI.Button(r,UiExplanations.Content(new GUIContent("",explanation)));
+            if(OptionHighlight.On)OptionHighlight.Seen("Turn editing",r); // By Claude (0.50.283)
             if(Event.current.type==EventType.Repaint)
             {
                 Color previous=GUI.color;

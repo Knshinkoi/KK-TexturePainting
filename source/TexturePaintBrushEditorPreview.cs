@@ -84,7 +84,7 @@ namespace ClothingFitPreview
             if (brushEditor.IsPanning)
             {
                 GUI.BeginGroup(view);
-                try { ToolCursorBadge.Draw(pointer, ToolCursorKind.DragHeld); }
+                try { ToolCursorBadge.Draw(pointer, new Rect(0, 0, view.width, view.height), ToolCursorKind.DragHeld); }
                 finally { GUI.EndGroup(); }
                 return;
             }
@@ -106,9 +106,9 @@ namespace ClothingFitPreview
                             pass == 0 ? Color.black : Color.white, pass == 0 ? 3f : 1f);
                     }
                 if (editorTab == 2)
-                    ToolCursorBadge.Draw(pointer, editorTool == ArtworkTool.Eraser ? ToolCursorKind.Eraser : ToolCursorKind.Paint);
+                    ToolCursorBadge.Draw(pointer, new Rect(0, 0, view.width, view.height), editorTool == ArtworkTool.Eraser ? ToolCursorKind.Eraser : ToolCursorKind.Paint);
                 else if (editorMode == 1 || editorMode == 2)
-                    ToolCursorBadge.Draw(pointer, editorMode == 1 ? ToolCursorKind.GrowShape : ToolCursorKind.ShrinkShape);
+                    ToolCursorBadge.Draw(pointer, new Rect(0, 0, view.width, view.height), editorMode == 1 ? ToolCursorKind.GrowShape : ToolCursorKind.ShrinkShape);
                 else
                 {
                     if (warpCursorStyle == null)
@@ -116,7 +116,8 @@ namespace ClothingFitPreview
                         warpCursorStyle = new GUIStyle(GUI.skin.box) { alignment = TextAnchor.MiddleCenter, fontSize = 17, padding = new RectOffset(0, 0, 0, 0) };
                         warpCursorStyle.normal.textColor = new Color(.25f, .9f, 1);
                     }
-                    GUI.Box(new Rect(pointer.x + 16, pointer.y + 16, 24, 24), WarpCursorSymbols[editorMode], warpCursorStyle);
+                    Rect beside = PointerSpace.Block(pointer, new Rect(0, 0, view.width, view.height), false, false); // By Claude (0.50.288)
+                    GUI.Box(new Rect(beside.x + 2, beside.y + 2, 24, 24), WarpCursorSymbols[editorMode], warpCursorStyle);
                 }
             }
             finally { GUI.EndGroup(); }

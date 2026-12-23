@@ -451,6 +451,9 @@ namespace ClothingFitPreview
             browserNote = note; Message(note);
         }
 
+        // By Claude (0.50.276): the last button's text (No for a Yes/No question) and what it does besides closing.
+        private string projectPromptCancel = "Cancel";
+        private Action projectPromptDeclined;
         private bool projectPromptRequired; // By Claude (0.50.49): no Cancel; one of the two choices must be made
 
         private void AskProject(string title,string body,string accept,Action proceed,string other,Action alternative,bool destructive=false)
@@ -458,6 +461,7 @@ namespace ClothingFitPreview
             projectPromptTitle=title; projectPromptBody=body; projectPromptAccept=accept; projectPromptAction=proceed;
             projectPromptOther=other; projectPromptAlternative=alternative; projectPromptChoice=0; projectPromptScroll=Vector2.zero;
             projectPromptDestructive=destructive; projectPromptRequired=false; projectPromptAlternativeEnabled=true;
+            projectPromptCancel="Cancel"; projectPromptDeclined=null;
             linkedDeletePrompt = null;
             TakeVisiblePromptInput();
         }
@@ -470,7 +474,7 @@ namespace ClothingFitPreview
         private void DismissProjectPrompt()
         {
             if(projectPromptAction!=null)CameraInputGuard.Release(this);
-            projectPromptAction=projectPromptAlternative=null; projectPromptChoice=0;
+            projectPromptAction=projectPromptAlternative=projectPromptDeclined=null; projectPromptChoice=0;
             linkedDeletePrompt = null;
         }
         private void DrawProjectPrompt(UiTheme theme)
@@ -522,7 +526,7 @@ namespace ClothingFitPreview
                         if(GUI.Button(row,projectPromptOther,theme.DangerWrappedButton))projectPromptChoice=2;
                         GUI.enabled=true; row.y+=40;
                     }
-                    if(!projectPromptRequired && GUI.Button(row,"Cancel",theme.WrappedButton))projectPromptChoice=3;
+                    if(!projectPromptRequired && GUI.Button(row,projectPromptCancel,theme.WrappedButton))projectPromptChoice=3;
                     var e=Event.current;
                     if(!projectPromptRequired && CancelKey.Pressed(e))projectPromptChoice=3; // By Claude (0.43.68): Backspace, not Escape
                     if(e.isMouse || e.isKey || e.type==EventType.ScrollWheel)e.Use();
@@ -531,7 +535,7 @@ namespace ClothingFitPreview
             }
             finally {GUI.enabled=enabledBefore;GUI.depth=depth;}
             if(projectPromptChoice==0)return;
-            Action action=projectPromptChoice==1?projectPromptAction:projectPromptChoice==2?projectPromptAlternative:null;
+            Action action=projectPromptChoice==1?projectPromptAction:projectPromptChoice==2?projectPromptAlternative:projectPromptDeclined;
             DismissProjectPrompt();
             if(action!=null)RunProjectCommand(action);
         }

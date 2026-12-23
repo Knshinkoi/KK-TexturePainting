@@ -26,6 +26,15 @@ namespace ClothingFitPreview
         // not on the mesh. World is then (u, v, 0).
         internal bool Flat;
         internal Vector2 Uv;
+        // By Claude (0.50.284): the mesh material it was placed on, to find it again on a later surface or in a reopened project.
+        internal PaintPathHome Home;
+
+        // The same point on another surface of its mesh; null when that surface has different faces.
+        internal PaintPathPoint On(PaintPathGround ground)
+        {
+            var point = new PaintPathPoint { Surface = Flat ? null : ground.Surface, Face = Face, Bary = Bary, A = A, B = B, C = C, Side = Side, Flat = Flat, Uv = Uv, Home = ground.Home };
+            return point.Valid ? point : null;
+        }
 
         internal static PaintPathPoint FromUv(Vector2 uv)
         {
@@ -84,7 +93,7 @@ namespace ClothingFitPreview
         // only used when the path is closed. Always one segment per point.
         internal readonly List<PaintPathSegment> Segments = new List<PaintPathSegment>();
         internal bool Closed;
-        // By Claude (0.50.238): drawn in the 2D view (there is only ever one path, on the model or in 2D).
+        // By Claude (0.50.238): drawn in the 2D view; one path is never on both.
         internal bool Flat { get { return Points.Count > 0 && Points[0].Flat; } }
 
         internal int SegmentCount { get { return Points.Count < 2 ? 0 : Closed ? Points.Count : Points.Count - 1; } }

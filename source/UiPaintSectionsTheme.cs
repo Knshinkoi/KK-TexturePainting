@@ -74,6 +74,19 @@ namespace ClothingFitPreview
             }
         }
 
+        // By Claude (0.50.291): "Create a new starting template", in the blue of the 2D view it belongs to.
+        private GUIStyle startTemplateWindow;
+        internal static Color TextureViewColor { get { return PaintSectionColors[(int)PaintSection.TextureView]; } }
+        internal GUIStyle StartTemplateWindow
+        {
+            get
+            {
+                if (startTemplateWindow == null)
+                    startTemplateWindow = PaintBand(SolidWindow, Rgb(8, 11, 16), Color.Lerp(Rgb(41, 67, 101), TextureViewColor, .4f), TextureViewColor, TextureViewColor);
+                return startTemplateWindow;
+            }
+        }
+
         private GUIStyle PaintBand(GUIStyle original, Color surface, Color outline, Color accent, Color text)
         {
             Color fill = Color.Lerp(surface, accent, .05f);

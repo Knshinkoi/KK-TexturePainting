@@ -9,7 +9,7 @@ namespace ClothingFitPreview
     internal static class ReleasedColorMaskSource
     {
         private static readonly Assembly OverlayAssembly = FindOverlayAssembly();
-        private static readonly Type Controller = OverlayAssembly == null ? null : OverlayAssembly.GetType("KoiClothesOverlayX.KoiClothesOverlayController", false);
+        internal static readonly Type Controller = OverlayAssembly == null ? null : OverlayAssembly.GetType("KoiClothesOverlayX.KoiClothesOverlayController", false);
         private static Assembly FindOverlayAssembly()
         {
             // Query loaded plugins only; do not load an optional dependency by name.

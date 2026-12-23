@@ -128,6 +128,7 @@ void RunSmearLookup(const SmearCommand& s,State& host,const std::vector<std::sha
   dst.Upload(dst.triangles,first,batch.count*sizeof(CfmpTriangle));
   dst.Upload(dst.jobs,work.data(),work.size()*sizeof(Job));
   dst.constants.brush=batch.brush;
+  dst.UseFalloff((batch.brush.flags&2u)?nullptr:s.falloff.get());
   dst.constants.brush.width=dst.width;dst.constants.brush.height=dst.height;
   dst.constants.brush.jobCount=(uint32_t)work.size();dst.constants.brush.triangleCount=batch.count;
   dst.ReserveOwnerRanks(batch.count);
@@ -206,6 +207,7 @@ int EnqueueLookup(std::unique_ptr<SmearCommand> s){
   if(!r||r->releaseSequence||r->status.failed||!r->producerOpen||r->producerStroke!=s->strokes[i])return -1;
  }
  Command c;c.kind=Kind::Dab;c.id=s->contexts[0];c.stroke=s->strokes[0];c.groupedSmear=std::move(s);
+ c.groupedSmear->falloff=currentFalloff;
  int seq=c.sequence=nextSequence++;size_t taps=c.groupedSmear->reservedTaps;
  queue.push_back(std::move(c));queuedSmearTaps+=taps;
  ForRecordsLocked(queue.back(),[](Record& r){++r.status.pendingCount;});

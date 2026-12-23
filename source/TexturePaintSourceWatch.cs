@@ -332,6 +332,9 @@ namespace ClothingFitPreview
             // The assigned skin includes the card artwork. Manual Refresh can rebuild
             // a clean skin from the generator; a material rebind alone cannot.
             if (doc.HasSeparatedSkinBase) return null;
+            int fitWidth,fitHeight;WorkingSize(texture,out fitWidth,out fitHeight);
+            if(TooLarge(texture) && !doc.AtlasExpanded && fitWidth==doc.Width && fitHeight==doc.Height)
+                return ReadPaintPixels(texture,fitWidth,fitHeight); // By Claude (0.50.276): this edit is the reduced copy
             if(texture.width!=doc.Width || texture.height!=doc.Height)
             {
                 // Consult the receipt before reading a differently sized image.

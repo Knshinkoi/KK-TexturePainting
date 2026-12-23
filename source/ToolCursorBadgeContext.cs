@@ -15,6 +15,7 @@ namespace ClothingFitPreview
         private static readonly Vector2[] Shape = Points(14,4,18,7,23,8,23,13,20,17,20,22,14,21,8,22,8,17,5,13,5,8,10,7);
         private static readonly string[] visibilityValues = CreateVisibilityValues();
         private static GUIStyle visibilityStyle;
+        private static readonly Vector2[] WarningSign = Points(14,3,26,25,2,25);
 
         private static string[] CreateVisibilityValues()
         {
@@ -124,6 +125,16 @@ namespace ClothingFitPreview
                     if((p.y>=6&&p.y<=11)||(p.y>=18&&p.y<=23))glass=Min(glass,sand);
                     return glass;
                 case ToolCursorKind.TiledBlocked:return Box(p,3,3,25,25,0);
+                case ToolCursorKind.OutsideSelection: // a dashed selection; the "no" mark sits outside its corner
+                    float dashes=100;
+                    for(int i=0;i<3;i++)
+                    {
+                        float from=3+i*6,to=from+3;
+                        dashes=Min(dashes,Min(Segment(p,from,3,to,3)-1.1f,Segment(p,from,18,to,18)-1.1f));
+                        dashes=Min(dashes,Min(Segment(p,3,from,3,to)-1.1f,Segment(p,18,from,18,to)-1.1f));
+                    }
+                    return dashes;
+                case ToolCursorKind.Warning:return Polygon(p,WarningSign);
                 case ToolCursorKind.Scale:
                     return Min(Box(p,11,11,17,17,0),Min(ArrowLine(p,18,10,25,3,1.3f),ArrowLine(p,10,18,3,25,1.3f)));
                 case ToolCursorKind.SelectColor:
@@ -161,6 +172,9 @@ namespace ClothingFitPreview
                         return RemoveColor;
                     }
                     break;
+                case ToolCursorKind.OutsideSelection:return Accent;
+                case ToolCursorKind.Warning:
+                    return Segment(p,14,11,14,17)<1.5f||Circle(p,14,21.5f,1.6f)<0?Dark:Gold;
                 case ToolCursorKind.LayerHidden:
                     if(Segment(p,4,26,24,4)<1.5f)return RemoveColor;break;
                 case ToolCursorKind.TargetVisibility:

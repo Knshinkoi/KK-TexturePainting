@@ -99,6 +99,7 @@ namespace ClothingFitPreview
             if (clippedRow) GUILayout.Label(new GUIContent("↳", "Clipped to the layer below: it only shows where that layer has paint."), theme.LayerClipMark, GUILayout.Width(16));
             if (GUILayout.Button(new GUIContent(layer.Visible ? theme.IconEye : theme.IconEyeOff, layer.Visible ? "Hide this layer without deleting its paint." : "Show this layer again."), theme.LayerIconButton))
             { int index = i; bool show = !layer.Visible; Attempt(delegate { document.SetLayerVisible(index, show); }); }
+            if (active && OptionHighlight.On) OptionHighlight.Seen("Layer eye", GUILayoutUtility.GetLastRect()); // By Claude (0.50.283)
             DrawLayerSwatch(layer, hasPaint, theme);
             if (active && document.MaskOf(i) != null && Event.current.type == EventType.Repaint && !document.ActiveIsMask)
             { Rect thumb = GUILayoutUtility.GetLastRect(); Color c = GUI.color; GUI.color = Color.white; GUI.DrawTexture(new Rect(thumb.x - 1, thumb.y + 1, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.DrawTexture(new Rect(thumb.x - 1, thumb.yMax + 2, thumb.width + 2, 1), Texture2D.whiteTexture); GUI.color = c; }
@@ -126,6 +127,7 @@ namespace ClothingFitPreview
             if (GUILayout.Button(new GUIContent(layer.Locked ? theme.IconLock : theme.IconLockOpen,
                 layer.Locked ? "Locked: it cannot be painted, erased or deleted. Click to unlock it." : "Lock this layer so painting, erasing and Delete cannot change it."), theme.LayerIconButton))
             { int index = i; bool lockIt = !layer.Locked; Attempt(delegate { document.SetLayerLockedAt(index, lockIt); }); }
+            if (active && OptionHighlight.On) OptionHighlight.Seen("Layer lock", GUILayoutUtility.GetLastRect());
             GUILayout.EndHorizontal();
             if (separateTags)
             {

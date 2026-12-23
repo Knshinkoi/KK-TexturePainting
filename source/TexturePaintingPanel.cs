@@ -44,7 +44,7 @@ namespace ClothingFitPreview
         private int slot, mode, channels, inspect, lastInspect = -1, uvChannel;
         private bool active, enabled, disposed, showMirror, showFiles, showHelp;
         private bool showInspect = true, disableBodyDynamics;
-        private bool previewEnabled = true, originalShown, straight, stabilized, gesture, finishStroke;
+        private bool previewEnabled = true, originalShown, straight, gesture, finishStroke;
         private string rename = "", projectPath = "", lastExport = "";
         private string message = "Choose a mesh, material and texture. Save texture edits to keep layers, or export a PNG to use the image.";
         private Vector2 layerScroll;
@@ -263,6 +263,7 @@ namespace ClothingFitPreview
             TickWaterRuns(); // By Claude (0.50.248)
             TickBodyNormalsBake();
             PenPressure.SetListening(active && !disposed); PenPressure.SaveWhenIdle(); // By Claude (0.43.22)
+            TickFalloff(); // By Claude (0.50.277)
             TickMemoryGuard(isActive);
             RefreshPaintingDimensions();
             try {
@@ -562,7 +563,8 @@ namespace ClothingFitPreview
             var pixels = new byte[checked(width * height * 4)];
             if (property == "_NormalMap" || property == "_NormalMapDetail")
                 NormalPaintMath.FillFlat(pixels, QualitySettings.activeColorSpace == ColorSpace.Linear);
-            else if (property == "_MainTex" || string.Equals(property, "_AlphaMask", StringComparison.OrdinalIgnoreCase))
+            else if (property == "_MainTex" || string.Equals(property, "_AlphaMask", StringComparison.OrdinalIgnoreCase) ||
+                IsCustomTextureProperty(property)) // By Claude (0.50.275): empty custom slots start white
                 for (int i = 0; i < pixels.Length; ++i) pixels[i] = 255;
             else if (property == ClothingMaskProperty)
                 for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
@@ -704,13 +706,14 @@ namespace ClothingFitPreview
             else
             {
                 byte[] pixels;int width,height;
-                if(input){width=input.width;height=input.height;EnsureDocumentBudget(width,height);pixels=ReadPaintPixels(input);}
+                if(input){CheckLargeTexture(input);WorkingSize(input,out width,out height);EnsureDocumentBudget(width,height);pixels=ReadPaintPixels(input,width,height);} // By Claude (0.50.276): reduced when too large
                 else
                 {
-                    width=height=1024;
                     if (mode==ClothingMaskMode) BlankColorMaskSize(material, out width, out height);
+                    else UnassignedStartSize(property, material, out width, out height); // By Claude (0.50.290)
                     EnsureDocumentBudget(width,height);
-                    pixels=CreateUnassignedTextureBase(property,width,height);
+                    if (mode==ClothingMaskMode) pixels=CreateUnassignedTextureBase(property,width,height);
+                    else pixels=UnassignedStart(property, material, out width, out height);
                 }
                 document=new TexturePaintDocument(width,height,pixels,activeMaskBinding==null?Identity():activeMaskBinding.EditIdentity,property,true);
                 var created=new DocumentEntry{Document=document,Renderer=target,Slot=slot,MainSource=mode==0?input:null};
@@ -926,7 +929,7 @@ namespace ClothingFitPreview
             EndProjectUv();
             ClearBakeWorkspace();
             DisposeBorderEditor();
-            CloseBrushEditor(); EndBrushAdjust(); try { DisposeImagePlacement(); } catch (Exception) { } try { ReleaseAllOverlayEdits(); } catch (Exception) { } ClearConfirmation(); ClearBrushShape(); DisposeBrushThumbnails(); DisposeEyedropper(); DisposeMirrorOverlay(); DisposeColorSelectionDisplay(); colorDisplayBuffer = null; /* By Claude (0.47.4) */ disposed = true; Camera.onPreCull -= OnCamera; Camera.onPostRender -= RenderMirrorPlane; Camera.onPostRender -= RenderColorSelection; Camera.onPostRender -= RenderMultiSelection; Camera.onPostRender -= RenderFaceSelectionEdges; Camera.onPostRender -= RenderNormalLines; DisposeNormalLines(); /* By Claude (0.50.18) */ KKAPI.Chara.CharacterApi.CharacterReloaded -= CharacterReloaded; CancelJobs(); stampFitWorker.Dispose(); DisposeStampFitHover(); selectionWorker.Dispose(); /* By Claude (0.43.40) */ StopEditing(); RestorePreview(); DestroyTextures(); picker.Dispose(); editorPicker.Dispose(); documents.Clear();
+            CloseBrushEditor(); CloseStartingTemplate(); startPicker.Dispose(); EndBrushAdjust(); try { DisposeImagePlacement(); } catch (Exception) { } try { ReleaseAllOverlayEdits(); } catch (Exception) { } ClearConfirmation(); ClearBrushShape(); DisposeBrushThumbnails(); DisposeFalloffPictures(); /* By Claude (0.50.277) */ DisposeOptionFinder(); /* By Claude (0.50.283) */ DisposeEyedropper(); DisposeMirrorOverlay(); DisposeColorSelectionDisplay(); colorDisplayBuffer = null; /* By Claude (0.47.4) */ disposed = true; Camera.onPreCull -= OnCamera; Camera.onPostRender -= RenderMirrorPlane; Camera.onPostRender -= RenderColorSelection; Camera.onPostRender -= RenderMultiSelection; Camera.onPostRender -= RenderFaceSelectionEdges; Camera.onPostRender -= RenderNormalLines; DisposeNormalLines(); /* By Claude (0.50.18) */ KKAPI.Chara.CharacterApi.CharacterReloaded -= CharacterReloaded; CancelJobs(); stampFitWorker.Dispose(); DisposeStampFitHover(); selectionWorker.Dispose(); /* By Claude (0.43.40) */ StopEditing(); RestorePreview(); DestroyTextures(); picker.Dispose(); editorPicker.Dispose(); documents.Clear();
             activeMaskBinding=null; maskProbeRenderer=null; ClearClothingMaskLookup();
             PenPressure.SetListening(false); // By Claude (0.43.22)
         }

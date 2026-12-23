@@ -27,16 +27,16 @@ namespace ClothingFitPreview
         private void SprayBegin(Vector2 pointer)
         {
             sprayPointer = sprayCenter = pointer;
+            PenStrokeStart(pointer);
             sprayCarry = 1f; sprayLastTime = Time.realtimeSinceStartup;
         }
 
-        // How many dots are due this frame (the pen presses harder for more).
+        // Amount sets the rate. Pressure affects each dot through the chosen settings.
         private int SprayDue()
         {
             float now = Time.realtimeSinceStartup, elapsed = Mathf.Clamp(now - sprayLastTime, 0f, .25f);
             sprayLastTime = now;
-            float rate = sprayRate * (PenPressure.Enabled ? Mathf.Lerp(.15f, 1f, Mathf.Clamp01(PenPressure.Current)) : 1f);
-            sprayCarry += rate * elapsed;
+            sprayCarry += sprayRate * elapsed;
             int due = Mathf.Min(SprayMostPerFrame, Mathf.FloorToInt(sprayCarry));
             sprayCarry -= due;
             if (sprayCarry > SprayMostPerFrame) sprayCarry = SprayMostPerFrame;
@@ -61,7 +61,7 @@ namespace ClothingFitPreview
         {
             if (!gesture || canvasStroke || !Spraying || !active || !enabled || surface == null || AltKey.Held) return;
             if (!Input.GetMouseButton(0)) return;
-            sprayCenter = stabilized ? Vector2.Lerp(sprayCenter, sprayPointer, .45f) : sprayPointer;
+            sprayCenter = FollowStroke(sprayPointer);
             int due = SprayDue();
             if (due <= 0 || jobs.Count >= 96) return;
             Attempt(delegate { QueueSprayDots(sprayCenter, due); });
@@ -70,7 +70,8 @@ namespace ClothingFitPreview
         private void QueueSprayDots(Vector2 center, int count)
         {
             Camera camera = Camera.main; if (!camera || surface == null) return;
-            float pen = PenPressure.Current;
+            float pen = SmoothingStroke ? follower.Pressure : PenPressure.Current;
+            float dotScale = PenPressure.SizeScale(pen);
             var samples = new List<PaintSample>();
             for (int i = 0; i < count; i++)
             {
@@ -80,7 +81,7 @@ namespace ClothingFitPreview
                 Vector2 screen = center + new Vector2(offset.x, -offset.y) * radius;
                 if (PointerOverPaintUi(screen)) continue;
                 TexturePaintSurface.Hit hit; if (!PaintRaycast(camera, screen, out hit)) continue;
-                float worldRadius = WorldRadius(camera, hit.Point) * size;
+                float worldRadius = WorldRadius(camera, hit.Point) * size * dotScale;
                 TexturePaintSurface owner = surface; TexturePaintDocument ownerDoc = document;
                 if (PaintAcrossCheckedMeshes) { owner = multiHitSurface; ownerDoc = null; foreach (var t in multiTargets) if (t.Surface == owner) { ownerDoc = t.Document; break; } }
                 var thin = WorldPaintDab(worldRadius, owner, hit.Face, ownerDoc);
@@ -110,11 +111,12 @@ namespace ClothingFitPreview
         private void SprayCanvas(Rect viewport, Rect image, Vector2 pointer)
         {
             sprayPointer = pointer;
-            sprayCenter = stabilized ? Vector2.Lerp(sprayCenter, sprayPointer, .45f) : sprayPointer;
+            sprayCenter = FollowStroke(sprayPointer);
             int due = SprayDue();
             if (due <= 0 || jobs.Count >= 96 || image.height <= 0) return;
             Rect visible = Rect.MinMaxRect(Mathf.Max(viewport.xMin, image.xMin), Mathf.Max(viewport.yMin, image.yMin), Mathf.Min(viewport.xMax, image.xMax), Mathf.Min(viewport.yMax, image.yMax));
-            float pen = PenPressure.Current, brush = radius / image.height;
+            float pen = SmoothingStroke ? follower.Pressure : PenPressure.Current;
+            float brush = radius * PenPressure.SizeScale(pen) / image.height;
             var samples = new List<PaintSample>();
             for (int i = 0; i < due; i++)
             {
@@ -145,7 +147,7 @@ namespace ClothingFitPreview
             PairBegin();
             sprayDot = PaintSlider("Dot size", sprayDot * 100, 2, 100, "% of brush", "How big each sprayed copy of the brush is, compared with the brush circle. The brush size slider sets the spray area.", theme, false) / 100;
             PairNext();
-            sprayRate = PaintSlider("Amount", sprayRate, 1, 200, " dots per second", "How many dots land each second while you hold the click. With pen pressure on, pressing harder sprays more.", theme, false);
+            sprayRate = PaintSlider("Amount", sprayRate, 1, 200, " dots per second", "How many dots land each second. Pen pressure can change their size or strength independently.", theme, false);
             PairEnd();
             PairBegin();
             spraySizeVariation = PaintSlider("Size variation", spraySizeVariation * 100, 0, 100, "%", "Make some dots smaller than the dot size, for a more natural spray. 0% keeps every dot the same size.", theme, false) / 100;

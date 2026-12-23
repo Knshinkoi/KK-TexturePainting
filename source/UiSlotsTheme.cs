@@ -42,6 +42,23 @@ namespace ClothingFitPreview
             States(SlotBar, bar, bar, bar, Rgb(217, 226, 236)); SlotBar.border = new RectOffset(1, 1, 1, 1);
         }
 
+        // By Claude (0.50.284): the rows of the Paths list, in the tiles' colors.
+        internal GUIStyle PathRow, PathRowOn, PathRowOff;
+        internal void PreparePathStyles()
+        {
+            if (PathRow != null) return;
+            PathRow = RowStyle(SlotTile); PathRowOn = RowStyle(SlotTileOn); PathRowOff = RowStyle(SlotTileOff);
+        }
+
+        private static GUIStyle RowStyle(GUIStyle tile)
+        {
+            return new GUIStyle(tile)
+            {
+                alignment = TextAnchor.MiddleLeft, fontSize = 12, fixedWidth = 0, fixedHeight = 0, stretchWidth = true,
+                padding = new RectOffset(9, 6, 3, 3), margin = new RectOffset(0, 4, 2, 2)
+            };
+        }
+
         private GUIStyle TileStyle(Color fill, Color border, Color hover, int thickness, Color text)
         {
             var style = new GUIStyle(GUI.skin.button)

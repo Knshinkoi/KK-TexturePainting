@@ -23,7 +23,9 @@ namespace ClothingFitPreview
         }
         private static byte[] ReadPaintPixels(Texture input, int width, int height)
         {
-            return ReadPaintPixels(input, width, height, 4096, image => image.GetRawTextureData());
+            // By Claude (0.50.276): a larger source can be read at a reduced size.
+            if (LargeTexture.TooLarge(width, height)) throw new InvalidOperationException("Texture Painting supports 2D textures up to 4096 pixels per side.");
+            return ReadPaintPixels(input, width, height, 16384, image => image.GetRawTextureData());
         }
         private static T ReadPaintPixels<T>(Texture input, int width, int height, int maxSourceSize, Func<Texture2D,T> read)
         {
@@ -663,6 +665,7 @@ namespace ClothingFitPreview
             // the whole row. InspectionImageRect preserves the texture's aspect.
             Rect imageRect=InspectionImageRect(viewport);
             int control=GUIUtility.GetControlID(0x43464950,FocusType.Passive,viewport);
+            bool overStart=HandleStartButton(viewport,imageRect,e); // By Claude (0.50.290)
             bool overUvTools = UvEditing && UvCornerContains(viewport,e.mousePosition);
             bool canNavigate=GUI.enabled && image && !overUvTools && !picker.IsOpen && !HasPendingConfirmation;
             if(canNavigate && PickingReliefColor && !Busy && !UvEditing && !placing && !InspectionAltHeld && GUIUtility.hotControl==0 &&
@@ -750,10 +753,10 @@ namespace ClothingFitPreview
                 bool guideBelow=guide && !guideUnderLayers && !guideOnTop, guideAbove=guide && !guideUnderLayers && guideOnTop;
                 if(guideBelow)
                 {
-                    GUI.DrawTextureWithTexCoords(local,guideTexture,guideCoords,false);
+                    DrawCanvasImage(local,guideTexture,guideCoords,false,true); // By Claude (0.50.292): real colors
                     GUI.color=new Color(1f,1f,1f,1f-guideStrength);
                 }
-                GUI.DrawTextureWithTexCoords(local,image,new Rect(0,0,1,1),inspect==5 || guideBelow);
+                DrawCanvasImage(local,image,new Rect(0,0,1,1),inspect==5 || guideBelow,inspect<1 || inspect>4);
                 if (normalChannel && normalDraftVisible) DrawNormalDraftChannel(local, inspect, guideBelow);
                 // By Claude (0.50.67): See-through: the texture without the moving image, faded in over it (2D view only).
                 if(placing && image==placementRt && placementSeeThrough>0 && placement.Projector==null) // By Claude (0.50.170): a projection fades its own preview
@@ -762,19 +765,19 @@ namespace ClothingFitPreview
                     if(under)
                     {
                         Color keep=GUI.color;GUI.color=new Color(1f,1f,1f,placementSeeThrough);
-                        GUI.DrawTextureWithTexCoords(local,under,new Rect(0,0,1,1),true);
+                        DrawCanvasImage(local,under,new Rect(0,0,1,1),true,true);
                         GUI.color=keep;
                     }
                 }
                 if(guideAbove)
                 {
                     GUI.color=new Color(1f,1f,1f,guideStrength);
-                    GUI.DrawTextureWithTexCoords(local,guideTexture,guideCoords,true);
+                    DrawCanvasImage(local,guideTexture,guideCoords,true,true);
                 }
                 if(underLayers)
                 {
                     GUI.color=new Color(1f,1f,1f,guideStrength);
-                    GUI.DrawTextureWithTexCoords(local,underLayers,new Rect(0,0,1,1),true);
+                    DrawCanvasImage(local,underLayers,new Rect(0,0,1,1),true,true);
                 }
                 GUI.color=before;
                 if (!UvEditing)
@@ -785,9 +788,9 @@ namespace ClothingFitPreview
                 GUI.EndGroup();
                 if (UvEditing) DrawUvEditorOverlay(viewport,imageRect);
                 else {
-                    DrawInspectionUvs(viewport,imageRect);DrawNoTextureBadge(viewport,imageRect); // By Claude (0.50.242)
+                    DrawInspectionUvs(viewport,imageRect);DrawNoTextureBadge(viewport,imageRect,theme); // By Claude (0.50.242)
                     if (placing) { DrawPlacementGrid2D(viewport,imageRect); DrawPlacementOverlay(viewport,imageRect,e); } // By Claude (0.50.219): guide grid under the frame
-                    else if (!makerFraming && inspectionPanControl!=control) DrawCanvasOverlay(viewport,imageRect,e);
+                    else if (!makerFraming && !overStart && inspectionPanControl!=control) DrawCanvasOverlay(viewport,imageRect,e);
                 }
                 if (navigating || InspectionPanning)
                 {
@@ -798,7 +801,7 @@ namespace ClothingFitPreview
                     GUI.DrawTexture(new Rect(viewport.xMax-2,viewport.y,2,viewport.height),Texture2D.whiteTexture);
                     GUI.color = before;
                 }
-                if(!placing) DrawCanvasToolBadge(viewport,imageRect,e,control);
+                if(!placing && !overStart) DrawCanvasToolBadge(viewport,imageRect,e,control);
                 DrawBrushAdjustLabel(true);
             }
             DrawImageMirrorLines(viewport,imageRect);

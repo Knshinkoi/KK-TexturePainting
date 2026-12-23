@@ -250,6 +250,19 @@ namespace ClothingFitPreview
             return true;
         }
 
+        // By Claude (0.50.282): where a hit lies in its face, as the weights of the second and third corner.
+        internal bool Weights(Hit hit, out float weightB, out float weightC)
+        {
+            weightB = weightC = 0;
+            if (hit.A < 0 || hit.B < 0 || hit.C < 0 || hit.A >= positions.Length || hit.B >= positions.Length || hit.C >= positions.Length) return false;
+            Vector3 ab = positions[hit.B] - positions[hit.A], ac = positions[hit.C] - positions[hit.A], at = hit.Point - positions[hit.A];
+            double bb = Dot(ab, ab), bc = Dot(ab, ac), cc = Dot(ac, ac), pb = Dot(at, ab), pc = Dot(at, ac), area = bb * cc - bc * bc;
+            if (!(Math.Abs(area) > 1e-30)) return false;
+            weightB = (float)((cc * pb - bc * pc) / area); weightC = (float)((bb * pc - bc * pb) / area);
+            return true;
+        }
+        private static double Dot(Vector3 a, Vector3 b) { return (double)a.x * b.x + (double)a.y * b.y + (double)a.z * b.z; }
+
         internal struct TexelFootprint
         {
             internal Vector3 A, B, C, Dx, Dy;

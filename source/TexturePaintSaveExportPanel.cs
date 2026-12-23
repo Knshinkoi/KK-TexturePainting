@@ -124,6 +124,7 @@ namespace ClothingFitPreview
             Rect tile = GUILayoutUtility.GetRect(60, 58, GUILayout.ExpandWidth(true));
             tile.x += 2; tile.width -= 4;
             bool clicked = GUI.Button(tile, new GUIContent("", tip), GUIStyle.none);
+            if (OptionHighlight.On) OptionHighlight.Seen(name, tile); // By Claude (0.50.283)
             if (Event.current.type == EventType.Repaint)
             {
                 theme.ToolTile(accent, lit).Draw(tile, tile.Contains(Event.current.mousePosition) && GUI.enabled, false, false, false);
@@ -512,7 +513,7 @@ namespace ClothingFitPreview
 
         private SendPlan FilterSendPlan(SendPlan all, int scope)
         {
-            var plan = new SendPlan { Project = all.Project, Coordinate = all.Coordinate, Scope = scope };
+            var plan = new SendPlan { Project = all.Project, Coordinate = all.Coordinate, Scope = scope, BodyMasksSkipped = all.BodyMasksSkipped };
             if (scope == SendAll) { plan.Maker = all.Maker; plan.Missing = all.Missing; }
             HashSet<Transform> garments = scope == SendGarment ? SelectedGarmentRoots() : null;
             foreach (var pair in all.Slots)

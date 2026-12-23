@@ -167,6 +167,18 @@ namespace ClothingFitPreview
         internal static T Bind<T>(string name) where T:class
         { IntPtr address=GetProcAddress(loaded,name);if(address==IntPtr.Zero)throw new InvalidOperationException("The GPU helper is missing "+name+". Install both Texture Painting files from the same build.");return (T)(object)Marshal.GetDelegateForFunctionPointer(address,typeof(T)); }
         private static Bindings Api {get{if(bindings==null)throw new InvalidOperationException("The GPU paint helper has not been loaded.");return bindings;}}
+        // By Claude (0.50.277): the brush's fade curve, used by every mark sent after it.
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+        private delegate int FalloffCall([In] float[] weights, int count);
+        private static FalloffCall setFalloff;
+        internal static bool FalloffOutdated { get { return bindings != null && setFalloff == null; } }
+        internal static void SendFalloff()
+        {
+            if (setFalloff == null) return;
+            BrushFalloff curve = BrushFalloff.Active;
+            if (setFalloff(curve.IsSmooth ? null : curve.Table, curve.IsSmooth ? 0 : curve.Table.Length) != 1)
+                throw new InvalidOperationException("The GPU helper did not accept the brush falloff.");
+        }
         internal static void Load()
         {
             if(bindings!=null)return;
@@ -193,6 +205,8 @@ namespace ClothingFitPreview
             }
             LoadSmearLookup();
             LoadBrushBox();
+            setFalloff = GetProcAddress(loaded, "CFMP_SetFalloff") != IntPtr.Zero ? Bind<FalloffCall>("CFMP_SetFalloff") : null; // By Claude (0.50.277)
+            SendFalloff();
             if (GetProcAddress(loaded, "CFMP_GetModelInspectionTexture") != IntPtr.Zero)
                 modelInspection = Bind<PointerCall>("CFMP_GetModelInspectionTexture");
             if (GetProcAddress(loaded, "CFMP_SetGuideVisibility") != IntPtr.Zero &&

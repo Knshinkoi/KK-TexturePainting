@@ -58,7 +58,11 @@ constexpr int MaxSmearTaps=4*1024*1024, MaxQueuedSmearTaps=2*MaxSmearTaps;
 size_t queuedSmearTaps=0;
 enum class Kind {Create,Reset,Geometry,Shape,Selection,Seams,Transparency,Inspection,Begin,Dab,Commit,Cancel,Release,Refit,TexelMask,SelectionTarget,SelectDab,SelectionRead,SelectionLook,CloneSource,GuideVisibility,LayerInfo,RewindDrawing}; // By Claude (2026-11-18a): last three = brush selection
 struct LookupRange {uint32_t first,count;};
+// By Claude (0.50.277): the painter's own soft-edge curve. Each queued brush mark keeps the
+// curve it was made with. Null means the built-in smooth fade.
+struct FalloffCurve {float table[64][4]={};};
 struct SmearCommand {
+ std::shared_ptr<const FalloffCurve> falloff;
  std::vector<int> contexts, strokes;
  std::vector<CfmpSmearGroup> groups;
  std::vector<CfmpSmearTap> taps;
@@ -84,6 +88,7 @@ struct Command {
  std::vector<uint32_t> pairs;CfmpParams parameters={};
  std::vector<CfmpCloneFace> cloneFaces;CfmpCloneView cloneView={};
  std::unique_ptr<SmearCommand> groupedSmear;
+ std::shared_ptr<const FalloffCurve> falloff;
 };
 struct State;
 struct Record {
@@ -98,6 +103,8 @@ struct Record {
  std::vector<uint32_t> selectionWords;int selectionSequence=0; // By Claude (2026-11-18a): newest finished brush-selection copy
 };
 std::mutex queueMutex,renderMutex;std::deque<Command> queue;
+std::shared_ptr<const FalloffCurve> currentFalloff; // guarded by queueMutex
+std::shared_ptr<const FalloffCurve> CurrentFalloff(){std::lock_guard<std::mutex> lock(queueMutex);return currentFalloff;}
 std::unordered_map<int,std::shared_ptr<Record>> records;
 // Bytecode is device-independent and immutable for this DLL. Compiling once
 // avoids repeating the shader compiler work for layers and linked textures.
@@ -122,8 +129,8 @@ public:
 };
 struct BvhNode {float lo[3];uint32_t escape;float hi[3];uint32_t first,count,pad0,pad1,pad2;};
 static_assert(sizeof(BvhNode)==48,"BVH ABI");
-struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,modelDirtyBit,alignment[2]; CfmpDrawing drawing;};
-static_assert(sizeof(Constants)==272,"Constants ABI");
+struct Constants {CfmpParams brush;uint32_t layers,active,columns,mips,seams,surface,bvh,jobOffset,transparency,fullPadding,unused0,unused1;uint32_t flatRect[4],ownerBase,modelDirtyBit,alignment[2]; CfmpDrawing drawing;uint32_t falloffInfo[4];float falloff[64][4];};
+static_assert(sizeof(Constants)==1312,"Constants ABI");
 struct Job {uint32_t triangle,start;};
 struct PreviewResource {ComPtr<ID3D11Texture2D> texture;ComPtr<ID3D11ShaderResourceView> srv;ComPtr<ID3D11UnorderedAccessView> uav;};
 std::shared_ptr<Record> FindLocked(int id);
@@ -274,6 +281,10 @@ struct State {
   return result;
  }
  void Upload(const Buffer& buffer,const void* data,size_t bytes){D3D11_BOX box={0,0,0,(UINT)bytes,1,1};context->UpdateSubresource(buffer.resource.Get(),0,&box,data,0,0);}
+ void UseFalloff(const FalloffCurve* curve){
+  constants.falloffInfo[0]=curve?1u:0u;
+  if(curve)memcpy(constants.falloff,curve->table,sizeof(curve->table));
+ }
  void BindConstants(const Constants& values){
   context->UpdateSubresource(cb.Get(),0,nullptr,&values,0,0);ID3D11Buffer* b=cb.Get();context->CSSetConstantBuffers(0,1,&b);
  }
@@ -588,7 +599,7 @@ struct State {
    context->CopyResource(normalBefore.resource.Get(),composite.resource.Get());normalCaptured=true;
   }
   constants.brush=c.parameters;constants.brush.width=width;constants.brush.height=height;constants.brush.triangleCount=(uint32_t)c.triangles.size();
-  constants.drawing=c.drawing;
+  constants.drawing=c.drawing;UseFalloff((c.parameters.flags&2u)||c.parameters.softness<=.001f?nullptr:c.falloff.get()); // Image brushes fade with their own picture, hard edges not at all.
   bool clone=(c.parameters.flags&2097152u)!=0;
   if(clone && cloneDonors.empty())throw std::runtime_error("Missing clone source.");
   bool flat=!clone && !c.drawing.kind && CanPaintFlat(c);
@@ -810,7 +821,7 @@ void RunGroupedSmear(const SmearCommand& s){
   State& dst=*participants[i]->gpu;dst.Pad(false);dst.Inspect();++dst.dabs;
  }
 }
-int EnqueueLocked(Command&& c,const std::shared_ptr<Record>& r){if(!r||r->releaseSequence)return -1;if(queue.size()>=MaxQueue&&c.kind!=Kind::Release&&c.kind!=Kind::Cancel)return -2;c.sequence=nextSequence++;int sequence=c.sequence;queue.push_back(std::move(c));r->status.pendingCount++;return sequence;}
+int EnqueueLocked(Command&& c,const std::shared_ptr<Record>& r){if(!r||r->releaseSequence)return -1;if(queue.size()>=MaxQueue&&c.kind!=Kind::Release&&c.kind!=Kind::Cancel)return -2;c.falloff=currentFalloff;c.sequence=nextSequence++;int sequence=c.sequence;queue.push_back(std::move(c));r->status.pendingCount++;return sequence;}
 void __stdcall RenderEvent(int){
  std::lock_guard<std::mutex> renderLock(renderMutex);auto start=Clock::now();
  ProcessBrushBoxes();
@@ -892,6 +903,18 @@ bool Finite(const void* values,size_t count){const float* p=(const float*)values
 }
 CFMP_API int __cdecl CFMP_GetAbiVersion(){return 0x00220006;}
 CFMP_API int __cdecl CFMP_GetLinearSkinBlendVersion(){return 1;}
+// By Claude (0.50.277): 65 weights from the start of the soft edge (0) to the brush edge (64).
+// Used by the marks queued from now on. Null or 0 returns to the built-in smooth fade.
+CFMP_API int __cdecl CFMP_SetFalloff(const float* weights,int count)try{
+ std::shared_ptr<FalloffCurve> curve;
+ if(weights&&count){
+  if(count!=65||!Finite(weights,65))return -1;
+  for(int i=0;i<65;++i)if(weights[i]<0.f||weights[i]>1.f)return -1;
+  curve=std::make_shared<FalloffCurve>();
+  for(int i=0;i<64;++i){curve->table[i][0]=weights[i];curve->table[i][1]=weights[i+1]-weights[i];}
+ }
+ std::lock_guard<std::mutex> lock(queueMutex);currentFalloff=curve;return 1;
+}catch(...){return -1;}
 #include "brush_box.inl"
 #include "smear_lookup.inl"
 CFMP_API int __cdecl CFMP_GetGroupedSmearVersion(){return 1;}

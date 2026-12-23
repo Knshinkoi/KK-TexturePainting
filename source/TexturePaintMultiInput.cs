@@ -18,6 +18,7 @@ namespace ClothingFitPreview
             internal int Slot;
             private int capturedSubmesh = -1;
             internal bool Captured;
+            internal long Stamp; internal float NextLook; // By Claude (0.50.282): its see-through map
             internal BrushSurface Tree;
             internal bool Unreadable;
 
@@ -32,7 +33,7 @@ namespace ClothingFitPreview
 
             internal void Capture()
             {
-                if (Captured) return;
+                if (Captured) { Painter.RefreshSeeThrough(this); return; } // By Claude (0.50.282)
                 Captured = true;
                 try
                 {
@@ -54,6 +55,7 @@ namespace ClothingFitPreview
                     else Tree.Refit(points);
                     Tree.UncheckedBodyContact = Painter.character && Renderer == Painter.character.rendBody;
                     Tree.Cutout = Painter.ResolvePaintCutout(Renderer,Slot,Mesh,Material,null,true);
+                    Painter.NoteSeeThrough(this);
                     Unreadable = false;
                 }
                 catch (UnityException) { Unreadable = true; }
@@ -76,6 +78,7 @@ namespace ClothingFitPreview
         // A miss without an identified blocker keeps the generic unavailable icon.
         private MultiBlocker lastMultiRayBlocker;
         private bool paintRayTiledBlocked;
+        private MultiPaintTarget tiledRayPart; // By Claude (0.50.278): the checked mesh that set it, for the reason beside the icon
 
         private void InvalidateMultiOccluders(bool release = false)
         {
@@ -223,16 +226,18 @@ namespace ClothingFitPreview
                     hit = default(TexturePaintSurface.Hit);
                     return false;
                 }
-                if (!surface.Raycast(ray,out hit)) return false;
+                bool found = surface.Raycast(ray,out hit);
+                if (!forNormals) found = CorrectDisplacedHit(camera, screen, ray, surface, found, ref hit);
+                if (!found) return false;
                 CollectSingleBlockers(camera);
                 return !BehindOtherMesh(ray, Vector3.Dot(hit.Point-ray.origin,ray.direction)-.000015f);
             }
             CollectMultiBlockers(camera, forNormals);
-            if(MultiRaycast(ray,out hit))return true;
+            if(MultiRaycast(ray,out hit))return forNormals || CorrectDisplacedHit(camera,screen,ray,multiHitSurface,true,ref hit);
             if(!forNormals && lastMultiRayBlocker!=null && !lastMultiRayBlocker.Unreadable)
                 foreach(var part in multiTargets)
                     if(part.Renderer==lastMultiRayBlocker.Renderer && part.Slot==lastMultiRayBlocker.Slot && MultiTargetTiled(part))
-                    { paintRayTiledBlocked=true;break; }
+                    { paintRayTiledBlocked=true;tiledRayPart=part;break; }
             // Joined wrapping needs a real seed on a checked face. A projected
             // centre borrowed across empty space is only valid for flat stamps.
             if(wrapSurface || !forNormals && tool == 4)return false;
@@ -549,7 +554,7 @@ namespace ClothingFitPreview
                     if (shape!=null)
                         weight=GroupBrushHasColors?filter.SampleColor(u,v,out value.r,out value.g,out value.b):filter.Sample(u,v);
                     float soft=brushShape==null&&Mathf.Abs(brushAspect-1f)>.001f?0:softness;
-                    if (soft>.001f) weight*=1-Mathf.SmoothStep(0,1,Mathf.Clamp01((distance-(1-soft))/soft));
+                    if (soft>.001f) weight*=brushShape==null ? RoundBrushWeight(distance,soft,BrushFalloff.Edited) : 1-Mathf.SmoothStep(0,1,Mathf.Clamp01((distance-(1-soft))/soft));
                     value.a=(byte)Mathf.RoundToInt(170f*opacity*weight);multiCursorPixels[index]=value;
                 }
                 multiCursor.SetPixels32(multiCursorPixels);

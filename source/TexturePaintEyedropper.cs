@@ -74,7 +74,13 @@ namespace ClothingFitPreview
             if (!previewEnabled || originalShown || !rawTextureOn3D || rawTextureOpacity <= 0f)
                 EyedropperVisibility(item, out mask, out other);
             TexturePaintSurface.Hit hit;
-            if (!geometry.RaycastWithin(ray, closest, mask, other, out hit)) return;
+            bool found = geometry.RaycastWithin(ray, closest, mask, other, out hit);
+            if (geometry == displacedSurface)
+            {
+                var screen = camera.WorldToScreenPoint(ray.GetPoint(1f));
+                found = CorrectDisplacedHit(camera, new Vector2(screen.x,Screen.height-screen.y), ray, geometry, found, ref hit);
+            }
+            if (!found) return;
             float distance = Vector3.Dot(hit.Point - ray.origin, ray.direction);
             if (distance >= closest || camera.WorldToViewportPoint(hit.Point).z > camera.farClipPlane) return;
             closest = distance;

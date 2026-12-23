@@ -11,9 +11,10 @@ using BoxView=CfmpBoxView;
 struct BoxParams {
     BoxView view;
     int firstGroup,wordCount,rectCount,width,height,hasUI,weighted,rects[16];
-    float paintRect[4],softness,reserved[3];
+    float paintRect[4],softness;uint32_t customFalloff,reserved[2];
+    float falloff[64][4];
 };
-static_assert(sizeof(BoxSpan)==24 && sizeof(BoxReceiver)==160 && sizeof(BoxDepth)==80 && sizeof(BoxParams)==160,"Box packet layouts");
+static_assert(sizeof(BoxSpan)==24 && sizeof(BoxReceiver)==160 && sizeof(BoxDepth)==80 && sizeof(BoxParams)==1184,"Box packet layouts");
 struct BoxPacket {
     std::vector<BoxSpan> spans;
     std::vector<BoxReceiver> receivers;
@@ -176,6 +177,7 @@ static int SubmitModelBox(void* anchor,const BoxView* view,int wordCount,
     t->anchor=(ID3D11Resource*)anchor; t->pixelCount=wordCount*pixelsPerWord;
     if(paint){
         t->params.weighted=1;t->params.softness=paint->softness;
+        if(auto curve=CurrentFalloff()){t->params.customFalloff=1;memcpy(t->params.falloff,curve->table,sizeof(curve->table));}
         auto rect=t->params.paintRect;rect[0]=paint->x0;rect[1]=paint->y0;rect[2]=paint->x1;rect[3]=paint->y1;
     }
     t->params.view=*view;t->params.wordCount=wordCount;t->params.hasUI=uiBytes!=0;

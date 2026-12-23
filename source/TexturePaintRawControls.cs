@@ -35,7 +35,7 @@ namespace ClothingFitPreview
         private void RefreshRawTextureView(Camera camera)
         {
             bool showRaw = rawTextureOn3D && rawTextureOpacity > 0f;
-            if (!previewEnabled || originalShown || (!showRaw && !GarmentGuideWanted))
+            if (!previewEnabled || originalShown || (!showRaw && !GarmentGuideWanted && !HeightPickingWanted()))
             {
                 ReleaseModelTexturePreviews();
                 return;

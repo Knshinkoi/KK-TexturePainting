@@ -6,10 +6,12 @@ namespace ClothingFitPreview
     {
         // Presentation reads current tool/selection data only; never composes or
         // reads a GPU texture to decide what a cursor should display.
-        private ToolCursorKind PaintActionCursor(out int percentage)
+        // By Claude (0.50.287): Line, Curve, Spray, the shapes, Bucket and Clone have their own icons. 'control' is Ctrl held.
+        private ToolCursorKind PaintActionCursor(bool control, out int percentage)
         {
             percentage = -1;
-            if (tool == 1) return ToolCursorKind.Eraser;
+            if (tool == CloneTool) return WantsCloneSource(control) ? ToolCursorKind.CloneSource : ToolCursorKind.CloneStamp;
+            if (tool == 1) return DrawModeCursor(drawMode, true);
             if (tool == 4) return ToolCursorKind.Smear;
             if (tool == 5) return ToolCursorKind.Blur; // By Claude (0.43.55)
             if (tool == PathTool) return ToolCursorKind.Path; // By Claude (0.43.62)
@@ -23,7 +25,32 @@ namespace ClothingFitPreview
                 percentage = Mathf.RoundToInt(Mathf.Clamp01(mode == 0 ? paintColor.a : paintColor.r) * 100);
                 return ToolCursorKind.TargetVisibility;
             }
-            return ToolCursorKind.Paint;
+            return tool == 0 ? DrawModeCursor(drawMode, false) : ToolCursorKind.Paint;
+        }
+
+        private static ToolCursorKind DrawModeCursor(DrawMode way, bool erase)
+        {
+            ToolCursorKind kind;
+            switch (way)
+            {
+                case DrawMode.Line: kind = ToolCursorKind.PaintLine; break;
+                case DrawMode.Curve: kind = ToolCursorKind.PaintCurve; break;
+                case DrawMode.Spray: kind = ToolCursorKind.PaintSpray; break;
+                case DrawMode.Rectangle: kind = ToolCursorKind.PaintRectangle; break;
+                case DrawMode.Ellipse: kind = ToolCursorKind.PaintEllipse; break;
+                case DrawMode.BrushShape: kind = ToolCursorKind.PaintBrushShape; break;
+                case DrawMode.Bucket: kind = ToolCursorKind.PaintBucket; break;
+                default: return erase ? ToolCursorKind.Eraser : ToolCursorKind.Paint;
+            }
+            return erase ? kind + (ToolCursorKind.EraseLine - ToolCursorKind.PaintLine) : kind;
+        }
+
+        // The icon of the way of selecting, with a plus or minus. Select by color has its own (ColorSelectionCursor).
+        private ToolCursorKind SelectAreaCursor(bool add, bool remove)
+        {
+            ToolCursorKind kind = SelectingBrushBox ? ToolCursorKind.SelectBox : selectionMethod == 0 ? ToolCursorKind.SelectBrush :
+                SelectingUvIslands ? ToolCursorKind.SelectIsland : ToolCursorKind.SelectFace;
+            return remove ? kind + 2 : add ? kind + 1 : kind;
         }
 
         private ToolCursorKind ColorSelectionCursor(Vector2 uv, bool havePoint, bool repeat, bool add, bool remove)
@@ -48,14 +75,14 @@ namespace ClothingFitPreview
                 // BeginMultiStroke validates every visible checked layer, not
                 // only the layer whose texture happens to be shown in 2D.
                 foreach (var part in multiTargets)
-                    if (part.Visible && part.Document != null && part.Document.Active.Locked)
+                    if (part.Visible && part.Document != null && LayerLocked(part.Document))
                         return ToolCursorKind.LayerLocked;
                 foreach (var part in multiTargets)
                     if (part.Visible && part.Document != null && !part.Document.Active.Visible)
                         return ToolCursorKind.LayerHidden;
                 return null;
             }
-            if (document.Active.Locked) return ToolCursorKind.LayerLocked;
+            if (LayerLocked(document)) return ToolCursorKind.LayerLocked; // By Claude (0.50.278): or the layer of the mask being painted
             if (!document.Active.Visible) return ToolCursorKind.LayerHidden;
             return null;
         }

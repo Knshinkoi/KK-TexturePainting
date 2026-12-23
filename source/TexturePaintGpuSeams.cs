@@ -229,10 +229,13 @@ namespace ClothingFitPreview
                 // assets that are never shown), plus the painted or checked ones.
                 var renderers = new List<Renderer>();
                 if (selectedSlots != null) renderers.AddRange(selectedSlots.Keys);
-                Renderer[] users = Resources.FindObjectsOfTypeAll<Renderer>();
-                if (users.Length > 12000) throw new InvalidOperationException("too many texture users to check");
-                foreach (Renderer user in users)
-                    if (user && user.gameObject.scene.IsValid() && (selectedSlots == null || !selectedSlots.ContainsKey(user))) renderers.Add(user);
+                // By Claude (0.50.280): user report "too many texture users to check" on a new detail normal map.
+                // The limit counted every mesh in memory, also the item and clothing files that are never shown,
+                // so a long session lost its padding. Only meshes in the scene are looked at, however many are
+                // loaded, and an empty slot has no other users to look for.
+                if (texture)
+                    foreach (Renderer user in Resources.FindObjectsOfTypeAll<Renderer>())
+                        if (user && user.gameObject.scene.IsValid() && (selectedSlots == null || !selectedSlots.ContainsKey(user))) renderers.Add(user);
                 if (!renderers.Contains(target)) renderers.Add(target);
                 var protectedSlots = new List<SeamSlot>();
                 bool shareSeam = sharedOwners != null;

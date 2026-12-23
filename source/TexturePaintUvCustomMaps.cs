@@ -55,7 +55,7 @@ namespace ClothingFitPreview
             Vector2 scale = material.GetTextureScale(property), offset = material.GetTextureOffset(property);
             if (!NormalMath.Finite(scale.x) || !NormalMath.Finite(scale.y) || !NormalMath.Finite(offset.x) || !NormalMath.Finite(offset.y) ||
                 Mathf.Abs(scale.x) < 1e-6f || Mathf.Abs(scale.y) < 1e-6f ||
-                (image.wrapMode != TextureWrapMode.Clamp && image.wrapMode != TextureWrapMode.Repeat))
+                (image && image.wrapMode != TextureWrapMode.Clamp && image.wrapMode != TextureWrapMode.Repeat)) // By Claude (0.50.275): the slot can be empty
                 throw new InvalidOperationException(Modes[mapMode] + " on " + piece.name + " needs valid texture tiling, offset and Repeat or Clamp wrapping to move its pixels.");
         }
     }

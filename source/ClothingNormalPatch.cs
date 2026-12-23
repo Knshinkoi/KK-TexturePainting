@@ -276,6 +276,7 @@ namespace ClothingFitPreview
             float inner = radius * (1 - Mathf.Clamp(softness, 0f, 2f));
             if (distance <= inner) return 1;
             float t = (distance - inner) / Mathf.Max(1e-6f, radius - inner);
+            if (BrushFalloff.Custom) return BrushFalloff.Weight(t); // By Claude (0.50.277)
             return 1 - t * t * (3 - 2 * t);
         }
 

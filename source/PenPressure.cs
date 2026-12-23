@@ -22,22 +22,51 @@ namespace ClothingFitPreview
 
         private static ConfigEntry<bool> enabledEntry, sizeEntry, opacityEntry, flowEntry;
         private static ConfigEntry<float> minimumSizeEntry, minimumOpacityEntry, minimumFlowEntry, curveEntry;
-        internal static bool Enabled = true, Size = true, Opacity = true, Flow;
-        internal static float MinimumSize = .15f, MinimumOpacity, MinimumFlow, Curve = 1f;
+        private static ConfigEntry<bool> stabilizeEntry;
+        private static ConfigEntry<int> strengthEntry;
+        private const float DefaultMinimumSize = .05f;
+        internal static bool Enabled = true, Size = true, Opacity, Flow;
+        internal static float MinimumSize = DefaultMinimumSize, MinimumOpacity, MinimumFlow, Curve = 1f;
+        internal static bool Stabilize;
+        internal static int Stabilization = 45;
 
         internal static void Initialize(ConfigFile config)
         {
             enabledEntry = config.Bind("Pen pressure", "Enabled", true, "Use pen pressure from a drawing tablet (WinTab driver) while texture painting.");
             sizeEntry = config.Bind("Pen pressure", "Size", true, "Pen pressure changes the brush size.");
-            opacityEntry = config.Bind("Pen pressure", "Opacity", true, "Pen pressure changes the stroke opacity.");
+            opacityEntry = config.Bind("Pen pressure", "Opacity", false, "Pen pressure changes the stroke opacity.");
             flowEntry = config.Bind("Pen pressure", "Flow", false, "Pen pressure changes the flow.");
-            minimumSizeEntry = config.Bind("Pen pressure", "MinimumSize", .15f, "Brush size at the lightest touch, as a fraction of the brush size.");
+            minimumSizeEntry = config.Bind("Pen pressure", "MinimumSize", DefaultMinimumSize, "Brush size at the lightest touch, as a fraction of the brush size.");
             minimumOpacityEntry = config.Bind("Pen pressure", "MinimumOpacity", 0f, "Opacity at the lightest touch, as a fraction of the stroke opacity.");
             minimumFlowEntry = config.Bind("Pen pressure", "MinimumFlow", 0f, "Flow at the lightest touch, as a fraction of the flow.");
             curveEntry = config.Bind("Pen pressure", "Curve", 1f, "Pressure curve. Below 1 reacts to light touches; above 1 needs a firmer press.");
             Enabled = enabledEntry.Value; Size = sizeEntry.Value; Opacity = opacityEntry.Value; Flow = flowEntry.Value;
             MinimumSize = Mathf.Clamp01(minimumSizeEntry.Value); MinimumOpacity = Mathf.Clamp01(minimumOpacityEntry.Value);
             MinimumFlow = Mathf.Clamp01(minimumFlowEntry.Value); Curve = Mathf.Clamp(curveEntry.Value, .2f, 4f);
+            stabilizeEntry = config.Bind("Stroke behavior", "Stabilizer", false, "Smooth freehand and spray strokes with a mouse or pen.");
+            strengthEntry = config.Bind("Stroke behavior", "Stabilization", 45, "How much the brush follows behind the pointer, from 0 to 100.");
+            Stabilize = stabilizeEntry.Value;
+            Stabilization = Mathf.Clamp(strengthEntry.Value, 0, 100);
+            // Migrate only the complete old stock profile, once. Keep the master
+            // switch independent, and allow people to choose the old settings again.
+            var migrated = config.Bind("Pen pressure", "SizeOnlyDefaultsApplied", false, "The original pressure defaults have already been checked.");
+            if (!migrated.Value)
+            {
+                if (Size && Opacity && !Flow && MinimumSize == .15f && MinimumOpacity == 0f && MinimumFlow == 0f && Curve == 1f)
+                {
+                    ResetPressure();
+                    opacityEntry.Value = Opacity;
+                    minimumSizeEntry.Value = MinimumSize;
+                }
+                migrated.Value = true;
+            }
+        }
+
+        internal static void ResetPressure()
+        {
+            Size = true; Opacity = Flow = false;
+            MinimumSize = DefaultMinimumSize; MinimumOpacity = MinimumFlow = 0f; Curve = 1f;
+            MarkChanged();
         }
 
         internal static void MarkChanged() { saveWanted = true; }
@@ -55,6 +84,8 @@ namespace ClothingFitPreview
             if (minimumOpacityEntry.Value != MinimumOpacity) minimumOpacityEntry.Value = MinimumOpacity;
             if (minimumFlowEntry.Value != MinimumFlow) minimumFlowEntry.Value = MinimumFlow;
             if (curveEntry.Value != Curve) curveEntry.Value = Curve;
+            if (stabilizeEntry.Value != Stabilize) stabilizeEntry.Value = Stabilize;
+            if (strengthEntry.Value != Stabilization) strengthEntry.Value = Stabilization;
         }
 
         internal static void SetListening(bool on)

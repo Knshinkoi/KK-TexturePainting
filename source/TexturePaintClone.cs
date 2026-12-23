@@ -570,9 +570,11 @@ namespace ClothingFitPreview
                 else DrawCloneCross(mouse, pickColor);
             }
             string hint = picking ? "Click to set source" : "Pick source… or Ctrl + click";
+            // By Claude (0.50.288): beside the icon instead of under it; a label that says why painting is blocked takes its place.
+            if ((onCanvas ? canvasBlock : modelBlock).Shown) return;
             float w = Mathf.Min(bounds.width, GUI.skin.box.CalcSize(new GUIContent(hint)).x + 12f);
-            GUI.Box(new Rect(Mathf.Clamp(mouse.x + 16, bounds.x, bounds.xMax - w),
-                Mathf.Clamp(mouse.y + 18, bounds.y, Mathf.Max(bounds.y, bounds.yMax - 24f)), w, 24), hint);
+            Rect place = PointerSpace.Label(mouse, bounds, PointerSpace.Block(mouse, bounds, false, false), w, 24f);
+            GUI.Box(new Rect(place.x, place.y + 2f, w, 24f), hint);
         }
 
         private void DrawCloneCanvasMarker(Rect viewport, Rect image)

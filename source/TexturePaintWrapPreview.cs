@@ -14,7 +14,8 @@ namespace ClothingFitPreview
         private bool limitWrapBending = false;
         private float EffectiveWrapMaximumBend { get { return limitWrapBending ? wrapBendDegrees * Mathf.Deg2Rad : float.PositiveInfinity; } }
         // By Grok (0.41.20): user control for the sharpest corner the wrap may cross.
-        private const float DefaultWrapCornerDegrees = 170f;
+        // By Claude (0.50.287): 180, was 170 (user request): no fold stops the brush unless the user lowers it.
+        private const float DefaultWrapCornerDegrees = 180f;
         private float wrapCornerDegrees = DefaultWrapCornerDegrees;
         // By Grok (0.41.21): how far apart seam points may be and still count as joined.
         private const float DefaultSeamJoinMillimetres = .02f;
@@ -50,8 +51,8 @@ namespace ClothingFitPreview
                     wrapBendDegrees = PaintSliderTrack(wrapBendDegrees,30f,720f,theme);
                 }
                 GUILayout.BeginHorizontal();
-                GUILayout.Label(new GUIContent("Sharpest corner to cross: "+Mathf.RoundToInt(wrapCornerDegrees)+"°", "The sharpest single corner the brush may cross. 90 degrees is a box corner; 180 is a surface folded flat back on itself. Lower it to stop at sharp edges, or raise it to enter tighter creases. The default is 170 degrees. This still applies when Limit total bending is off."));
-                if (GUILayout.Button(new GUIContent("Reset corner", "Return Sharpest corner to cross to its default 170 degrees. Your painted layers and selection stay unchanged."),GUILayout.Width(145)))wrapCornerDegrees=DefaultWrapCornerDegrees;
+                GUILayout.Label(new GUIContent("Sharpest corner to cross: "+Mathf.RoundToInt(wrapCornerDegrees)+"°", "The sharpest single corner the brush may cross. 90 degrees is a box corner; 180 is a surface folded flat back on itself. Lower it to stop at sharp edges. The default is 180 degrees. This still applies when Limit total bending is off."));
+                if (GUILayout.Button(new GUIContent("Reset corner", "Return Sharpest corner to cross to its default 180 degrees. Your painted layers and selection stay unchanged."),GUILayout.Width(145)))wrapCornerDegrees=DefaultWrapCornerDegrees;
                 GUILayout.EndHorizontal();
                 wrapCornerDegrees = PaintSliderTrack(wrapCornerDegrees,30f,180f,theme);
                 TexturePaintWrapTopology.MaximumCorner=wrapCornerDegrees*Mathf.Deg2Rad;
@@ -95,7 +96,8 @@ namespace ClothingFitPreview
             }
             if(!mirrored && !configurationChanged && state.HasResolvedMode)cursorUsesExtraStretching=state.ResolvedMode==TexturePaintWrapMode.FlexibleImage;
             Color color=mirrored?mirrorColor:tool==1?Color.white:paintColor;
-            foreach(WrapLine line in state.Lines)DrawWorldLine(camera,line.A,line.B,color);
+            var shift = WrappedCursorOffset(camera,surface,state.Point,mirrored);
+            foreach(WrapLine line in state.Lines)DrawWorldLine(camera,line.A,line.B,color,shift);
         }
         private void DrawMultiWrappedBrushPreview(Camera camera, TexturePaintSurface owner,
             TexturePaintSurface.Hit hit, float size, bool mirrored = false)
@@ -155,7 +157,8 @@ namespace ClothingFitPreview
             }
             if(!mirrored && !configurationChanged && state.HasResolvedMode)cursorUsesExtraStretching=state.ResolvedMode==TexturePaintWrapMode.FlexibleImage;
             Color color=mirrored?mirrorColor:tool==1?Color.white:WorldBrushColor;
-            foreach(WrapLine line in state.Lines)DrawWorldLine(camera,line.A,line.B,color);
+            var shift = WrappedCursorOffset(camera,owner,state.Point,mirrored);
+            foreach(WrapLine line in state.Lines)DrawWorldLine(camera,line.A,line.B,color,shift);
         }
         private void BuildWrappedPreview(WrapPreviewState state,ITexturePaintWrapMap patch,float size,TexturePaintSurface previewSurface=null)
         {

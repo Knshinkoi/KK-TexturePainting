@@ -118,6 +118,7 @@ namespace ClothingFitPreview
                         DrawSoftnessSlider(theme, "Softness", false);
                         PairEnd();
                     }
+                    if (FalloffApplies) DrawFalloff(theme); // By Claude (0.50.277)
                 }
                 else
                 {
@@ -137,6 +138,7 @@ namespace ClothingFitPreview
                         if (tool != 4) DrawSoftnessSlider(theme, "Softness", false);
                         PairEnd();
                     }
+                    if (FalloffApplies) DrawFalloff(theme);
                     DrawToolNote(theme);
                 }
                 if (DrawingTool) DrawSprayOptions(theme);
@@ -154,10 +156,11 @@ namespace ClothingFitPreview
                 GUILayout.BeginVertical(theme.ToolCard(2, accent));
                 GUILayout.Label("Stroke behavior", theme.ToolTitle(accent));
                 DrawStrokeChips(theme, accent);
+                if (!bucket) DrawPenPressure(theme);
                 if (LiningTool) DrawLiningChip(theme, accent);
                 if (tool == CloneTool && CloneMainColor && cloneHeal) DrawHealSettings(theme);
                 toolChips = true;
-                try { if (!bucket) DrawPenPressure(theme); DrawWrapOptions(theme); } finally { toolChips = false; }
+                try { DrawWrapOptions(theme); } finally { toolChips = false; }
                 if (PaintAcrossCheckedMeshes)
                 {
                     DrawMultiSelectionStatus(theme, accent); // By Claude (0.43.87)
@@ -238,6 +241,9 @@ namespace ClothingFitPreview
                 DrawMirror(theme);
                 DrawGpuOptions(theme);
             }
+            // By Claude (0.50.278)
+            PaintBlockPreferences.Explain = GUILayout.Toggle(PaintBlockPreferences.Explain, new GUIContent("Show why painting is blocked",
+                "When the pointer shows a lock, a hidden layer or a crossed-out brush, rest it there for a moment to read the reason and how to fix it. Clicking shows it at once."));
             GUILayout.EndVertical();
         }
 
@@ -327,8 +333,8 @@ namespace ClothingFitPreview
         {
             get
             {
-                if (!DrawingMode) return "With a drawing tablet, pressing harder makes the brush bigger or stronger. A mouse always paints at full strength.";
-                return SolidDrawing ? "Press harder with the pen to increase opacity." : "Press harder with the pen to make the stroke thicker.";
+                if (!DrawingMode) return "Choose what changes when you press harder with a pen. Open Settings to adjust size, opacity and flow. A mouse keeps your usual brush settings.";
+                return SolidDrawing ? "Open Settings to let pressure change how strongly the shape is applied. Drag to set its size." : "Open Settings to let pressure change the thickness of the line.";
             }
         }
 
@@ -342,7 +348,6 @@ namespace ClothingFitPreview
                 shown++;
                 if (shown % perRow == 0) { GUILayout.FlexibleSpace(); GUILayout.EndHorizontal(); GUILayout.BeginHorizontal(); }
             };
-            bool bucket = DrawingMode && drawMode == DrawMode.Bucket;
             if (DrawingMode ? BrushUsesSoftness : brushShape == null)
             {
                 bool smooth = Chip(PaintEdgePreferences.Smooth, "Smooth edges", "Blend edges across about one texture pixel. Turn off for a sharper edge.", theme, accent);
@@ -350,17 +355,6 @@ namespace ClothingFitPreview
                 next();
             }
             wrapSurface = Chip(wrapSurface, "Wrap around surface", "Follow connected grooves and curves with round or image brushes, so the paint keeps going around folds and curved parts. More settings appear below while it is on. Starts off each game session.", theme, accent);
-            if (!bucket)
-            {
-                next();
-                bool pen = Chip(PenPressure.Enabled, "Pen pressure", PenPressureTip, theme, accent);
-                if (pen != PenPressure.Enabled) { PenPressure.Enabled = pen; PenPressure.MarkChanged(); PenPressure.SetListening(pen && active); }
-            }
-            if (!DrawingMode)
-            {
-                next();
-                stabilized = Chip(stabilized, "Steady strokes", "Smooth out a shaky hand by letting the stroke follow a little behind the pointer.", theme, accent);
-            }
             if (!DrawingTool)
             {
                 next();
@@ -430,6 +424,7 @@ namespace ClothingFitPreview
                 Rect tile = GUILayoutUtility.GetRect(48, 54, GUILayout.ExpandWidth(true));
                 tile.x += 2; tile.width -= 4;
                 if (GUI.Button(tile, new GUIContent("", tip), GUIStyle.none) && !on) tool = id;
+                if (OptionHighlight.On) OptionHighlight.Seen("Tool " + id, tile); // By Claude (0.50.283)
                 if (Event.current.type == EventType.Repaint)
                 {
                     GUIStyle style = theme.ToolTile(accent, lit);

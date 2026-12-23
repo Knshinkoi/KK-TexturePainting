@@ -73,6 +73,7 @@ namespace ClothingFitPreview
             distance = (float)Math.Sqrt(squared) / radius;
             if (softness <= .001f) return 1f;
             float t = Mathf.Clamp01((distance - (1f - softness)) / softness);
+            if (BrushFalloff.Custom) return BrushFalloff.Weight(t); // By Claude (0.50.277)
             return 1f - (3f * t * t - 2f * t * t * t);
         }
     }

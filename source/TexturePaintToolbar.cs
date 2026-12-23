@@ -32,6 +32,7 @@ namespace ClothingFitPreview
 
         internal Rect toolbarBounds, toolbarPopupBounds;
         private bool toolbarDetached, toolbarLoaded, toolbarMinimized, toolbarVisible, toolbarCompact, toolbarInteraction;
+        private bool toolbarFalloff; // By Claude (0.50.277): the curve button beside Softness
         private bool toolbarFlow, toolbarPopupDrawing; // true while row 2 / the drop-down panel is being drawn
         private int toolbarRequest; // 1 detach, 2 dock back, 3 minimize or restore
         private float toolbarFromBottom = 4f;
@@ -73,7 +74,7 @@ namespace ClothingFitPreview
             }
         }
         internal bool PaintToolbarVisible { get { return toolbarVisible; } }
-        private bool ToolbarContains(Vector2 point) { return customSlotBounds.Contains(point) || toolbarBounds.Contains(point) || toolbarPopupBounds.Contains(point) || floatingToolsBounds.Contains(point) || floatingLayersBounds.Contains(point) || ReferenceOverlay.InteractiveBounds.Contains(point); } // By Claude (0.45.0): and the floating Paint tools; 0.50.20: and the floating Layers; 0.50.24: and the unlocked reference picture
+        private bool ToolbarContains(Vector2 point) { return finderBounds.Contains(point) || customSlotBounds.Contains(point) || toolbarBounds.Contains(point) || toolbarPopupBounds.Contains(point) || floatingToolsBounds.Contains(point) || floatingLayersBounds.Contains(point) || ReferenceOverlay.InteractiveBounds.Contains(point); } // By Claude (0.45.0): and the floating Paint tools; 0.50.20: and the floating Layers; 0.50.24: and the unlocked reference picture
         private bool ToolbarOverlaps(Rect rect)
         {
             return (customSlotBounds.width > 0 && customSlotBounds.Overlaps(rect)) || (toolbarBounds.width > 0 && toolbarBounds.Overlaps(rect)) || (toolbarPopupBounds.width > 0 && toolbarPopupBounds.Overlaps(rect));
@@ -153,6 +154,7 @@ namespace ClothingFitPreview
             toolbarBucket = toolbarSolid && drawMode == DrawMode.Bucket;
             toolbarSliderSize = !toolbarSolid && tool != 3 && (tool != 2 || (selectionMethod == 0 && !SelectingBrushBox));
             toolbarSoftness = BrushUsesSoftness;
+            toolbarFalloff = toolbarSoftness && (FalloffApplies || tool == NormalsTool) && tool != 2 && tool != 3;
             toolbarSliderCount = toolbarSliderSize ? 1 : 0;
             if (tool != 3 && tool != 2)
                 toolbarSliderCount += 1 + (toolbarSoftness ? 1 : 0) + (tool == 4 || toolbarSolid ? 0 : 1);
@@ -243,6 +245,7 @@ namespace ClothingFitPreview
 
         private void DrawToolbarWindow(UiTheme theme)
         {
+            OptionHighlight.At(OptionPlace.Tools); // By Claude (0.50.283)
             float width = toolbarBounds.width, height = toolbarBounds.height;
             bool repaint = Event.current.type == EventType.Repaint;
             if (repaint)
@@ -407,6 +410,7 @@ namespace ClothingFitPreview
                     }
                 }
                 bool clicked = GUI.Button(button, UiExplanations.Content(new GUIContent("", hint)), selected ? toolbarIconSelected : toolbarIconStyle);
+                if (OptionHighlight.On) OptionHighlight.Seen("Tool " + id, button); // By Claude (0.50.283)
                 if (Event.current.type == EventType.Repaint)
                 {
                     // The picture and name are drawn at exact sizes, so they look the same on every screen.
@@ -431,6 +435,7 @@ namespace ClothingFitPreview
             float swatchHeight = Math.Min(40f, rect.height);
             Rect swatch = new Rect(rect.x, rect.y + (rect.height - swatchHeight) * .5f, 44f, swatchHeight);
             paintColor = picker.DrawAt(swatch, PaintColorPreferenceId, PlainColorLabel, paintColor, theme, PlainColorContext);
+            if (OptionHighlight.On) OptionHighlight.Seen("Paint color", swatch); // By Claude (0.50.283)
             if (!toolbarRecentShown) return;
             EnsureToolbarRecent();
             int columns = toolbarCompact ? 2 : 4;
@@ -498,8 +503,15 @@ namespace ClothingFitPreview
                 DrawFlowSlider(theme, "Flow"); x += each + 14f;
             }
             if (!toolbarSoftness) return;
-            UiFlow.NextSlider(new Rect(x, y, each, UiFlow.LineHeight), true);
+            float falloffWidth = toolbarFalloff ? 38f : 0f;
+            UiFlow.NextSlider(new Rect(x, y, each - falloffWidth, UiFlow.LineHeight), true);
             DrawSoftnessSlider(theme, toolbarCompact ? "Soft" : "Softness", true);
+            if (!toolbarFalloff) return;
+            Rect button = new Rect(x + each - 32f, rect.y + (rect.height - 30f) * .5f, 32f, 30f);
+            if (GUI.Button(button, UiExplanations.Content(new GUIContent("", "Falloff: " + BrushFalloff.Edited.Name + ". Choose how the paint fades inside the soft edge of the brush.")),
+                toolbarPopup == 4 ? toolbarIconSelected : toolbarIconStyle)) { falloffPoint = -1; ToggleToolbarPopup(4, button); }
+            if (OptionHighlight.On) OptionHighlight.Seen("Falloff", button); // By Claude (0.50.283)
+            if (Event.current.type == EventType.Repaint) DrawFalloffIcon(new Rect(button.x + 4f, button.y + 9f, 24f, 12f));
         }
 
         private void ToggleToolbarPopup(int kind, Rect anchor)
@@ -534,7 +546,7 @@ namespace ClothingFitPreview
             }
             if (toolbarStrokeIcons > 0)
             {
-                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Steady, "Steady strokes: smooth out small shakes while you drag. Click again to turn it off.", stabilized))
+                if (ToolbarIconButton(new Rect(x, y, 30f, 30f), ToolbarGlyph.Steady, "Stroke stabilizer. " + StabilizerTip, stabilized))
                     stabilized = !stabilized;
                 x += 33f;
             }
@@ -658,6 +670,7 @@ namespace ClothingFitPreview
             float flowWidth = view.width - (scrolls ? 18f : 0f);
             if (scrolls) toolbarScroll = GUI.BeginScrollView(view, toolbarScroll, new Rect(0, 0, flowWidth, Math.Max(toolbarRow2Measured, view.height)), false, true);
             else GUI.BeginGroup(view);
+            if (scrolls) OptionHighlight.BeginScroll(); // By Claude (0.50.283)
             float used = 0f;
             toolbarFlow = true;
             UiFlow.Begin(2f, 0f, flowWidth - 6f);
@@ -676,6 +689,7 @@ namespace ClothingFitPreview
                 used = UiFlow.End();
                 toolbarFlow = false;
                 if (scrolls) GUI.EndScrollView(); else GUI.EndGroup();
+                if (scrolls) OptionHighlight.EndScroll(ref toolbarScroll, view.height);
             }
             if (Event.current.type == EventType.Repaint) toolbarRow2Measured = used;
         }
@@ -736,6 +750,7 @@ namespace ClothingFitPreview
             if (picker.PopupOpen) toolbarPopupWanted = 0;
             int kind = picker.PopupOpen ? 1 : toolbarPopupWanted;
             if (kind == 3 && !toolbarHasLayer) kind = toolbarPopupWanted = 0;
+            if (kind == 4 && !toolbarFalloff) kind = toolbarPopupWanted = 0;
             if (kind != toolbarPopup) { toolbarPopup = kind; toolbarPopupScroll = Vector2.zero; }
             if (kind == 0) { toolbarPopupBounds = new Rect(); toolbarPopupContentHeight = 0f; return; }
             // By Claude (0.43.31): the panel's content height is worked out here, at
@@ -745,7 +760,7 @@ namespace ClothingFitPreview
             float desired = ToolbarPopupContentHeight(kind);
             toolbarPopupContentHeight = desired;
             Rect anchor = kind == 1 ? picker.PopupAnchor : toolbarPopupAnchor;
-            float width = Mathf.Min(kind == 1 ? 310f : kind == 2 ? 780f : 330f, screenWidth - 8f);
+            float width = Mathf.Min(kind == 1 ? 310f : kind == 2 ? 780f : kind == 4 ? 440f : 330f, screenWidth - 8f);
             Rect bar = PaintToolbarRect(screenWidth, screenHeight);
             float above = bar.y - 8f, below = screenHeight - bar.yMax - 8f;
             bool placeBelow = desired > above && below > above;
@@ -787,6 +802,7 @@ namespace ClothingFitPreview
                 }
                 return height;
             }
+            if (kind == 4) return 34f + FalloffEditorHeight + 14f;
             return 34f + Math.Max(1, toolbarLayerRows) * 30f + 34f + 30f + 14f; // layers: title, rows, add, note
         }
 
@@ -850,6 +866,11 @@ namespace ClothingFitPreview
                     }
                 }
                 else if (kind == 3) using (new EditingUi.ToolScope(!BakeDecisionPending)) DrawToolbarLayerList(theme);
+                else if (kind == 4) // By Claude (0.50.277)
+                {
+                    GUILayout.Label("Falloff: " + BrushFalloff.Edited.Name, theme.Heading);
+                    using (new EditingUi.ToolScope(enabled)) DrawFalloffEditor(theme);
+                }
             }
             finally
             {

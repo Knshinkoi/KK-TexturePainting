@@ -61,6 +61,8 @@ namespace ClothingFitPreview
             bool scale = ScaledWindowControls.Toggle(toggle, proportionalResize.Value, UiExplanations.Content(new GUIContent("Scale proportionally",
                 "Drag the bottom-right corner to resize the text, controls, and preview together. At " + percent +
                 " now. Turn this off to change the available space instead. Your scale is remembered.")));
+            OptionHighlight.Seen("Scale proportionally", toggle); // By Claude (0.50.283)
+            OptionHighlight.Seen("Reset to 100%", new Rect(window.width - 120, window.height - 23, 94, 20));
             if (scale != proportionalResize.Value) proportionalResize.Value = scale;
             bool before = GUI.enabled;
             GUI.enabled = before && windowScale != 1f;
@@ -131,7 +133,7 @@ namespace ClothingFitPreview
             if (e.type == EventType.MouseDown && e.button == 0 && GUIUtility.hotControl == 0 &&
                 title.Contains(e.mousePosition) && !paintToolbar.Contains(e.mousePosition) &&
                 !paintToolbarPopup.Contains(e.mousePosition) && !floatingPaintTools.Contains(e.mousePosition) &&
-                !attachedChecklist.Contains(e.mousePosition) && !customSlotsWindow.Contains(e.mousePosition))
+                !attachedChecklist.Contains(e.mousePosition) && !customSlotsWindow.Contains(e.mousePosition) && !OptionFinderRect.Contains(e.mousePosition))
             {
                 titleDragStart = e.mousePosition;
                 titleWindowStart = window.position;

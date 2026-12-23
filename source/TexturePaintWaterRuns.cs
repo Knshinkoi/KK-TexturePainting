@@ -79,7 +79,7 @@ namespace ClothingFitPreview
                 GUI.enabled ? theme.PendingWrappedButton : theme.WrappedButton))
             {
                 bool update = preview;
-                waterRequest = delegate { StartWaterRuns(update, false); };
+                waterRequest = delegate { AskWaterRuns(update); }; // By Claude (0.50.297): asks first when a mesh lacks the chosen map
             }
             if (preview)
             {
@@ -130,6 +130,9 @@ namespace ClothingFitPreview
             internal double Area;
             internal int Count;
             internal List<TextureWaterRuns.Run> Runs;
+            // By Claude (0.50.297): a checked mesh that gets the water on its other normal map, and its selected pixels.
+            internal bool OtherMap;
+            internal byte[] Allowed;
         }
 
         // A shared image gets one height field and one layer. The mask can be
@@ -173,7 +176,13 @@ namespace ClothingFitPreview
                 throw new InvalidOperationException("the " + Modes[normalMode].ToLowerInvariant() + " could not be opened");
             // A selected mesh can be unavailable after a texture switch. Never
             // interpret a lost selection as permission to cover the whole group.
-            if (waterRequiresSelection && !(MultiMeshPainting ? HasCheckedPaintSelection() : HasFormSelection(surface, document)))
+            // By Claude (0.50.297): checked meshes without this map get the water on the normal map they have.
+            var others = new List<WaterOther>();
+            int leftOut = 0;
+            if (MultiMeshPainting && !CollectWaterOthers(normalMode, update, others, ref leftOut)) return; // resume after a saved texture choice
+            bool othersSelected = others.Exists(o => o.Selected);
+            if (othersSelected || (MultiMeshPainting && HasCheckedPaintSelection())) others.RemoveAll(o => !o.Selected);
+            if (waterRequiresSelection && !othersSelected && !(MultiMeshPainting ? HasCheckedPaintSelection() : HasFormSelection(surface, document)))
                 throw new InvalidOperationException("the selection could not follow to this normal map. Select an area on the map and preview again.");
             if (!MultiMeshPainting)
             {
@@ -187,13 +196,18 @@ namespace ClothingFitPreview
             }
             var parts = new List<WaterPart>();
             int skippedGloss = 0;
-            var pieces = CollectBakePieces(false, true, null, false, true);
-            foreach (var shape in pieces)
+            var pieces = CollectBakePieces(false, true, null, false, true, othersSelected);
+            int chosenMap = pieces.Count;
+            foreach (var other in others)
+                pieces.Add(MakeBakePiece(other.Document, other.Piece, other.Slot, other.Surface, other.Material, false));
+            for (int n = 0; n < pieces.Count; n++)
             {
-                if (shape.UV == null || shape.Triangles == null || shape.Document.Property != Properties[normalMode])
+                var shape = pieces[n];
+                if (shape.UV == null || shape.Triangles == null || (n < chosenMap && shape.Document.Property != Properties[normalMode]))
                     throw new InvalidOperationException(shape.Renderer.name + " has no usable surface for this normal map");
                 var part = new WaterPart { Shape = shape, Material = MultiOriginalMaterial(shape.Renderer, shape.Slot),
-                    Path = pieces.Count == 1 ? "" : ProjectPath(PaintRoot, shape.Renderer) };
+                    Path = pieces.Count == 1 ? "" : ProjectPath(PaintRoot, shape.Renderer),
+                    OtherMap = n >= chosenMap, Allowed = n >= chosenMap ? others[n - chosenMap].Allowed : null };
                 if (!PrepareWaterShape(part)) continue;
                 if (waterRed)
                 {
@@ -219,7 +233,7 @@ namespace ClothingFitPreview
                 AddWaterPart(normals, part.Shape.Document, part);
                 if (part.Mask != null) AddWaterPart(masks, part.Mask, part);
             }
-            jobs.Enqueue(RunWaterRuns(previous, document, parts, normals, masks, skippedGloss).GetEnumerator());
+            jobs.Enqueue(RunWaterRuns(previous, document, parts, normals, masks, skippedGloss, leftOut).GetEnumerator());
             ReportBakeStatus(BakeWaterTile, "Tracing water runs…");
         }
 
@@ -228,6 +242,9 @@ namespace ClothingFitPreview
         private bool WaterHop(Renderer piece, int materialSlot, int toMode, bool update)
         {
             waterHops++;
+            // By Claude (0.50.276): No was chosen for an image that is too large; do not ask again.
+            if (waterHops > 1 && LargeTextureWaiting(piece, materialSlot, toMode))
+            { ReportBakeStatus(BakeWaterTile, "Water runs: the normal map was not opened, so nothing was baked."); return false; }
             ChangeViewedTexture(piece, materialSlot, toMode, !update || waterRequiresSelection);
             if (!HasPendingConfirmation && mode == toMode && target == piece && slot == materialSlot && document != null) return true;
             waterWaiting = true; waterWaitingUpdate = update; waterWaitPiece = piece; waterWaitSlot = materialSlot;
@@ -239,9 +256,11 @@ namespace ClothingFitPreview
         // Otherwise a material without that slot could lose its normal-map target.
         private TexturePaintDocument OpenWaterMask(WaterPart part, bool update)
         {
-            const string property = "_DetailMask";
-            Renderer piece = part.Shape.Renderer; int index = part.Shape.Slot;
-            Material material = part.Material;
+            return OpenWaterMap(part.Shape.Renderer, part.Shape.Slot, part.Material, "_DetailMask", update);
+        }
+
+        private TexturePaintDocument OpenWaterMap(Renderer piece, int index, Material material, string property, bool update)
+        {
             string key = MultiDocumentKey(piece, index, property);
             Texture image = CustomAlphaMaskFromSiblings(piece, index, material, property, AssignedPaintTexture(material, property));
             BindReturningProjectTarget(piece, index, material, property, key, image);
@@ -262,9 +281,11 @@ namespace ClothingFitPreview
             }
             if (entry == null)
             {
-                int w = image ? image.width : 1024, h = image ? image.height : 1024;
+                int w = 1024, h = 1024;
+                if (image) { CheckLargeTexture(image); WorkingSize(image, out w, out h); } // By Claude (0.50.276)
+                else UnassignedStartSize(property, material, out w, out h); // By Claude (0.50.290)
                 EnsureDocumentBudget(w, h);
-                byte[] pixels = image ? ReadPaintPixels(image) : CreateUnassignedTextureBase(property, w, h);
+                byte[] pixels = image ? ReadPaintPixels(image, w, h) : UnassignedStart(property, material, out w, out h);
                 var doc = new TexturePaintDocument(w, h, pixels, MaterialIdentity(piece, index, material), property, true);
                 RegisterDocumentBudget(doc);
                 entry = new DocumentEntry { Document = doc, Renderer = piece, Slot = index };
@@ -331,17 +352,17 @@ namespace ClothingFitPreview
             return map;
         }
 
-        private static bool WaterSelected(BakePiece p, Vector2 uv)
+        private static bool WaterSelected(BakePiece p, Vector2 uv, byte[] selected)
         {
             var d = p.Document;
             Vector2 point = Vector2.Scale(uv, p.Scale) + p.Offset;
             int x = Mathf.FloorToInt(point.x * d.Width), y = Mathf.FloorToInt(point.y * d.Height);
             if (p.Repeat) { x = AmbientOcclusionBake.Mod(x, d.Width); y = AmbientOcclusionBake.Mod(y, d.Height); }
-            return x >= 0 && x < d.Width && y >= 0 && y < d.Height && d.ColorSelectionMask[y * d.Width + x] != 0;
+            return x >= 0 && x < d.Width && y >= 0 && y < d.Height && selected[y * d.Width + x] != 0;
         }
 
         private IEnumerable<int> RunWaterRuns(BakePreview previous, TexturePaintDocument viewed, List<WaterPart> parts,
-            List<WaterMap> normals, List<WaterMap> masks, int skippedGloss)
+            List<WaterMap> normals, List<WaterMap> masks, int skippedGloss, int leftOut)
         {
             var settings = new TextureWaterRuns.Settings
             {
@@ -375,9 +396,11 @@ namespace ClothingFitPreview
                 {
                     var d = map.Doc;
                     var gloss = MatchingWaterMask(map, masks);
-                    bool faces = map.Parts.TrueForAll(part => part.Shape.HasFaceSelection);
+                    bool faces = map.Parts.TrueForAll(part => part.Shape.HasFaceSelection) &&
+                        !map.Parts.Exists(part => part.Allowed != null); // By Claude (0.50.297): then the faces join the pixel area below
                     long pixels = (long)d.Width * d.Height;
                     byte[] area = d.HasColorRestriction ? d.ColorSelectionMask : null;
+                    if (map.Parts[0].OtherMap) area = WaterOtherArea(map); // By Claude (0.50.297)
                     long bands = 0;
                     foreach (var part in map.Parts) bands = Math.Max(bands, part.Shape.Triangles.LongLength / 3 * 4);
                     EnsureWorkspaceGrowth(bytes + bands + pixels * (4 + (gloss != null ? 1 : 0) + (faces ? 1 : 0)));
@@ -388,7 +411,8 @@ namespace ClothingFitPreview
                     {
                         var p = part.Shape;
                         TextureWaterRuns.RasterizeLimited(part.Runs, settings.Width, p.Positions, p.Triangles, p.UV,
-                            p.Scale, p.Offset, p.Repeat, p.Cutout, d.Width, d.Height, height, cover, null, faceArea, null);
+                            p.Scale, p.Offset, p.Repeat, p.Cutout, d.Width, d.Height, height, cover, null,
+                            faceArea ?? (part.OtherMap && part.Allowed == null ? area : null), null);
                     }
                     map.Tiles = ReadBelowBakePreview(previous, d, buffer =>
                         TextureWaterRuns.NormalTilesLimited(height, buffer, d.Width, d.Height, depth, linear, area, faceArea));
@@ -420,7 +444,8 @@ namespace ClothingFitPreview
                     {
                         var p = part.Shape;
                         Func<Vector2, bool> allows = null;
-                        if (p.Document.HasColorRestriction) allows = uv => WaterSelected(p, uv);
+                        if (part.OtherMap) { if (part.Allowed != null) { var pixels2 = part.Allowed; allows = uv => WaterSelected(p, uv, pixels2); } } // By Claude (0.50.297)
+                        else if (p.Document.HasColorRestriction) allows = uv => WaterSelected(p, uv, p.Document.ColorSelectionMask);
                         TextureWaterRuns.RasterizeLimited(part.Runs, settings.Width, p.Positions, p.Triangles, p.UV,
                             part.MaskScale, part.MaskOffset, part.MaskRepeat, p.Cutout, d.Width, d.Height, null, cover, null, null, allows);
                     }
@@ -438,7 +463,7 @@ namespace ClothingFitPreview
                 {
                     var p = part.Shape;
                     if (!p.Renderer || !part.Material || MultiOriginalMaterial(p.Renderer, p.Slot) != part.Material ||
-                        (MultiMeshPainting && !MultiTargetSelected(p.Renderer, p.Slot)))
+                        (MultiMeshPainting && !(part.OtherMap ? WorkChecklistChecked(p.Renderer, p.Slot) : MultiTargetSelected(p.Renderer, p.Slot))))
                         throw new InvalidOperationException("a painting target changed. Preview again.");
                 }
                 EnsureWorkspaceGrowth(bytes);
@@ -474,7 +499,8 @@ namespace ClothingFitPreview
                 ReportBakeStatus(BakeWaterTile, "Previewing " + total + " water runs" +
                     (parts.Count > 1 ? " across " + parts.Count + " surfaces on " + normalCount + (normalCount == 1 ? " normal map" : " normal maps") : "") +
                     (glossCount > 0 ? " (with red on the Detail mask)" : "") + ". Keep as layer to keep them." +
-                    (skippedGloss > 0 ? " No Detail mask slot on " + skippedGloss + " of the surfaces." : ""));
+                    (skippedGloss > 0 ? " No Detail mask slot on " + skippedGloss + " of the surfaces." : "") +
+                    (leftOut > 0 ? " " + leftOut + (leftOut == 1 ? " checked material is" : " checked materials are") + " left out." : "")); // By Claude (0.50.297)
             }
             catch (Exception ex) { ReportBakeStatus(BakeWaterTile, "Water runs: " + ex.Message); }
         }

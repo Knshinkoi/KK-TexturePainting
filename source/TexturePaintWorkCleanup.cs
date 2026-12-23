@@ -34,6 +34,7 @@ namespace ClothingFitPreview
         private static void SetCleanupBaseSize(NamedTexture record,Material material,Texture input)
         {
             record.ExpectedWidth=record.ExpectedHeight=record.ExpectedOverlayWidth=record.ExpectedOverlayHeight=0;
+            record.ExpectedStart=null;
             // An unassigned HairGloss slot can still be displaying a saved base.
             if(record.Info.Property==HairGlossProperty && !input)return;
             Texture source=input;
@@ -45,6 +46,9 @@ namespace ClothingFitPreview
                 int longest=Math.Max(w,h);
                 if(longest>4096){w=Math.Max(1,(int)Math.Round(w*4096.0/longest));h=Math.Max(1,(int)Math.Round(h*4096.0/longest));}
             }
+            if(!input && StartingTemplate.Eligible(record.Info.Property)) // By Claude (0.50.290)
+            { record.ExpectedStart=StartingTemplates.Start(ShaderName(material),record.Info.Property);w=record.ExpectedStart.Width;h=record.ExpectedStart.Height; }
+            LargeTexture.Fit(w,h,out w,out h); // By Claude (0.50.276): a reduced copy is not an edit
             record.ExpectedWidth=w;record.ExpectedHeight=h;
             var linked=AssignedPaintTexture(material,"_overtex1");
             if(linked){record.ExpectedOverlayWidth=linked.width;record.ExpectedOverlayHeight=linked.height;}
@@ -62,6 +66,8 @@ namespace ClothingFitPreview
         private static bool HasUntouchedTextureState(NamedTexture record)
         {
             var doc=record.Edit.Document;
+            // By Claude (0.50.290): a start the user chose is an edit, even with nothing painted on it.
+            if(record.ExpectedStart!=null && !doc.StartsAs(record.ExpectedStart))return false;
             return !record.BaseChanged && IsUntouchedLayerStack(doc,record.ExpectedWidth,record.ExpectedHeight) &&
                 (doc.Companion==null || IsUntouchedLayerStack(doc.Companion,record.ExpectedOverlayWidth,record.ExpectedOverlayHeight));
         }

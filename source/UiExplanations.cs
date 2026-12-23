@@ -379,7 +379,7 @@ namespace ClothingFitPreview
             if(Start(label,"Layer opacity"))return "Fade the whole active layer without erasing its paint. At zero it is invisible but can be restored.";
             if(Start(label,"Stroke opacity"))return "Limit how opaque a single brush stroke can become, even if you pass over the same spot repeatedly while holding the mouse.";
             if(Start(label,"Flow"))return "Control how quickly paint builds up as you move. Lower values build up more gradually within the stroke's opacity limit.";
-            if(Start(label,"Steady strokes"))return "Smooth small hand movements by letting the brush follow the pointer more gently. This intentionally adds a little following delay.";
+            if(Start(label,"Stroke stabilizer"))return "Smooth small hand movements by letting the brush follow a little behind your mouse or pen.";
             if(Start(label,"Straight-line strokes"))return "Paint a straight line from where you press to where you release the mouse.";
             if(Start(label,"Fill current area")||Start(label,"Fill selected faces"))return "Fill the allowed texture area on the active layer using the chosen color and fill opacity. Selected faces and a selected area both limit the fill. Undo is available.";
             if(Start(label,"Mirror painting across an adjustable plane"))return TexturePaintingPanel.MirrorActionsHelp;
@@ -423,52 +423,52 @@ namespace ClothingFitPreview
         private static GUIContent[] C(string[] texts){var result=new GUIContent[texts.Length];for(int i=0;i<texts.Length;i++)result[i]=C(texts[i]);return result;}
         private static GUIContent[] C(GUIContent[] texts){var result=new GUIContent[texts.Length];for(int i=0;i<texts.Length;i++)result[i]=C(texts[i]);return result;}
         private static bool F{get{return UiFlow.Active;}}
-        public static bool Button(string text,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),null,options):ScaledWindowControls.LayoutButton(C(text),null,options);}
-        public static bool Button(string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Button(C(text),style,options):ScaledWindowControls.LayoutButton(C(text),style,options);}
+        public static bool Button(string text,params GUILayoutOption[] options){bool drawn=F?UiFlow.Button(C(text),null,options):ScaledWindowControls.LayoutButton(C(text),null,options);if(OptionHighlight.On)OptionHighlight.Control(text);return drawn;}
+        public static bool Button(string text,GUIStyle style,params GUILayoutOption[] options){bool drawn=F?UiFlow.Button(C(text),style,options):ScaledWindowControls.LayoutButton(C(text),style,options);if(OptionHighlight.On)OptionHighlight.Control(text);return drawn;}
         public static bool Button(GUIContent content,params GUILayoutOption[] options)
         {
             GUIContent c=C(content);bool clicked=F?UiFlow.Button(c,null,options):ScaledWindowControls.LayoutButton(c,null,options);
-            UiExplanations.HintButton(c);return clicked;
+            UiExplanations.HintButton(c);if(OptionHighlight.On)OptionHighlight.Control(c.text);return clicked;
         }
         public static bool Button(GUIContent content,GUIStyle style,params GUILayoutOption[] options)
         {
             GUIContent c=C(content);bool clicked=F?UiFlow.Button(c,style,options):ScaledWindowControls.LayoutButton(c,style,options);
-            UiExplanations.HintButton(c);return clicked;
+            UiExplanations.HintButton(c);if(OptionHighlight.On)OptionHighlight.Control(c.text);return clicked;
         }
-        public static bool RepeatButton(string text,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(text),null,options):NativeLayout.RepeatButton(C(text),options);}
-        public static bool RepeatButton(GUIContent content,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(content),null,options):NativeLayout.RepeatButton(C(content),options);}
-        public static bool RepeatButton(GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.RepeatButton(C(content),style,options):NativeLayout.RepeatButton(C(content),style,options);} // By Claude (0.43.27)
-        public static bool Toggle(bool value,string text,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),null,options):ScaledWindowControls.LayoutToggle(value,C(text),null,options);}
-        public static bool Toggle(bool value,string text,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(text),style,options):ScaledWindowControls.LayoutToggle(value,C(text),style,options);}
+        public static bool RepeatButton(string text,params GUILayoutOption[] options){bool drawn=F?UiFlow.RepeatButton(C(text),null,options):NativeLayout.RepeatButton(C(text),options);if(OptionHighlight.On)OptionHighlight.Control(text);return drawn;}
+        public static bool RepeatButton(GUIContent content,params GUILayoutOption[] options){bool drawn=F?UiFlow.RepeatButton(C(content),null,options):NativeLayout.RepeatButton(C(content),options);if(OptionHighlight.On)OptionHighlight.Control(content.text);return drawn;}
+        public static bool RepeatButton(GUIContent content,GUIStyle style,params GUILayoutOption[] options){bool drawn=F?UiFlow.RepeatButton(C(content),style,options):NativeLayout.RepeatButton(C(content),style,options);if(OptionHighlight.On)OptionHighlight.Control(content.text);return drawn;} // By Claude (0.43.27)
+        public static bool Toggle(bool value,string text,params GUILayoutOption[] options){bool drawn=F?UiFlow.Toggle(value,C(text),null,options):ScaledWindowControls.LayoutToggle(value,C(text),null,options);if(OptionHighlight.On)OptionHighlight.Control(text);return drawn;}
+        public static bool Toggle(bool value,string text,GUIStyle style,params GUILayoutOption[] options){bool drawn=F?UiFlow.Toggle(value,C(text),style,options):ScaledWindowControls.LayoutToggle(value,C(text),style,options);if(OptionHighlight.On)OptionHighlight.Control(text);return drawn;}
         public static bool Toggle(bool value,GUIContent content,params GUILayoutOption[] options)
         {
             GUIContent c=C(content);bool result=F?UiFlow.Toggle(value,c,null,options):ScaledWindowControls.LayoutToggle(value,c,null,options);
-            UiExplanations.HintButton(c);return result;
+            UiExplanations.HintButton(c);if(OptionHighlight.On)OptionHighlight.Control(c.text);return result;
         }
-        public static bool Toggle(bool value,GUIContent content,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toggle(value,C(content),style,options):ScaledWindowControls.LayoutToggle(value,C(content),style,options);}
-        public static void Label(string text,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),null);else ScaledWindowControls.LayoutLabel(C(text),null,options);}
-        public static void Label(string text,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),style);else ScaledWindowControls.LayoutLabel(C(text),style,options);}
-        public static void Label(GUIContent content,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),null);else ScaledWindowControls.LayoutLabel(C(content),null,options);}
-        public static void Label(GUIContent content,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),style);else ScaledWindowControls.LayoutLabel(C(content),style,options);}
+        public static bool Toggle(bool value,GUIContent content,GUIStyle style,params GUILayoutOption[] options){bool drawn=F?UiFlow.Toggle(value,C(content),style,options):ScaledWindowControls.LayoutToggle(value,C(content),style,options);if(OptionHighlight.On)OptionHighlight.Control(content.text);return drawn;}
+        public static void Label(string text,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),null);else ScaledWindowControls.LayoutLabel(C(text),null,options);if(OptionHighlight.On)OptionHighlight.Label(text);}
+        public static void Label(string text,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(text);if(F)UiFlow.Label(C(text),style);else ScaledWindowControls.LayoutLabel(C(text),style,options);if(OptionHighlight.On)OptionHighlight.Label(text);}
+        public static void Label(GUIContent content,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),null);else ScaledWindowControls.LayoutLabel(C(content),null,options);if(OptionHighlight.On)OptionHighlight.Label(content.text);}
+        public static void Label(GUIContent content,GUIStyle style,params GUILayoutOption[] options){UiExplanations.RememberLabel(content.text,content.tooltip);if(F)UiFlow.Label(C(content),style);else ScaledWindowControls.LayoutLabel(C(content),style,options);if(OptionHighlight.On)OptionHighlight.Label(content.text);}
         public static void Label(Texture texture,params GUILayoutOption[] options){if(F)UiFlow.Label(texture,null);else NativeLayout.Label(texture,options);}
         public static void Label(Texture texture,GUIStyle style,params GUILayoutOption[] options){if(F)UiFlow.Label(texture,style);else NativeLayout.Label(texture,style,options);}
-        public static float HorizontalSlider(float value,float left,float right,params GUILayoutOption[] options){float result=F?UiFlow.HorizontalSlider(value,left,right,null,null):NativeLayout.HorizontalSlider(value,left,right,options);UiExplanations.HintLastControl();return result;}
-        public static float HorizontalSlider(float value,float left,float right,GUIStyle slider,GUIStyle thumb,params GUILayoutOption[] options){float result=F?UiFlow.HorizontalSlider(value,left,right,slider,thumb):NativeLayout.HorizontalSlider(value,left,right,slider,thumb,options);UiExplanations.HintLastControl();return result;}
-        public static string TextField(string text,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,0,null):NativeLayout.TextField(text,options);UiExplanations.HintLastControl();return result;}
-        public static string TextField(string text,int max,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,max,null):NativeLayout.TextField(text,max,options);UiExplanations.HintLastControl();return result;}
-        public static string TextField(string text,GUIStyle style,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,0,style):NativeLayout.TextField(text,style,options);UiExplanations.HintLastControl();return result;}
-        public static string TextField(string text,int max,GUIStyle style,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,max,style):NativeLayout.TextField(text,max,style,options);UiExplanations.HintLastControl();return result;}
-        public static int Toolbar(int selected,string[] texts,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),null,options):NativeLayout.Toolbar(selected,C(texts),options);}
-        public static int Toolbar(int selected,string[] texts,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);}
+        public static float HorizontalSlider(float value,float left,float right,params GUILayoutOption[] options){float result=F?UiFlow.HorizontalSlider(value,left,right,null,null):NativeLayout.HorizontalSlider(value,left,right,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static float HorizontalSlider(float value,float left,float right,GUIStyle slider,GUIStyle thumb,params GUILayoutOption[] options){float result=F?UiFlow.HorizontalSlider(value,left,right,slider,thumb):NativeLayout.HorizontalSlider(value,left,right,slider,thumb,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static string TextField(string text,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,0,null):NativeLayout.TextField(text,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static string TextField(string text,int max,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,max,null):NativeLayout.TextField(text,max,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static string TextField(string text,GUIStyle style,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,0,style):NativeLayout.TextField(text,style,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static string TextField(string text,int max,GUIStyle style,params GUILayoutOption[] options){string result=F?UiFlow.TextField(text,max,style):NativeLayout.TextField(text,max,style,options);UiExplanations.HintLastControl();if(OptionHighlight.On)OptionHighlight.Track();return result;}
+        public static int Toolbar(int selected,string[] texts,params GUILayoutOption[] options){int picked=F?UiFlow.Toolbar(selected,C(texts),null,options):NativeLayout.Toolbar(selected,C(texts),options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
+        public static int Toolbar(int selected,string[] texts,GUIStyle style,params GUILayoutOption[] options){int picked=F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
         public static int Toolbar(int selected,GUIContent[] texts,params GUILayoutOption[] options)
         {
             GUIContent[] choices=C(texts);int result=F?UiFlow.Toolbar(selected,choices,null,options):NativeLayout.Toolbar(selected,choices,options);
-            UiExplanations.HintToolbar(choices);return result;
+            UiExplanations.HintToolbar(choices);if(OptionHighlight.On)OptionHighlight.Choices(choices);return result;
         }
-        public static int Toolbar(int selected,GUIContent[] texts,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);}
-        public static int SelectionGrid(int selected,string[] texts,int columns,params GUILayoutOption[] options){return F?UiFlow.SelectionGrid(selected,C(texts),columns,null):NativeLayout.SelectionGrid(selected,C(texts),columns,options);}
-        public static int SelectionGrid(int selected,string[] texts,int columns,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.SelectionGrid(selected,C(texts),columns,style):NativeLayout.SelectionGrid(selected,C(texts),columns,style,options);}
-        public static int SelectionGrid(int selected,GUIContent[] texts,int columns,GUIStyle style,params GUILayoutOption[] options){return F?UiFlow.SelectionGrid(selected,C(texts),columns,style):NativeLayout.SelectionGrid(selected,C(texts),columns,style,options);}
+        public static int Toolbar(int selected,GUIContent[] texts,GUIStyle style,params GUILayoutOption[] options){int picked=F?UiFlow.Toolbar(selected,C(texts),style,options):NativeLayout.Toolbar(selected,C(texts),style,options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
+        public static int SelectionGrid(int selected,string[] texts,int columns,params GUILayoutOption[] options){int picked=F?UiFlow.SelectionGrid(selected,C(texts),columns,null):NativeLayout.SelectionGrid(selected,C(texts),columns,options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
+        public static int SelectionGrid(int selected,string[] texts,int columns,GUIStyle style,params GUILayoutOption[] options){int picked=F?UiFlow.SelectionGrid(selected,C(texts),columns,style):NativeLayout.SelectionGrid(selected,C(texts),columns,style,options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
+        public static int SelectionGrid(int selected,GUIContent[] texts,int columns,GUIStyle style,params GUILayoutOption[] options){int picked=F?UiFlow.SelectionGrid(selected,C(texts),columns,style):NativeLayout.SelectionGrid(selected,C(texts),columns,style,options);if(OptionHighlight.On)OptionHighlight.Choices(C(texts));return picked;}
         public static void BeginArea(Rect rect){NativeLayout.BeginArea(rect);}
         public static void BeginArea(Rect rect,GUIStyle style){NativeLayout.BeginArea(rect,style);}
         public static void EndArea(){NativeLayout.EndArea();}

@@ -10,6 +10,8 @@ namespace ClothingFitPreview
         private sealed class RawDrawPiece
         {
             internal Material Material, GuideRgb;
+            internal Material Cover; // By Claude (0.50.292)
+            internal DisplacedRaw Displaced;
             internal RenderTexture GuideAlpha;
             internal Mesh Input, UvMesh;
             internal Vector2[] LastUv, MappedUv;
@@ -24,6 +26,8 @@ namespace ClothingFitPreview
             {
                 if (Material) UnityEngine.Object.Destroy(Material);
                 if (GuideRgb) UnityEngine.Object.Destroy(GuideRgb);
+                if (Cover) UnityEngine.Object.Destroy(Cover);
+                if (Displaced != null) Displaced.Release();
                 if (UvMesh) UnityEngine.Object.Destroy(UvMesh);
                 if (GuideAlpha) { GuideAlpha.Release(); UnityEngine.Object.Destroy(GuideAlpha); }
             }
@@ -73,7 +77,7 @@ namespace ClothingFitPreview
             bool showGuide = false;
             foreach (RawTextureSource source in sources)
                 if (source.Guide && source.GuideOpacity > 0f) { showGuide = true; break; }
-            if (!camera || sources.Count == 0 || (opacity <= 0f && !showGuide)) { ReleaseRawTexturePreview(); return; }
+            if (!camera || sources.Count == 0 || (opacity <= 0f && !showGuide && !HeightPickingWanted())) { ReleaseRawTexturePreview(); return; }
             if (rawCamera != camera || rawOpaque == null)
             {
                 ReleaseRawCamera();
@@ -89,6 +93,7 @@ namespace ClothingFitPreview
             if (!rawShader || !rawShader.isSupported)
                 throw new InvalidOperationException("The unlit shader for the 3D texture preview is unavailable.");
             ++rawPass;
+            displacedSurface = null;
             // The original shader and our unlit shader can round the very same
             // posed triangle to different depth values as the camera moves.
             // Offset only these coincident draws; scene depth still occludes them.
@@ -116,6 +121,8 @@ namespace ClothingFitPreview
                 DrawRawLayer(camera, source, guide, true);
                 if (paint > 0f) DrawRawLayer(camera, source, paint, false, true);
             }
+            DrawTrueColorCover(camera, sources, opacity); // By Claude (0.50.292)
+            UpdateHeightPicking(camera, sources);
             rawOpaque.SetGlobalDepthBias(0f, 0f);
             rawTransparent.SetGlobalDepthBias(0f, 0f);
             ExpireRawDraws();
@@ -193,6 +200,19 @@ namespace ClothingFitPreview
             if (writeGuideAlpha && source.GuideVisibility) alpha = source.GuideVisibility;
             if (writeGuideAlpha && source.GuideUsesInverseAlpha && source.GuideOpacity < 1f)
                 alpha = InvertedGuideAlpha(piece, edited, 1f - source.GuideOpacity);
+            try
+            {
+                if (TryDrawDisplaced(camera, piece, source, submesh, opacity, textureAlpha, alpha, !guide && !restorePaint)) return;
+            }
+            catch (Exception ex)
+            {
+                if (!displacedErrorReported)
+                {
+                    displacedErrorReported = true;
+                    Message("Using the regular 3D preview. The raised surface could not be shown. " + ex.Message);
+                }
+            }
+            if (piece.Displaced != null) { piece.Displaced.Release(); piece.Displaced = null; }
             piece.Material.SetTexture("_AlphaTex", alpha);
             piece.Material.color = new Color(1f, 1f, 1f, opacity);
 
@@ -345,6 +365,8 @@ namespace ClothingFitPreview
 
         private void ReleaseRawCamera()
         {
+            ReleaseTrueColor(); // By Claude (0.50.292)
+            ReleaseDisplacedResources();
             if (rawOpaque != null)
             {
                 if (rawCamera) rawCamera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, rawOpaque);

@@ -46,7 +46,8 @@ namespace ClothingFitPreview
             foreach(var pair in others)
             {
                 var image=pair.Key;
-                var pixels=SharedSendImage.Resize(ReadPaintPixels(image),image.width,image.height,group.Width,group.Height,
+                int imageWidth,imageHeight;WorkingSize(image,out imageWidth,out imageHeight); // By Claude (0.50.276)
+                var pixels=SharedSendImage.Resize(ReadPaintPixels(image,imageWidth,imageHeight),imageWidth,imageHeight,group.Width,group.Height,
                     image.filterMode==FilterMode.Point,image.wrapMode==TextureWrapMode.Repeat);
                 foreach(var other in pair.Value)
                 {

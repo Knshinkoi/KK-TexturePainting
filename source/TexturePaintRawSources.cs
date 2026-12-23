@@ -63,7 +63,7 @@ namespace ClothingFitPreview
                 Surface = geometry, UseSurfaceUvs = UsesHairGlossShaderMapping(original, working.Property)
             };
             AddGarmentGuide(ref source, working.Property);
-            if (source.Image || source.Guide) results.Add(source);
+            if (source.Image || source.Guide || (renderer == target && index == slot && HeightPickingWanted())) results.Add(source);
         }
 
         private Texture WorkingModelImage(TexturePaintDocument working, MultiPaintTarget item)

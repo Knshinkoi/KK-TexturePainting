@@ -202,9 +202,7 @@ namespace ClothingFitPreview
                     Vector2 end = state.End-state.Start, bend = state.Bend-state.Start;
                     end.y = -end.y; bend.y = -bend.y;
                     bool area=state.Filled || state.Stretch;
-                    float response = Mathf.Lerp(area ? PenPressure.MinimumOpacity : PenPressure.MinimumSize,
-                        1f,PenPressure.Shaped(state.Pressure));
-                    float penRadius = Mathf.Max(.1f,radius*response);
+                    float penRadius = Mathf.Max(.1f,radius*PenPressure.SizeScale(state.Pressure));
                     if (state.Stretch)
                     {
                         bend=state.StampFraction;
@@ -251,7 +249,7 @@ namespace ClothingFitPreview
                             if (batch.Primary!=null && batch.Primary.SubmittedFaces==0)
                                 brush.Flags &= ~TexturePaintGpuNative.LiningSharesPrimaryFlag;
                         }
-                        if (area) brush.Opacity*=response;
+                        if (area) brush.Opacity*=PenPressure.OpacityScale(state.Pressure);
                         while ((result=TexturePaintGpuNative.DrawShape(batch.Target.Id,triangles,ref brush,ref shape)) == -2) yield return 0;
                         batch.Sequence=TexturePaintGpuNative.Check(batch.Target.Id,result);
                         gpuSubmitted=true;

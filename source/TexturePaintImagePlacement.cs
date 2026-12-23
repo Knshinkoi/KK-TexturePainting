@@ -860,7 +860,7 @@ namespace ClothingFitPreview
                 if (viewport.Contains(pointer) && !picker.IsOpen && !HasPendingConfirmation)
                 {
                     if (InspectionPanning)
-                        ToolCursorBadge.Draw(pointer - offset, ToolCursorKind.DragHeld);
+                        ToolCursorBadge.Draw(pointer - offset, new Rect(0, 0, viewport.width, viewport.height), ToolCursorKind.DragHeld);
                     else if ((placementDrag != 0 && GUIUtility.hotControl == placementControl) ||
                         (GUI.enabled && !e.alt && GUIUtility.hotControl == 0))
                     {
@@ -873,7 +873,7 @@ namespace ClothingFitPreview
                             else for (int i = 0; i < 4; i++)
                                 if ((pointer - corners[i]).sqrMagnitude <= 64) { action = 2; break; }
                         }
-                        ToolCursorBadge.Draw(pointer - offset, action == 3 ? ToolCursorKind.Rotate :
+                        ToolCursorBadge.Draw(pointer - offset, new Rect(0, 0, viewport.width, viewport.height), action == 3 ? ToolCursorKind.Rotate :
                             action == 2 ? ToolCursorKind.Scale : ToolCursorKind.Move);
                     }
                 }

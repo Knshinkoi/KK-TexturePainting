@@ -142,6 +142,7 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             GUI.enabled = true;
             DrawFloatingWindowActions(layout.width, "layers", 2, ref layersFloatRequest);
+            OptionHighlight.At(OptionPlace.Layers); // By Claude (0.50.283)
             GUI.enabled = before;
             // The layer columns use the window's width, exactly as in the main window.
             float mainWidth = workChooserWidth;
@@ -150,6 +151,7 @@ namespace ClothingFitPreview
             {
                 GUILayout.BeginArea(new Rect(6, FloatingTitle + 2, layout.width - 12, layout.height - FloatingTitle - FloatingFooter - 8));
                 layersFloatScroll = GUILayout.BeginScrollView(layersFloatScroll, false, true);
+                OptionHighlight.BeginScroll();
                 GUILayout.BeginVertical();
                 GUI.enabled = before && interactionAllowed && !Busy && !gesture && !HasPendingConfirmation;
                 bool hasViewedTexture = document != null && Empty2DViewMessage == null;
@@ -160,6 +162,7 @@ namespace ClothingFitPreview
                 // The window fits its contents (measured now, used from the next frame).
                 if (Event.current.type == EventType.Repaint) layersFloatContentHeight = GUILayoutUtility.GetLastRect().height + 4f;
                 GUILayout.EndScrollView();
+                OptionHighlight.EndScroll(ref layersFloatScroll, Event.current.type == EventType.Repaint ? GUILayoutUtility.GetLastRect().height : 0f);
                 ColorWheelPicker.SetHostClip(GUILayoutUtility.GetLastRect());
                 GUILayout.EndArea();
             }

@@ -78,7 +78,7 @@ namespace ClothingFitPreview
             if (softness <= 0f) return 255;
             float width = Mathf.Min(rect.width, rect.height) * Mathf.Min(softness, 1f);
             float d = Mathf.Clamp01(2f * edge / Mathf.Max(.000001f, width));
-            float smooth = d * d * (3f - 2f * d);
+            float smooth = BrushFalloff.Custom ? BrushFalloff.Weight(1f - d) : d * d * (3f - 2f * d); // By Claude (0.50.277)
             return (byte)Mathf.FloorToInt(255f * (softness <= 1f ? smooth : Mathf.Pow(smooth, softness)) + .5f);
         }
 

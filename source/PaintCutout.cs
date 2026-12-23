@@ -114,12 +114,25 @@ namespace ClothingFitPreview
         internal bool VisibleAt(float u,float v)
         {
             if(float.IsNaN(u)||float.IsInfinity(u)||float.IsNaN(v)||float.IsInfinity(v))return true;
+            return Level(u,v)/255f>=Threshold;
+        }
+
+        // By Claude (0.50.282): how visible a point of a face is, 0 to 1.
+        internal float Value(int a,int b,int c,float weightB,float weightC)
+        {
+            if((uint)a>=(uint)UV.Length || (uint)b>=(uint)UV.Length || (uint)c>=(uint)UV.Length)return 1f;
+            Vector2 at=UV[a]+(UV[b]-UV[a])*weightB+(UV[c]-UV[a])*weightC;
+            return float.IsNaN(at.x)||float.IsInfinity(at.x)||float.IsNaN(at.y)||float.IsInfinity(at.y)?1f:Level(at.x,at.y)/255f;
+        }
+
+        private float Level(float u,float v)
+        {
             u=Repeat?u-Mathf.Floor(u):Mathf.Clamp01(u);
             v=Repeat?v-Mathf.Floor(v):Mathf.Clamp01(v);
             if(PointFilter)
             {
                 int x=Math.Min((int)(u*Width),Width-1), y=Math.Min((int)(v*Height),Height-1);
-                return Coverage[y*Width+x]/255f>=Threshold;
+                return Coverage[y*Width+x];
             }
             float px=u*Width-.5f, py=v*Height-.5f;
             int x0=Mathf.FloorToInt(px),y0=Mathf.FloorToInt(py);
@@ -128,7 +141,7 @@ namespace ClothingFitPreview
             x0=Address(x0,Width);int row0=Address(y0,Height)*Width;
             float lo=Coverage[row0+x0]+(Coverage[row0+x1]-Coverage[row0+x0])*dx;
             float hi=Coverage[row1+x0]+(Coverage[row1+x1]-Coverage[row1+x0])*dx;
-            return (lo+(hi-lo)*dy)/255f>=Threshold;
+            return lo+(hi-lo)*dy;
         }
 
         // Normalized UVs above only permit an overrun of one texel at each edge.

@@ -583,6 +583,7 @@ namespace ClothingFitPreview
                         if (bakeEffect != BakeGloss) glossPickTarget = null;
                     }
                     GUI.enabled = enabledBefore;
+                    if (OptionHighlight.On) OptionHighlight.Seen(content.text, tile); // By Claude (0.50.283)
                     if (!ready || id >= BakeReliefTile) UiExplanations.HintRect(tile,content.tooltip,true);
                 }
             }
@@ -885,7 +886,8 @@ namespace ClothingFitPreview
         // By Claude (0.43.85): the pieces a bake covers. Normal painting: the mesh being painted
         // plus every other visible mesh that shares its texture (one layer). Paint across
         // multiple meshes: every checked visible mesh (one layer per texture).
-        private List<BakePiece> CollectBakePieces(bool withNormals, bool selectedAreasOnly, FormNormalCapture formCapture, bool selectionEdge, bool normalMaps = false)
+        private List<BakePiece> CollectBakePieces(bool withNormals, bool selectedAreasOnly, FormNormalCapture formCapture, bool selectionEdge, bool normalMaps = false,
+            bool selectedElsewhere = false) // By Claude (0.50.297): a selection on a checked mesh outside this list (Water runs)
         {
             var list = new List<BakePiece>();
             var seen = new HashSet<long>();
@@ -897,7 +899,7 @@ namespace ClothingFitPreview
                 CaptureMultiSurfaces();
                 // By Claude (0.50.113): every effect, like Form shading, leaves out the checked meshes with
                 // nothing selected while any checked mesh has a selection.
-                bool onlySelected = !selectionEdge && (normalMaps ? HasCheckedPaintSelection() : HasMultiFormSelection());
+                bool onlySelected = !selectionEdge && (selectedElsewhere || (normalMaps ? HasCheckedPaintSelection() : HasMultiFormSelection()));
                 foreach (var item in multiTargets)
                 {
                     if (!BakeableMultiTarget(item, normalMaps)) continue;
@@ -941,7 +943,7 @@ namespace ClothingFitPreview
                     list.Add(MakeBakePiece(document, entry.Renderer, entry.Slot, shared, material, withNormals, formCapture));
                 }
             }
-            if (list.Count == 0) throw new InvalidOperationException(selectionEdge ? "select faces or a pixel area on a visible checked mesh first" : "no visible mesh can take the effect");
+            if (list.Count == 0 && !selectedElsewhere) throw new InvalidOperationException(selectionEdge ? "select faces or a pixel area on a visible checked mesh first" : "no visible mesh can take the effect");
             return list;
         }
 

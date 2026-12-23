@@ -13,7 +13,7 @@ namespace ClothingFitPreview
     {
         private const int FloatingToolsWindowId = 0x4346508;
         private const float FloatingTitle = 22f, FloatingFooter = 27f, FloatingMinWidth = 380f;
-        private const float FloatingScreenMargin = 8f, FloatingMinimizedSize = 42f, FloatingTitleActionsWidth = 124f;
+        private const float FloatingScreenMargin = 8f, FloatingMinimizedSize = 42f, FloatingTitleActionsWidth = 152f; // By Claude (0.50.283): + the search button
         private const int FloatingRestoreTipWindowId = 0x434650C;
         private const string FloatingToolsRestoreHint = "Click to restore Paint tools. Drag to move this icon.";
         private const string FloatingLayersRestoreHint = "Click to restore Layers. Drag to move this icon.";
@@ -269,6 +269,8 @@ namespace ClothingFitPreview
             bool before = GUI.enabled;
             GUI.enabled = true;
             DrawFloatingWindowActions(layout.width, "paint tools", 3, ref floatingRequest);
+            DrawFinderTitleButton(theme, layout, scale); // By Claude (0.50.283)
+            OptionHighlight.At(OptionPlace.Tools);
             GUI.enabled = before;
             // The tools use the window's width for their columns, exactly as in the main window.
             float mainWidth = workChooserWidth;
@@ -277,6 +279,7 @@ namespace ClothingFitPreview
             {
                 GUILayout.BeginArea(new Rect(6, FloatingTitle + 2, layout.width - 12, layout.height - FloatingTitle - FloatingFooter - 8));
                 floatingScroll = GUILayout.BeginScrollView(floatingScroll, false, true);
+                OptionHighlight.BeginScroll();
                 GUILayout.BeginVertical();
                 GUI.enabled = before && interactionAllowed && !Busy && !gesture && !HasPendingConfirmation;
                 bool uvChoiceAllowed = GUI.enabled;
@@ -288,6 +291,7 @@ namespace ClothingFitPreview
                 // The window fits its contents (measured now, used from the next frame).
                 if (Event.current.type == EventType.Repaint) floatingContentHeight = GUILayoutUtility.GetLastRect().height + 4f;
                 GUILayout.EndScrollView();
+                OptionHighlight.EndScroll(ref floatingScroll, Event.current.type == EventType.Repaint ? GUILayoutUtility.GetLastRect().height : 0f);
                 ColorWheelPicker.SetHostClip(GUILayoutUtility.GetLastRect());
                 GUILayout.EndArea();
             }
