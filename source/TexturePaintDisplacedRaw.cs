@@ -41,6 +41,9 @@ namespace ClothingFitPreview
         private static bool DisplacementShader(Material m, out bool uts)
         {
             uts = false;
+#if KKS // By Claude (2026-12-23): not checked with Sunshine's shaders yet, so the flat raw view stays.
+            return false;
+#else
             if (!PaintGameTarget.TrueColorPreview || !m || !m.shader || !m.shader.isSupported) return false;
             string name = m.shader.name;
             if (name == "xukmi/SkinPlusTess")
@@ -48,6 +51,7 @@ namespace ClothingFitPreview
             uts = name == "KKUTS_Tess" || name == "KKUTSitem_Tess" ||
                 name == "KKUTSalpha_Tess" || name == "KKUTShair_Tess";
             return uts && m.HasProperty("_Emissive_Tex") && m.HasProperty("_HeightTex");
+#endif
         }
 
         private static void ConfigureDisplaced(Material m, Material live, bool uts)

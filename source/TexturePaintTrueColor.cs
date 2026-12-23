@@ -43,7 +43,9 @@ namespace ClothingFitPreview
             bool before = GL.sRGBWrite;
             try
             {
+#if !KKS // Sunshine's interface already converts color images. By Claude (2026-12-23)
                 if (color && PaintGameTarget.TrueColorPreview && QualitySettings.activeColorSpace == ColorSpace.Linear) GL.sRGBWrite = true;
+#endif
                 StoredColorPictures.Begin(!color);
                 GUI.DrawTextureWithTexCoords(area, image, coords, blend);
             }
@@ -132,6 +134,12 @@ namespace ClothingFitPreview
                 trueColorBlend.EnableKeyword("ETC1_EXTERNAL_ALPHA");
                 trueColorBlend.SetFloat("_EnableExternalAlpha", 1f);
             }
+#if KKS
+            // By Claude (2026-12-23): Sunshine's other effect plugins may already work at "before image effects", ahead of us.
+            // Copy the finished scene one step earlier, after everything that draws on the camera (selections, mirror...).
+            Camera.onPostRender -= CopyTrueColorScene;
+            Camera.onPostRender += CopyTrueColorScene;
+#else
             if (trueColorSnapshot == null)
             {
                 trueColorSnapshot = new CommandBuffer { name = "Texture Painting - scene before screen effects" };
@@ -139,6 +147,7 @@ namespace ClothingFitPreview
             }
             trueColorSnapshot.Clear();
             trueColorSnapshot.Blit(new RenderTargetIdentifier(BuiltinRenderTextureType.CameraTarget), new RenderTargetIdentifier(trueColorScene));
+#endif
 
             // Effects run in the order they were added. Move behind one that was added later.
             camera.GetComponents(trueColorScripts);
@@ -152,6 +161,18 @@ namespace ClothingFitPreview
             trueColorEffect.Cover = trueColorCover;
             trueColorEffect.Blend = trueColorBlend;
         }
+
+#if KKS
+        // By Claude (2026-12-23)
+        private void CopyTrueColorScene(Camera camera)
+        {
+            if (camera != rawCamera || !trueColorScene || !trueColorEffect) return;
+            RenderTexture drawn = RenderTexture.active;
+            if (!drawn) return;
+            try { Graphics.Blit(drawn, trueColorScene); }
+            finally { RenderTexture.active = drawn; }
+        }
+#endif
 
         private static bool HasScreenEffect(Type type)
         {
@@ -183,6 +204,9 @@ namespace ClothingFitPreview
         // Before rawCamera changes: the snapshot is attached to it.
         private void ReleaseTrueColor()
         {
+#if KKS
+            Camera.onPostRender -= CopyTrueColorScene;
+#endif
             RemoveTrueColorEffect();
             if (trueColorSnapshot != null)
             {
