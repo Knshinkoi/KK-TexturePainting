@@ -322,8 +322,8 @@ namespace ClothingFitPreview
                     inspectionUvLastView=view;inspectionUvDirty=false;
                 }
                 Color oldColor=GUI.color;
-                try{GUI.color=Color.white;GUI.DrawTexture(viewport,inspectionUvTexture,ScaleMode.StretchToFill,true);}
-                finally{GUI.color=oldColor;}
+                try{GUI.color=Color.white;StoredColorPictures.Begin(true);GUI.DrawTexture(viewport,inspectionUvTexture,ScaleMode.StretchToFill,true);}
+                finally{GUI.color=oldColor;StoredColorPictures.End();}
             }
             catch(Exception ex){inspectionUvFailed=true;inspectionUvProblem="UV guide unavailable: "+ex.Message;}
         }

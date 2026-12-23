@@ -31,6 +31,10 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## What's new in 0.50.297 for KK and KKS
 
+**KKS color fix (same version number).** If you downloaded KKS 0.50.297 before this correction, download your language again and replace the two DLLs. Reference images, project and brush previews, individual channels, UV lines and brush outlines could appear too bright. This correction affects the display only. Both KK downloads are unchanged.
+
+**KKS版の色表示を修正しました。** 以前にKKS版0.50.297をダウンロードした方は、英語版・日本語版ともに、使用する言語のZIPを再ダウンロードしてください。参照画像、プロジェクトやブラシのプレビュー、各チャンネルの表示、UV線やブラシの輪郭が明るく表示されすぎる問題を修正しました。KK版は変更ありません。
+
 - **Find an option** takes you straight to a setting. Try typing `tablet` or `hard edge`. If a stroke is blocked, pause over the spot to see why.
 - **Path (Z)** keeps several paths in one project. You can trace a collar, start a separate cuff design and come back to either path later.
 - **Falloff** controls how your brush fades toward the edge. **Stroke stabilizer** smooths shaky mouse or pen strokes in 2D and 3D.

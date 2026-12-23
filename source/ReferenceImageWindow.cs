@@ -150,7 +150,8 @@ namespace ClothingFitPreview
                 if (!File.Exists(path)) throw new FileNotFoundException("The picture was moved or deleted: " + path);
                 // By Claude (0.50.27): raw (linear) texture. The game renders in linear color, and the GUI does not
                 // re-encode what it samples, so an sRGB texture came out darker and more contrasty than the file.
-                var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false, true);
+                // Sunshine does re-encode, so there the picture has to be an sRGB texture (2026-12-23).
+                var texture = new Texture2D(2, 2, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures);
                 texture.hideFlags = HideFlags.HideAndDontSave;
                 if (!texture.LoadImage(File.ReadAllBytes(path)))
                 {

@@ -202,7 +202,7 @@ namespace ClothingFitPreview
 
         private static Texture2D FalloffTexture(int width, int height)
         {
-            return new Texture2D(width, height, TextureFormat.RGBA32, false, true) { hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp };
+            return new Texture2D(width, height, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures) { hideFlags = HideFlags.HideAndDontSave, wrapMode = TextureWrapMode.Clamp };
         }
 
         // The curve as a smooth line, with the graph's background and grid when asked.

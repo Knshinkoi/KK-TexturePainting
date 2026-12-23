@@ -44,9 +44,10 @@ namespace ClothingFitPreview
             try
             {
                 if (color && PaintGameTarget.TrueColorPreview && QualitySettings.activeColorSpace == ColorSpace.Linear) GL.sRGBWrite = true;
+                StoredColorPictures.Begin(!color);
                 GUI.DrawTextureWithTexCoords(area, image, coords, blend);
             }
-            finally { GL.sRGBWrite = before; }
+            finally { GL.sRGBWrite = before; StoredColorPictures.End(); }
         }
 
         // After every raw and guide draw, while the depth offset is still set.

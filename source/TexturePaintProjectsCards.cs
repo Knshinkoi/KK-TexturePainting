@@ -201,8 +201,8 @@ namespace ClothingFitPreview
             if (entry.Payload == Guid.Empty || missingPreviews.Contains(entry.Payload)) return null;
             var image = TextureProjectStore.ReadPreview(project, entry.Payload);
             if (image == null) { missingPreviews.Add(entry.Payload); return null; }
-            // Raw (linear) like the plugin's other GUI pictures, so the colors match the texture.
-            tex = new Texture2D(image.Width, image.Height, TextureFormat.RGBA32, false, true);
+            // Raw (linear) in Koikatu like the plugin's other GUI pictures, so the colors match the texture.
+            tex = new Texture2D(image.Width, image.Height, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures);
             tex.hideFlags = HideFlags.HideAndDontSave; tex.filterMode = FilterMode.Bilinear; tex.wrapMode = TextureWrapMode.Clamp;
             tex.LoadRawTextureData(image.Rgba); tex.Apply(false, true);
             projectPreviews[entry.Payload] = tex;

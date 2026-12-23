@@ -34,7 +34,7 @@ namespace ClothingFitPreview
             {
                 if (!settingsBrushPreview)
                 {
-                    settingsBrushPreview = new Texture2D(128,128,TextureFormat.RGBA32,false,true);
+                    settingsBrushPreview = new Texture2D(128,128,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures);
                     settingsBrushPreview.hideFlags = HideFlags.HideAndDontSave;
                     settingsBrushPreview.wrapMode = TextureWrapMode.Clamp;
                 }
@@ -382,7 +382,7 @@ namespace ClothingFitPreview
                 if (original) SaturateBrushColor(ref r,ref g,ref b,saturation);
                 pixels[y*128+x]=new Color32(r,g,b,(byte)Mathf.RoundToInt(180*coverage));
             }
-            var preview=new Texture2D(128,128,TextureFormat.RGBA32,false,true);
+            var preview=new Texture2D(128,128,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures);
             try
             {
                 preview.hideFlags=HideFlags.HideAndDontSave;preview.wrapMode=TextureWrapMode.Clamp;

@@ -193,7 +193,7 @@ namespace ClothingFitPreview
                 {
                     if (preview)
                         UnityEngine.Object.Destroy(preview);
-                    preview = new Texture2D(Size, Size, TextureFormat.RGBA32, false, true);
+                    preview = new Texture2D(Size, Size, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures);
                     preview.hideFlags = HideFlags.HideAndDontSave;
                     dirty = true;
                 }
@@ -238,7 +238,7 @@ namespace ClothingFitPreview
             if (!uploadTile)
             {
                 uploadBytes = new byte[UploadSize*UploadSize*4];
-                uploadTile = new Texture2D(UploadSize,UploadSize,TextureFormat.RGBA32,false,true);
+                uploadTile = new Texture2D(UploadSize,UploadSize,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures);
                 uploadTile.hideFlags = HideFlags.HideAndDontSave;
             }
             for (int y=y0; y<=y1; y+=UploadSize)

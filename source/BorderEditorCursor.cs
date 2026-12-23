@@ -106,7 +106,7 @@ namespace ClothingFitPreview
             if(!cursorTexture || cursorTexture.width!=side)
             {
                 if(cursorTexture)UnityEngine.Object.Destroy(cursorTexture);
-                cursorTexture=new Texture2D(side,side,TextureFormat.RGBA32,false,true)
+                cursorTexture=new Texture2D(side,side,TextureFormat.RGBA32,false,PaintGameTarget.LinearUiTextures)
                 {hideFlags=HideFlags.HideAndDontSave,filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
             }
             var pixels=new Color32[side*side];

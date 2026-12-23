@@ -180,7 +180,11 @@ namespace ClothingFitPreview
             PrepareNormalDraftChannel(channel);
             var region = new Rect(image.x + image.width * normalDraftRect.x, image.y + image.height * (1f-normalDraftRect.yMax),
                 image.width * normalDraftRect.width, image.height * normalDraftRect.height);
+#if KKS
+            DrawCanvasImage(region, normalDraftChannel, normalDraftUv, alphaBlend, false);
+#else
             GUI.DrawTextureWithTexCoords(region, normalDraftChannel, normalDraftUv, alphaBlend);
+#endif
         }
 
         private Texture RawNormalDraftChannel(Texture baseChannel, int channel)

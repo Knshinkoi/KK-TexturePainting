@@ -91,7 +91,7 @@ namespace ClothingFitPreview
                 colors[y * size + x] = new Color32(rgb ? (byte)(r / a) : (byte)255, rgb ? (byte)(g / a) : (byte)255,
                     rgb ? (byte)(b / a) : (byte)255, (byte)(a / ((x1 - x0) * (y1 - y0))));
             }
-            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false, true);
+            Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures);
             try
             {
                 texture.hideFlags = HideFlags.HideAndDontSave; texture.wrapMode = TextureWrapMode.Clamp;

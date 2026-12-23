@@ -5,6 +5,7 @@ namespace ClothingFitPreview
 #if KKS
 
         // Sunshine samples display-authored interface artwork in linear color space.
+        // By Claude (2026-12-23): use this for every color picture shown in our windows. A raw one shows gray 128 as 188 here.
         internal const bool LinearUiTextures = false;
         // By Claude (0.50.292): real colors in the 2D view and on the model. Not checked in Sunshine yet, so off here.
         internal static readonly bool TrueColorPreview = false;

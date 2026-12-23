@@ -61,8 +61,8 @@ namespace ClothingFitPreview
                     uvOverlayView=view; uvOverlayHover=hover; uvOverlayDirty=false;
                 }
                 Color previous=GUI.color;
-                try{GUI.color=Color.white;GUI.DrawTexture(viewport,uvOverlay,ScaleMode.StretchToFill,true);}
-                finally{GUI.color=previous;}
+                try{GUI.color=Color.white;StoredColorPictures.Begin(true);GUI.DrawTexture(viewport,uvOverlay,ScaleMode.StretchToFill,true);}
+                finally{GUI.color=previous;StoredColorPictures.End();}
                 DrawUvSpreadBox(viewport,image); DrawUvGizmo(viewport,image); DrawUvBox(viewport);
             }
             catch(Exception ex){EndUvEditing();Message("UV editing: "+ex.Message);}

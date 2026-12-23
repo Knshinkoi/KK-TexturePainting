@@ -277,7 +277,7 @@ namespace ClothingFitPreview
                 float coverage = shape.HasColors ? filter.SampleColor(u, v, out r, out g, out b) : filter.Sample(u, v);
                 pixels[y * size + x] = new Color32(r, g, b, (byte)Mathf.RoundToInt(255 * coverage));
             }
-            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false, true);
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false, PaintGameTarget.LinearUiTextures);
             try
             {
                 texture.hideFlags = HideFlags.HideAndDontSave; texture.wrapMode = TextureWrapMode.Clamp;

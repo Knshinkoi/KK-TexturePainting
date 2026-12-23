@@ -29,9 +29,10 @@ namespace ClothingFitPreview
                     try
                     {
                         GUI.color = Color.white;
+                        StoredColorPictures.Begin(true);
                         GUI.DrawTexture(visible, canvasOutlineTexture, ScaleMode.StretchToFill, true);
                     }
-                    finally { GUI.color = prior; }
+                    finally { GUI.color = prior; StoredColorPictures.End(); }
                     return;
                 }
                 catch (Exception error)
