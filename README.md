@@ -6,9 +6,16 @@ Texture Painting is a free BepInEx plugin for painting characters, clothing, acc
 
 ## Install
 
-**English downloads** · [Koikatu (KK) 0.50.297 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KK_TexturePainting_0.50.297_EN.zip) · [Koikatsu Sunshine (KKS) 0.50.297 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KKS_TexturePainting_0.50.297_EN.zip)
+**Texture Painting 0.50.297** · Choose one ZIP for your game and language. The English and Japanese editions use the same filenames. Installing one replaces the other.
 
-[What's new in 0.50.297 for KK and KKS](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.297)
+| Game / ゲーム | English | 日本語 |
+| --- | --- | --- |
+| Koikatu (KK) | [English ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KK_TexturePainting_0.50.297_EN.zip) | [日本語版 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KK_TexturePainting_0.50.297_JA.zip) |
+| Koikatsu Sunshine (KKS) | [English ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KKS_TexturePainting_0.50.297_EN.zip) | [日本語版 ZIP](https://github.com/Knshinkoi/KK-TexturePainting/releases/download/v0.50.297/KKS_TexturePainting_0.50.297_JA.zip) |
+
+**日本語版の導入方法**　ゲームとCharaStudioを終了し、使うゲームの日本語版ZIPを `Koikatu.exe` または `KoikatsuSunshine.exe` と同じフォルダーに展開してください。更新時はDLLを2つとも上書きします。英語版と日本語版は同時に使えません。キャラメイクまたはCharaStudioで **左Ctrl＋左Shift＋F10** を押すと開きます。
+
+[What's new / 更新内容（0.50.297）](https://github.com/Knshinkoi/KK-TexturePainting/releases/tag/v0.50.297)
 
 1. Close the game and CharaStudio. Use BepInEx, the API for your game (KKAPI or KKSAPI), and the corresponding ExtensibleSaveFormat from BepisPlugins. Install Material Editor for your game to keep finished textures on a character card, outfit or Studio item.
 2. Extract the ZIP for your game into the folder containing `Koikatu.exe` (KK) or `KoikatsuSunshine.exe` (KKS). When updating, replace both DLLs together.
